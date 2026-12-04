@@ -381,17 +381,13 @@ class ScheduleTest {
     }
 
     @Test
-    fun teacherSearchMatchesMultipleNamePartsAndKeepsSavedTeachersAvailable() {
+    fun teacherSearchMatchesMultipleNameParts() {
         val teacher = Choice(17, "Семёнов Артём Викторович", ScheduleKind.TEACHER)
         val other = Choice(18, "Семёнов Олег Иванович", ScheduleKind.TEACHER)
-        val saved = TimeTable(teacher, json(teacherResponse), Week.ODD)
-        val state = ScreenState(
-            accountType = AccountType.STUDENT, teachersTab = true, choices = listOf(other, teacher), saved = listOf(saved)
-        )
-        assertEquals(listOf(teacher), state.teacherChoices.filter { it.matchesNameQuery(" арТЕМ  семенов ") })
-        assertEquals(listOf(teacher), state.teacherChoices.filter { it.matchesNameQuery("Семенов А. В.") })
-        assertEquals(listOf(teacher), state.copy(choices = emptyList()).teacherChoices)
-        assertEquals(2, state.teacherChoices.count { it.matchesNameQuery("  ") })
+        val choices = listOf(other, teacher)
+        assertEquals(listOf(teacher), choices.filter { it.matchesNameQuery(" арТЕМ  семенов ") })
+        assertEquals(listOf(teacher), choices.filter { it.matchesNameQuery("Семенов А. В.") })
+        assertEquals(2, choices.count { it.matchesNameQuery("  ") })
     }
 
     @Test
@@ -418,9 +414,7 @@ class ScheduleTest {
         val screen = ScreenState(hasSession = true).withAccount(employee).withSavedSchedules(tables)
 
         assertEquals(AccountType.TEACHER, employee.role)
-        assertFalse(screen.showsStudentTabs)
-        assertFalse(screen.browsingTeachers)
-        assertTrue(screen.teacherChoices.isEmpty())
+        assertEquals(ScheduleSection.OWN, screen.section)
         val personal = checkNotNull(screen.visibleSchedule)
         assertEquals(17, personal.choice.id)
         assertTrue(personal.snapshot.personal)
@@ -518,7 +512,7 @@ class ScheduleTest {
     fun roleKeepsPersonalScheduleSeparateFromBrowsedAndLegacyCaches() {
         val group = TimeTable(Choice(42, "ПИ-251", ScheduleKind.GROUP), json(groupResponse), Week.ODD, personal = true)
         val oldGroup = TimeTable(Choice(43, "ПИ-252", ScheduleKind.GROUP), json(groupResponse), Week.ODD)
-        val teacher = TimeTable(Choice(17, "Иванов Иван", ScheduleKind.TEACHER), json(teacherResponse), Week.ODD)
+        val teacher = TimeTable(Choice(17, "Иванов Иван", ScheduleKind.TEACHER), json(teacherResponse), Week.ODD, personal = true)
         val otherTeacher = TimeTable(Choice(18, "Петров Пётр", ScheduleKind.TEACHER), json(teacherResponse), Week.ODD)
         val cache = listOf(otherTeacher, teacher, oldGroup, group)
         val student = Session("student", "access", null, null, accountType = AccountType.STUDENT)
@@ -526,26 +520,19 @@ class ScheduleTest {
 
         val ownTab = ScreenState(hasSession = true).withAccount(student).withSavedSchedules(cache)
         assertEquals(group, ownTab.schedule)
-        assertEquals(listOf(group), ownTab.tablesForTab)
-        val teachersTab = ownTab.copy(teachersTab = true).withSavedSchedules(cache)
-        assertTrue(teachersTab.showsStudentTabs)
-        assertTrue(teachersTab.browsingTeachers)
-        assertNull(teachersTab.schedule)
-        assertEquals(listOf(otherTeacher, teacher), teachersTab.tablesForTab)
-        val searching = teachersTab.copy(catalog = Catalog.TEACHERS, choices = listOf(otherTeacher.choice), schedule = otherTeacher)
-        val employeeScreen = searching.afterSynchronization(cache, screenStarted = true, session = employee)
-        assertFalse(employeeScreen.showsStudentTabs)
-        assertFalse(employeeScreen.browsingTeachers)
-        assertNull(employeeScreen.catalog)
-        assertTrue(employeeScreen.teacherChoices.isEmpty())
+        assertEquals(listOf(group), ownTab.personalSchedules)
+        val employeeScreen = ownTab.afterSynchronization(cache, screenStarted = true, session = employee)
         assertEquals(teacher, employeeScreen.visibleSchedule)
-        assertEquals(listOf(teacher), employeeScreen.tablesForTab)
+        assertEquals(listOf(teacher), employeeScreen.personalSchedules)
+        assertNull(employeeScreen.withSavedSchedules(listOf(otherTeacher, oldGroup)).visibleSchedule)
 
-        val staleScreen = searching.copy(accountType = AccountType.TEACHER, teacherName = employee.teacherName)
-        assertFalse(staleScreen.browsingTeachers)
-        assertTrue(staleScreen.teacherChoices.isEmpty())
-        assertEquals(teacher, staleScreen.visibleSchedule)
-        assertNull(staleScreen.copy(saved = listOf(otherTeacher, group)).visibleSchedule)
+        for ((section, table) in listOf(ScheduleSection.TEACHERS to otherTeacher, ScheduleSection.GROUPS to oldGroup)) {
+            val directory = employeeScreen.copy(section = section).withSavedSchedules(cache)
+            assertNull(directory.visibleSchedule)
+            val detail = directory.copy(openedSchedule = table.choice).withSavedSchedules(cache)
+            assertEquals(table, detail.visibleSchedule)
+            assertEquals(listOf(teacher), detail.personalSchedules)
+        }
     }
 
     @Test

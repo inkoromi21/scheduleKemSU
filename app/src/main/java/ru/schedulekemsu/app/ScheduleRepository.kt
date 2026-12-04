@@ -1,58 +1,18 @@
 package ru.schedulekemsu.app
 
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.Serializable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
-import okio.ByteString.Companion.decodeBase64
-import java.io.IOException
-
-internal open class EiosError(message: String) : Exception(message)
-
-private class EiosSessionUnavailable(
-    message: String = "Не удалось получить расписание из ЭИОС. Попробуйте позже."
-) : EiosError(message)
-
-@Serializable
-internal enum class AccountType { STUDENT, TEACHER }
-
-@Serializable
-internal class Session(
-    val login: String,
-    val access: String?,
-    val refresh: String?,
-    val teacherName: String?,
-    val password: String? = null,
-    val accountType: AccountType? = null
-) {
-    // Older sessions stored the name only for employee accounts.
-    val role get() = accountType ?: teacherName?.let { AccountType.TEACHER }
-
-    fun withTokens(access: String?, refresh: String?) =
-        Session(login, access, refresh, teacherName, password, accountType)
-
-    fun asStudent() = Session(login, access, refresh, null, password, AccountType.STUDENT)
-
-    fun withProfile(profile: JsonObject?): Session {
-        profile ?: return this
-        val type = when (profile.text("userType")?.trim()?.lowercase()) {
-            "обучающийся" -> AccountType.STUDENT
-            "сотрудник" -> AccountType.TEACHER
-            else -> return this
-        }
-        val name = if (type == AccountType.TEACHER) {
-            listOfNotNull(profile.text("lastName"), profile.text("firstName"), profile.text("middleName"))
-                .map(String::trim).filter(String::isNotEmpty).joinToString(" ").ifEmpty { teacherName }
-        } else null
-        return Session(login, access, refresh, name, password, type)
-    }
-}
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 internal enum class Catalog(val method: String, val list: String, val id: String, val label: String, val kind: ScheduleKind?) {
     OWN("currentGroupList", "currentGroupList", "groupId", "groupName", ScheduleKind.GROUP),
@@ -60,6 +20,39 @@ internal enum class Catalog(val method: String, val list: String, val id: String
     GROUPS("groupList", "result", "Id", "GroupName", ScheduleKind.GROUP),
     TEACHERS("teacherList", "teacherList", "prepId", "fio", ScheduleKind.TEACHER),
     ROOMS("scheduleAuditorList", "auditorList", "auditoryId", "auditoryName", ScheduleKind.ROOM)
+}
+
+@Serializable
+internal data class OwnGroup(
+    val id: Int,
+    val name: String,
+    val instituteId: Int?,
+    val instituteName: String?,
+    val studyYear: Int?,
+    val semesterId: Int?
+)
+
+internal data class CatalogEntry(
+    val choice: Choice,
+    val programName: String?,
+    val studyForm: String?,
+    val course: Int? = null,
+    val programId: Int? = null,
+    val department: UniversityDepartment? = null
+)
+
+internal data class UniversityDepartment(val id: Int?, val name: String, val instituteId: Int?)
+
+internal data class ScheduleCalendarData(
+    val day: Int,
+    val week: Int?,
+    val parity: Week?,
+    val weekIds: Map<Int, Int>,
+    val firstWeekId: Int?,
+    val period: AcademicPeriod? = null
+) {
+    val currentWeekId get() = week?.let(weekIds::get)
+    val periodKey get() = "weeks:${weekIds.values.sorted().joinToString(",")}"
 }
 
 internal fun List<Choice>.findTeacher(name: String) =
@@ -70,98 +63,84 @@ private val nameWhitespace = Regex("\\s+")
 internal fun String.matchesTeacher(name: String) =
     trim().replace(nameWhitespace, " ").equals(name.trim().replace(nameWhitespace, " "), ignoreCase = true)
 
+private class ScheduleReadBatch : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ScheduleReadBatch>
+    val startedAt = System.nanoTime()
+    val calendar = mutableMapOf<String, JsonObject>()
+}
+
 internal class ScheduleRepository(
-    private val api: EiosApi,
-    private val saveSession: suspend (Session) -> Unit = {}
+    api: EiosApi,
+    private val local: LocalData? = null,
+    saveSession: suspend (Session) -> Unit = {}
 ) {
-    var session: Session? = null
+    private val auth = EiosSessionManager(api, saveSession)
+    val authorization = auth.authorization
+    @Volatile private var semesterCalendar: ScheduleCalendarData? = null
+    @Volatile private var teacherCatalog: Pair<Long, List<CatalogEntry>>? = null
+    @Volatile private var requestEpoch = Any()
+    @Volatile private var accountScheduleKeys = emptySet<Pair<ScheduleKind, Int>>()
+    private var ownGroups: List<OwnGroup> = emptyList()
+    private data class RequestKey(val epoch: Any, val method: String, val query: Map<String, Int>)
+    private data class ScheduleResponse(val body: JsonObject, val receivedAt: Long)
+    private data class RecentResponse(val at: Long, val response: ScheduleResponse)
+    private val requests = ConcurrentHashMap<RequestKey, CompletableDeferred<ScheduleResponse>>()
+    private val recentResponses = linkedMapOf<RequestKey, RecentResponse>()
 
-    suspend fun login(login: String, password: String): Session? {
-        val body = request {
-            api.send("/api/auth", body = buildJsonObject {
-                put("login", login)
-                put("password", password)
-                put("lifetime", "5m")
-            })
-        }
-        return if (body.flag("twoFactorAuthEnabled") == true) null else signedInSession(body, login, password)
-    }
-
-    suspend fun confirm(login: String, code: String, password: String): Session {
-        val body = request(verifyingCode = true) {
-            api.send("/api/auth-by-code", body = buildJsonObject {
-                put("login", login)
-                put("code", code)
-                put("lifetime", "5m")
-            })
-        }
-        return signedInSession(body, login, password)
-    }
-
-    private suspend fun signedInSession(body: JsonObject, login: String, password: String): Session {
-        if (body.flag("success") == false) throw EiosError("ЭИОС отклонила вход.")
-        val access = body.token("accessToken")
-        return Session(login, access, body.text("refreshToken"), null, password)
-            .withProfile(body["userInfo"] as? JsonObject)
-            .withProfile(profileBody(readProfile(access)))
-    }
-
-    private fun JsonObject.token(key: String): String =
-        text(key)?.takeIf(String::isNotEmpty) ?: throw EiosError("ЭИОС не вернула токены сессии.")
-
-    private suspend fun request(verifyingCode: Boolean = false, send: suspend () -> EiosReply): JsonObject {
-        val response = try {
-            send()
-        } catch (_: IOException) {
-            throw EiosError("Не удалось подключиться к ЭИОС.")
-        }
-        if (response.status !in 200..299) {
-            val reason = when (response.status) {
-                400 -> "ЭИОС не приняла запрос"
-                401 -> if (verifyingCode) "ЭИОС не подтвердила код входа" else "ЭИОС не подтвердила данные входа"
-                403 -> "ЭИОС отказала в доступе"
-                else -> "Ошибка ответа ЭИОС"
+    var session: Session?
+        get() = auth.session
+        set(value) {
+            if (auth.session?.login != value?.login) {
+                ownGroups = emptyList()
+                resetRequestScope()
             }
-            throw EiosError("$reason (HTTP ${response.status}).")
+            auth.session = value
         }
-        return response.body ?: throw EiosError("ЭИОС вернула ответ в неизвестном формате.")
+
+    suspend fun login(login: String, password: String) = auth.login(login, password).also {
+        if (it != null) resetRequestScope()
     }
 
-    suspend fun restoreSession() {
-        val current = session ?: return
-        val access = current.access
-        if (access == null || access.isExpiredJwt()) recoverSession(current)
-        else restoreProfile(current, recoverExpired = true)
+    suspend fun confirm(login: String, code: String, password: String) =
+        auth.confirm(login, code, password).also { resetRequestScope() }
+
+    suspend fun confirmRecovery(code: String) = auth.confirmRecovery(code)
+
+    suspend fun resendRecoveryCode() = auth.resendRecoveryCode()
+
+    suspend fun replacePassword(password: String) = auth.replacePassword(password)
+
+    suspend fun cancelLogin() = auth.cancelLogin()
+
+    suspend fun logout(clearAccount: suspend () -> Unit) {
+        auth.logout(clearAccount)
+        ownGroups = emptyList()
+        resetRequestScope()
     }
 
-    private suspend fun restoreProfile(current: Session, recoverExpired: Boolean = false): Session {
-        if (current.role != null) return current
-        val access = current.access ?: return current
-        val response = readProfile(access)
-        if (recoverExpired && response?.hasExpiredToken() == true) return recoverSession(current)
-        val updated = current.withProfile(profileBody(response))
-        return if (updated === current) current else installSession(updated)
-    }
-
-    private suspend fun readProfile(access: String): EiosReply? = withTimeoutOrNull(5_000L) {
-        try {
-            api.send("/api/security/users", token = access)
-        } catch (_: IOException) {
-            null
+    private fun resetRequestScope() {
+        accountScheduleKeys = emptySet()
+        synchronized(recentResponses) {
+            requestEpoch = Any()
+            recentResponses.clear()
         }
     }
 
-    private fun profileBody(response: EiosReply?): JsonObject? =
-        response?.takeIf { it.status in 200..299 }?.body?.takeUnless { it.flag("success") == false }
+    suspend fun restoreSession() = auth.restoreSession()
 
-    suspend fun refreshSchedules(selected: Choice?): List<TimeTable> {
+    suspend fun refreshSchedules(
+        selected: Choice?,
+        favorites: List<Choice> = emptyList(),
+        onUnavailable: (Choice) -> Unit = {},
+        onTable: suspend (TimeTable) -> Unit = {}
+    ): List<TimeTable> = withContext(ScheduleReadBatch()) {
         restoreSession()
-        val previous = session ?: return emptyList()
+        val previous = session ?: return@withContext emptyList()
         val groups = if (previous.role != AccountType.TEACHER) scheduleOrNull { catalog(Catalog.OWN) }.orEmpty()
             else emptyList()
-        val current = session ?: return emptyList()
+        val current = session ?: return@withContext emptyList()
         // Legacy sessions may have valid tokens but no saved profile or password.
-        val account = if (current.role == null && groups.isNotEmpty()) installSession(current.asStudent()) else current
+        val account = if (groups.isNotEmpty()) auth.recognizeStudent(current) else current
         val own = scheduleOrNull {
             when (account.role) {
                 AccountType.STUDENT -> groups
@@ -172,148 +151,233 @@ internal class ScheduleRepository(
             }
         }.orEmpty()
         // A catalog request may have renewed the session and received a different profile.
-        val browsed = selected?.takeIf { account.role == AccountType.STUDENT && it.kind == ScheduleKind.TEACHER }
-        return buildList {
-            for (choice in own + listOfNotNull(browsed)) {
+        val browsed = selected?.takeIf {
+            account.role == AccountType.STUDENT && (it.kind == ScheduleKind.GROUP || it.kind == ScheduleKind.TEACHER)
+        }
+        val ownKeys = own.map(Choice::key).toSet()
+        if (ownKeys.isNotEmpty() && isSameProfile(account)) accountScheduleKeys = ownKeys
+        buildList {
+            for (choice in (own + favorites + listOfNotNull(browsed)).distinctBy(Choice::key)) {
                 if (!isSameProfile(account)) break
-                val table = scheduleOrNull { load(choice, allowWeekFallback = false, personal = choice in own) }
-                if (table != null && isSameProfile(account)) add(table)
+                val table = scheduleOrNull {
+                    load(choice, allowWeekFallback = false, personal = choice.key in accountScheduleKeys)
+                }
+                if (!isSameProfile(account)) break
+                if (table != null) {
+                    onTable(table)
+                    add(table)
+                } else onUnavailable(choice)
             }
         }
     }
 
     private fun isSameProfile(previous: Session): Boolean =
-        session?.role == previous.role && session?.teacherName == previous.teacherName
+        session?.login == previous.login && session?.role == previous.role && session?.teacherName == previous.teacherName
+
+    suspend fun loadRequestedSchedule(choice: Choice, knownPersonal: Boolean, selectedDay: Int? = null): TimeTable =
+        withContext(ScheduleReadBatch()) {
+            load(choice, personal = knownPersonal || choice.key in accountScheduleKeys, selectedDay = selectedDay)
+        }
 
     private suspend fun <T> scheduleOrNull(action: suspend () -> T): T? = try {
         action()
+    } catch (error: EiosSessionUnavailable) {
+        throw error
     } catch (_: EiosError) {
         null
     } catch (_: SerializationException) {
         null
     }
 
-    private fun String.isExpiredJwt(): Boolean {
-        val payload = split('.', limit = 3).takeIf { it.size == 3 }?.get(1)?.decodeBase64() ?: return false
-        val claims = runCatching { Json.decodeFromString<JsonObject>(payload.utf8()) }.getOrNull()
-        val expiration = (claims?.get("exp") as? JsonPrimitive)?.longOrNull ?: return false
-        return expiration <= System.currentTimeMillis() / 1000
-    }
-
-    private suspend fun installSession(updated: Session): Session {
-        saveSession(updated)
-        session = updated
-        return updated
-    }
-
-    // Startup restoration and schedule operations are serialized by the view model.
-    private suspend fun recoverSession(current: Session): Session {
-        try {
-            val renewed = refresh(current)
-            if (renewed != null) return restoreProfile(installSession(renewed))
-
-            if (current.access != null || current.refresh != null) {
-                installSession(current.withTokens(null, null))
-            }
-            val password = current.password ?: throw EiosSessionUnavailable(
-                "Чтобы обновить расписание, один раз выйдите из аккаунта и войдите снова."
-            )
-            val signedIn = login(current.login, password) ?: throw EiosSessionUnavailable()
-            return installSession(
-                if (signedIn.role != null) signedIn
-                else current.withTokens(signedIn.access, signedIn.refresh)
-            )
-        } catch (error: EiosSessionUnavailable) {
-            throw error
-        } catch (_: EiosError) {
-            throw EiosSessionUnavailable()
-        } catch (_: IOException) {
-            throw EiosSessionUnavailable()
-        }
-    }
-
     private suspend fun read(method: String, query: Map<String, Int> = emptyMap()): JsonObject {
-        val current = session ?: throw EiosError("Войдите в ЭИОС.")
-        val access = current.access ?: checkNotNull(recoverSession(current).access)
-        val path = "/api/schedule/integration/$method"
+        val batch = currentCoroutineContext()[ScheduleReadBatch]
+        val isCalendar = method == "currentDayInfo" || method == "weekList"
+        if (isCalendar) batch?.calendar?.get(method)?.let { return it }
+        val result = requestOnce(method, query, batch?.startedAt).body
+        if (isCalendar) batch?.calendar?.put(method, result)
+        return result
+    }
 
-        val body = request {
-            val response = api.send(path, query, token = access)
-            if (!response.hasExpiredToken()) {
-                response
-            } else {
-                if (current.access == null) throw EiosSessionUnavailable()
-                val updated = recoverSession(current)
-                api.send(path, query, token = updated.access).also {
-                    if (it.hasExpiredToken()) throw EiosSessionUnavailable()
+    private suspend fun requestOnce(method: String, query: Map<String, Int>, startedAt: Long?): ScheduleResponse {
+        val epoch = requestEpoch
+        val wifi = currentCoroutineContext()[UniversityWifi]
+        val requestStart = startedAt ?: wifi?.let { System.nanoTime() }
+        wifi?.awaitDispatch()
+        val key = RequestKey(epoch, method, query)
+        while (true) {
+            if (epoch !== requestEpoch) throw EiosSessionUnavailable()
+            val response = CompletableDeferred<ScheduleResponse>()
+            val active = requests.putIfAbsent(key, response)
+            if (active != null) {
+                try {
+                    return active.await()
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    continue
                 }
             }
+            try {
+                val recent = requestStart?.let { start ->
+                    synchronized(recentResponses) {
+                        recentResponses[key]?.takeIf { it.at - start >= 0 }?.response
+                    }
+                }
+                val result = recent ?: ScheduleResponse(
+                    auth.read("/api/schedule/integration/$method", query), System.currentTimeMillis()
+                ).also {
+                    if (method in sharedScheduleMethods) synchronized(recentResponses) {
+                        if (requestEpoch === epoch) {
+                            recentResponses.remove(key)
+                            recentResponses[key] = RecentResponse(System.nanoTime(), it)
+                            if (recentResponses.size > 24) recentResponses.remove(recentResponses.keys.first())
+                        }
+                    }
+                }
+                response.complete(result)
+                return result
+            } catch (error: Throwable) {
+                requests.remove(key, response)
+                response.completeExceptionally(error)
+                throw error
+            } finally {
+                requests.remove(key, response)
+            }
         }
-        if (body.flag("success") == false) throw EiosError("ЭИОС отклонила запрос расписания.")
-        return body
     }
 
-    private fun EiosReply.hasExpiredToken() = status == 401 && body?.text("message") == "jwt expired"
-
-    private suspend fun refresh(current: Session): Session? {
-        val access = current.access ?: return null
-        val refresh = current.refresh?.takeIf(String::isNotEmpty) ?: return null
-        val response = api.send("/api/refresh-token", token = access, body = buildJsonObject {
-            put("accessToken", access)
-            put("refreshToken", refresh)
-        })
-        if (response.status in setOf(400, 401, 403)) return null
-        val body = request { response }
-        if (body.flag("success") == false) return null
-        return current.withTokens(body.token("accessToken"), body.token("refreshToken"))
-            .withProfile(body["userInfo"] as? JsonObject)
+    private companion object {
+        val sharedScheduleMethods = setOf(
+            "currentDayInfo", "weekList", "getGroupSheduleTable", "prepSheduleTable", "auditorSchedule",
+            "facultyList", "groupList", "teacherList", "scheduleAuditorList"
+        )
     }
 
-    suspend fun catalog(catalog: Catalog, faculty: Int? = null): List<Choice> {
+    suspend fun catalog(catalog: Catalog, faculty: Int? = null, checkpoint: SyncCheckpoint? = null): List<Choice> {
         val query = if (faculty == null) emptyMap() else mapOf("facultyId" to faculty)
-        return read(catalog.method, query).objects(catalog.list).map { item ->
+        val cachedTeachers = teacherCatalog?.takeIf {
+            catalog == Catalog.TEACHERS && checkpoint != null && it.first >= checkpoint.run.startedAt
+        }?.second
+        if (cachedTeachers != null) {
+            local?.saveUniversityCatalog(catalog, faculty, cachedTeachers, checkpoint)
+            return cachedTeachers.map(CatalogEntry::choice).sortedBy(Choice::name)
+        }
+        val items = read(catalog.method, query).objects(catalog.list)
+        val entries = items.map { item ->
             val label = item.requiredText(catalog.label)
             val building = if (catalog == Catalog.ROOMS) item.text("auditoryBuild") else null
             val name = if (building.isNullOrBlank()) label else "$label · $building"
-            Choice(item.number(catalog.id), name, catalog.kind)
-        }.sortedBy(Choice::name)
+            CatalogEntry(Choice(item.number(catalog.id), name, catalog.kind), item.text("specName"), item.text("learnForm"))
+        }
+        if (catalog == Catalog.OWN) {
+            val updatedGroups = items.map { item ->
+                OwnGroup(item.number("groupId"), item.requiredText("groupName"), item.numberOrNull("facultyId"),
+                    item.text("facultyName"), item.numberOrNull("studyYear"), item.numberOrNull("semesterId"))
+            }
+            if (updatedGroups.any { updated ->
+                updated.semesterId != null && ownGroups.any {
+                    it.id == updated.id && it.semesterId != null && it.semesterId != updated.semesterId
+                }
+            }) semesterCalendar = null
+            ownGroups = updatedGroups
+            session?.let { local?.saveOwnGroups(it.login, ownGroups) }
+        } else {
+            local?.saveUniversityCatalog(catalog, faculty, entries, checkpoint)
+            if (catalog == Catalog.TEACHERS) teacherCatalog = System.currentTimeMillis() to entries
+        }
+        return entries.map(CatalogEntry::choice).sortedBy(Choice::name)
     }
 
-    suspend fun load(choice: Choice, allowWeekFallback: Boolean = true, personal: Boolean = false): TimeTable {
+    suspend fun universityCalendar(): ScheduleCalendarData {
+        val calendar = semesterCalendar?.takeIf { it.day == kemerovoDay() && it.currentWeekId != null }
+            ?: readCalendar(needsWeeks = true, allowDayFallback = false)
+        if (calendar.currentWeekId == null) throw EiosError("ЭИОС не подтвердила текущую учебную неделю.")
+        return calendar
+    }
+
+    private suspend fun readCalendar(needsWeeks: Boolean, allowDayFallback: Boolean): ScheduleCalendarData {
         val referenceDay = kemerovoDay()
-        val today = try {
-            read("currentDayInfo").optionalObject("currentDay")
+        val response = try {
+            read("currentDayInfo")
         } catch (error: EiosSessionUnavailable) {
             throw error
         } catch (error: EiosError) {
-            if (!allowWeekFallback && choice.kind == ScheduleKind.GROUP) throw error
+            if (!allowDayFallback) throw error
             null
         }
-        val parity = when (today?.strictOptionalText("weekType")?.lowercase()?.replace('ё', 'е')) {
+        val today = response?.optionalObject("currentDay")
+        val parity = when (today?.strictOptionalText("weekType")?.trim()?.lowercase()?.replace('ё', 'е')) {
             "нечетная" -> Week.ODD
             "четная" -> Week.EVEN
             else -> null
         }
         val weekNumber = (today?.get("weekNum") as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
-        var semesterWeeks = emptyList<Int>()
-        val body = when (checkNotNull(choice.kind)) {
-            ScheduleKind.GROUP -> {
-                val weeks = read("weekList").objects("result")
-                val numberedWeeks = weeks.mapNotNull { week ->
-                    (week["Num"] as? JsonPrimitive)?.intOrNull?.let { it to week }
-                }
-                semesterWeeks = numberedWeeks.map { it.first }.distinct()
-                val currentWeek = numberedWeeks.firstOrNull { it.first == weekNumber }?.second
-                val fallback = weeks.firstOrNull().takeIf { allowWeekFallback || weekNumber == null }
-                val week = currentWeek ?: fallback ?: throw EiosError("ЭИОС не вернула текущую учебную неделю.")
-                read("getGroupSheduleTable", mapOf("groupId" to choice.id, "semesterWeekId" to week.number("Id")))
-            }
-            ScheduleKind.TEACHER -> read("prepSheduleTable", mapOf("prepId" to choice.id))
-            ScheduleKind.ROOM -> read("auditorSchedule", mapOf("auditoryId" to choice.id))
+        if (response != null && referenceDay == kemerovoDay()) {
+            local?.saveObservedAcademicWeek(ObservedAcademicWeek(referenceDay, weekNumber, parity))
         }
-        return TimeTable(
-            choice, body, parity, personal = personal, referenceDay = referenceDay,
-            referenceWeek = weekNumber, semesterWeeks = semesterWeeks
+        val cached = semesterCalendar?.takeIf { it.day == referenceDay && it.week == weekNumber && it.currentWeekId != null }
+        if (cached != null && local != null) return cached.copy(parity = parity ?: cached.parity)
+        if (!needsWeeks) return ScheduleCalendarData(
+            referenceDay, weekNumber, parity, cached?.weekIds.orEmpty(), cached?.firstWeekId, cached?.period
         )
+        val weeks = read("weekList").objects("result")
+        val weekIds = buildMap {
+            for (row in weeks) {
+                val number = (row["Num"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } ?: continue
+                if (number !in this) put(number, row.number("Id"))
+            }
+        }
+        val calendar = ScheduleCalendarData(referenceDay, weekNumber, parity, weekIds, weeks.firstOrNull()?.number("Id"))
+        val observed = weekNumber?.let { academicPeriod(calendar.periodKey, referenceDay, it, weekIds.keys) }
+        val saved = observed?.let { local?.observeAcademicPeriod(it) ?: it }
+        return calendar.copy(period = saved?.takeIf { it.key == calendar.periodKey }).also { semesterCalendar = it }
+    }
+
+    suspend fun load(
+        choice: Choice,
+        allowWeekFallback: Boolean = true,
+        personal: Boolean = false,
+        calendar: ScheduleCalendarData? = null,
+        semesterWeekId: Int? = null,
+        selectedDay: Int? = null
+    ): TimeTable {
+        val kind = checkNotNull(choice.kind)
+        val dates = calendar ?: readCalendar(
+            needsWeeks = kind == ScheduleKind.GROUP || local != null,
+            allowDayFallback = allowWeekFallback || kind != ScheduleKind.GROUP
+        )
+        if (local != null && dates.currentWeekId == null) {
+            throw EiosError("ЭИОС не подтвердила текущий учебный период.")
+        }
+        val requestedWeekId = selectedDay?.takeIf { kind == ScheduleKind.GROUP }?.let { day ->
+            val weekNumber = dates.week?.plus((mondayOf(day) - mondayOf(dates.day)) / 7)
+            val period = dates.period
+            if (period != null && day !in period.firstDay..period.lastDay)
+                throw EiosError("ЭИОС не вернула данные для выбранной недели.")
+            weekNumber?.let(dates.weekIds::get)
+                ?: throw EiosError("ЭИОС не вернула данные для выбранной недели.")
+        }
+        val sourceWeekId = if (kind == ScheduleKind.GROUP) {
+            requestedWeekId ?: semesterWeekId ?: dates.currentWeekId
+                ?: dates.firstWeekId.takeIf { allowWeekFallback || dates.week == null }
+                ?: throw EiosError("ЭИОС не вернула текущую учебную неделю.")
+        } else null
+        val (method, query) = when (kind) {
+            ScheduleKind.GROUP -> "getGroupSheduleTable" to mapOf(
+                "groupId" to choice.id, "semesterWeekId" to checkNotNull(sourceWeekId)
+            )
+            ScheduleKind.TEACHER -> "prepSheduleTable" to mapOf("prepId" to choice.id)
+            ScheduleKind.ROOM -> "auditorSchedule" to mapOf("auditoryId" to choice.id)
+        }
+        val response = requestOnce(method, query, currentCoroutineContext()[ScheduleReadBatch]?.startedAt)
+        val table = TimeTable(
+            choice, response.body, dates.parity, personal = personal, referenceDay = dates.day,
+            referenceWeek = dates.week, semesterWeeks = dates.weekIds.keys.toList(), weekIds = dates.weekIds,
+            sourceWeekId = sourceWeekId, receivedAt = response.receivedAt
+        )
+        val semesterId = if (personal && choice.kind == ScheduleKind.GROUP)
+            ownGroups.firstOrNull { it.id == choice.id }?.semesterId else null
+        return TimeTable(table.snapshot.copy(
+            semesterId = semesterId, firstDay = dates.period?.firstDay, lastDay = dates.period?.lastDay
+        ), table.days)
     }
 }

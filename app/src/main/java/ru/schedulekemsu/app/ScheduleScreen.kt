@@ -33,8 +33,16 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -47,13 +55,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -63,8 +71,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.intl.LocaleList
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.statusBarsPadding
+import kotlinx.coroutines.launch
 
 private val gridLine = Color(0xFFB8B8B8)
 private val weekdayLabels = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
@@ -72,25 +85,84 @@ private val weekdayLabels = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб
 @Composable
 internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
     val tabState = rememberSaveableStateHolder()
+    var savedVisitIds by rememberSaveable { mutableStateOf(longArrayOf()) }
+    LaunchedEffect(state.scheduleVisit, state.scheduleHistory) {
+        val activeIds = (state.scheduleHistory.mapNotNull { it.visit?.id } + listOfNotNull(state.scheduleVisit?.id)).toSet()
+        for (id in savedVisitIds) {
+            if (id !in activeIds) tabState.removeState(id)
+        }
+        savedVisitIds = activeIds.toLongArray()
+    }
     Scaffold(
         Modifier.imePadding(),
-        bottomBar = {
-            if (state.showsStudentTabs) StudentTabs(state, model)
-        }
+        topBar = {
+            val auth = state.authorization
+            val notice = when (auth.phase) {
+                EiosAuthPhase.CODE_REQUIRED -> "Для обновления расписания подтвердите вход в ЭИОС."
+                EiosAuthPhase.PASSWORD_REQUIRED -> "Для обновления расписания введите актуальный пароль ЭИОС."
+                else -> auth.problem?.message
+            }
+            if (notice != null) {
+                Column(Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 16.dp)) {
+                    Text(notice)
+                    when (auth.phase) {
+                        EiosAuthPhase.CODE_REQUIRED ->
+                            TextButton(model::openRecoveryDialog, enabled = !state.busy) { Text("Ввести код") }
+                        EiosAuthPhase.PASSWORD_REQUIRED ->
+                            TextButton(model::openPasswordDialog, enabled = !state.busy) { Text("Ввести пароль") }
+                        else -> Unit
+                    }
+                }
+            }
+        },
+        bottomBar = { ScheduleTabs(state, model) }
     ) { padding ->
-        tabState.SaveableStateProvider(state.browsingTeachers) {
+        val contentKey = state.scheduleVisit?.id ?: state.section.name
+        tabState.SaveableStateProvider(contentKey) {
             ScheduleContent(state, model, Modifier.padding(padding))
         }
+    }
+    state.relatedScheduleOptions?.let { options ->
+        AlertDialog(
+            onDismissRequest = model::closeRelatedScheduleOptions,
+            title = { Text(if (options.choices.isEmpty()) "Связь не подтверждена" else "Выберите расписание") },
+            text = {
+                if (options.choices.isEmpty()) {
+                    Text("В сохранённых расписаниях нет данных для надёжного перехода по этому занятию.")
+                } else {
+                    LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                        items(options.choices, key = { it.id }) { choice ->
+                            TextButton({ model.chooseRelatedSchedule(choice) }) { Text(choice.name) }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(model::closeRelatedScheduleOptions) { Text("Закрыть") } }
+        )
     }
 }
 
 @Composable
-private fun StudentTabs(state: ScreenState, model: ScheduleViewModel) {
+private fun ScheduleTabs(state: ScreenState, model: ScheduleViewModel) {
+    val focus = LocalFocusManager.current
     Column(Modifier.background(Color.White).navigationBarsPadding()) {
         HorizontalDivider(color = gridLine)
-        Row(Modifier.fillMaxWidth().selectableGroup()) {
-            BottomTab("Преподаватели", state.teachersTab, !state.busy, model::openTeachersTab, Modifier.weight(1f))
-            BottomTab("Моё расписание", !state.teachersTab, !state.busy, model::openOwnTab, Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
+            for (section in ScheduleSection.entries) {
+                val weight = when (section) {
+                    ScheduleSection.OWN -> 1.2f
+                    ScheduleSection.TEACHERS -> 1.5f
+                    ScheduleSection.GROUPS, ScheduleSection.PROFILE -> 1f
+                }
+                BottomTab(
+                    section.title, state.section == section, !state.busy,
+                    {
+                        focus.clearFocus()
+                        model.selectSection(section)
+                    },
+                    Modifier.weight(weight).fillMaxHeight()
+                )
+            }
         }
     }
 }
@@ -99,122 +171,264 @@ private fun StudentTabs(state: ScreenState, model: ScheduleViewModel) {
 private fun BottomTab(title: String, selected: Boolean, enabled: Boolean, click: () -> Unit, modifier: Modifier) {
     Column(
         modifier.heightIn(min = 54.dp).selectable(selected, enabled = enabled, role = Role.Tab, onClick = click)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Spacer(Modifier.width(72.dp).height(2.dp).background(if (selected) Color.Black else Color.Transparent))
         Spacer(Modifier.height(5.dp))
-        Text(title, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+        Text(
+            title, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+        )
     }
 }
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 private fun ScheduleContent(state: ScreenState, model: ScheduleViewModel, modifier: Modifier) {
-    val browsingTeachers = state.browsingTeachers
-    val pickingTeacher = browsingTeachers && state.catalog != null
+    val opened = state.openedSchedule
+    val directory = state.catalog.takeIf { opened == null }
+    val groups = directory == Catalog.GROUPS
     val schedule = state.visibleSchedule
+    val refreshChoice = state.refreshableSchedule
+    var selectedDay by rememberSaveable(refreshChoice?.key) {
+        mutableIntStateOf(state.scheduleVisit?.selectedDay ?: kemerovoDay())
+    }
+    val pullState = rememberPullToRefreshState()
+    val refreshing = refreshChoice?.key in state.manualRefreshes
+    val refreshEnabled = refreshChoice != null && state.hasSession && !state.busy && !state.logoutPending
+    var browsedSubgroup by rememberSaveable(state.scheduleVisit?.id) { mutableStateOf<Int?>(null) }
     val focus = LocalFocusManager.current
     val clearFocus = { focus.clearFocus() }
-    BackHandler(enabled = pickingTeacher && schedule != null && !state.busy) {
+    BackHandler(enabled = !state.busy && (opened != null || state.section != ScheduleSection.OWN)) {
         clearFocus()
-        model.closeTeacherSearch()
+        if (opened != null) model.closeSchedule() else model.selectSection(ScheduleSection.OWN)
     }
-    val matches = remember(state.choices, state.saved, state.search, pickingTeacher) {
-        if (pickingTeacher) state.teacherChoices.filter { it.matchesNameQuery(state.search) } else emptyList()
+    val visibleFavorites = remember(state.favorites, state.pendingFavorites) { state.visibleFavorites }
+    val favorites = remember(visibleFavorites) { visibleFavorites.map(Choice::key).toSet() }
+    val entries = remember(state.directory, visibleFavorites, directory) {
+        (state.directory + visibleFavorites.filter { it.kind == directory?.kind }.map { ScheduleDirectoryEntry(it) })
+            .distinctBy { it.choice.key }
+    }
+    var favoritesOnly by rememberSaveable(directory?.name) { mutableStateOf(false) }
+    var faculty by rememberSaveable(directory?.name) { mutableStateOf<String?>(null) }
+    var course by rememberSaveable(directory?.name) { mutableStateOf<Int?>(null) }
+    var program by rememberSaveable(directory?.name) { mutableStateOf<String?>(null) }
+    var studyForm by rememberSaveable(directory?.name) { mutableStateOf<String?>(null) }
+    var department by rememberSaveable(directory?.name) { mutableStateOf<String?>(null) }
+    val matches = remember(entries, state.search, favorites, favoritesOnly, faculty, course, program, studyForm, department) {
+        entries.filter { entry ->
+            entry.choice.matchesNameQuery(state.search) && (!favoritesOnly || entry.choice.key in favorites) &&
+                (faculty == null || entry.faculty == faculty) && (course == null || entry.course == course) &&
+                (program == null || entry.program == program) &&
+                (studyForm == null || entry.studyForm == studyForm) && (department == null || entry.department == department)
+        }.sortedByDescending { it.choice.key in favorites }
     }
     val listState = rememberLazyListState()
-    LaunchedEffect(pickingTeacher, state.search) {
-        if (browsingTeachers) listState.scrollToItem(0)
+    var lastSearch by rememberSaveable { mutableStateOf(state.search) }
+    LaunchedEffect(directory, state.search) {
+        if (directory != null && lastSearch != state.search) {
+            listState.scrollToItem(0)
+            lastSearch = state.search
+        }
     }
 
-    LazyColumn(
-        modifier.fillMaxSize(),
-        state = listState,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+    Box(
+        modifier.fillMaxSize().pullToRefresh(
+            state = pullState,
+            isRefreshing = refreshing,
+            enabled = refreshEnabled,
+            onRefresh = { refreshChoice?.let { model.refreshVisibleSchedule(it, selectedDay) } }
+        )
     ) {
-        item(key = "heading") {
-            if (browsingTeachers) {
-                ScreenTitle("Расписание препода")
-            } else {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item(key = "heading") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    ScreenTitle("Моё расписание", Modifier.weight(1f))
-                    TextButton(model::logout, enabled = !state.busy) { Text("Выйти") }
+                    val title = when (opened?.kind) {
+                        ScheduleKind.GROUP -> "Расписание группы"
+                        ScheduleKind.TEACHER -> "Расписание преподавателя"
+                        else -> state.section.title
+                    }
+                    ScreenTitle(title, Modifier.weight(1f))
+                    if (state.section != ScheduleSection.PROFILE) {
+                        TextButton(model::logout) { Text("Выйти") }
+                    }
                 }
             }
-        }
 
-        if (browsingTeachers) {
-            item(key = "teacher-search") { TeacherSearch(state, model, clearFocus) }
-        }
-        if (state.busy) {
-            item(key = "progress") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        }
-        state.message?.let { message ->
-            item(key = "message") {
-                Text(message)
-                if (pickingTeacher && state.choices.isEmpty() && !state.busy) {
-                    TextButton(model::loadTeachers) { Text("Повторить поиск") }
+            if (state.section == ScheduleSection.PROFILE) {
+                item(key = "logout") {
+                    TextButton(model::logout) { Text("Выйти из аккаунта") }
+                }
+                return@LazyColumn
+            }
+            if (opened != null) {
+                item(key = "back-to-directory") {
+                    TextButton(model::closeSchedule, enabled = !state.busy) {
+                        Text(if (state.scheduleHistory.isEmpty()) "К списку" else "Назад")
+                    }
                 }
             }
-        }
-
-        when {
-            pickingTeacher -> {
-                if (matches.isEmpty() && !state.busy && (state.message == null || state.search.isNotBlank())) {
-                    item(key = "empty-directory") { Text("Преподаватели не найдены.") }
-                }
-                items(matches, key = Choice::id) { choice ->
-                    Column(
-                        Modifier.fillMaxWidth().clickable(enabled = !state.busy) {
-                            clearFocus()
-                            model.choose(choice)
+            if (directory != null) {
+                item(key = "directory-search") { DirectorySearch(state, model, clearFocus) }
+                item(key = "directory-filters") {
+                    Column {
+                        TextButton({ favoritesOnly = !favoritesOnly }) {
+                            Text(if (favoritesOnly) "Показать все" else "Только избранное")
                         }
-                    ) {
-                        Text(choice.name, Modifier.padding(vertical = 13.dp))
+                        DirectoryFilter("Институт", faculty, entries.mapNotNull { it.faculty }) { faculty = it }
+                        if (groups) {
+                            DirectoryFilter("Курс", course, entries.mapNotNull { it.course }) { course = it }
+                            DirectoryFilter("Направление подготовки", program, entries.mapNotNull { it.program }) { program = it }
+                            DirectoryFilter("Форма обучения", studyForm, entries.mapNotNull { it.studyForm }) { studyForm = it }
+                        } else {
+                            DirectoryFilter("Кафедра", department, entries.mapNotNull { it.department }) { department = it }
+                        }
+                        if (favoritesOnly || faculty != null || department != null ||
+                            course != null || program != null || studyForm != null
+                        ) {
+                            TextButton({
+                                favoritesOnly = false
+                                faculty = null
+                                department = null
+                                course = null
+                                program = null
+                                studyForm = null
+                            }) { Text("Сбросить фильтры") }
+                        }
+                    }
+                }
+            }
+            if (state.busy) {
+                item(key = "progress") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            }
+            state.message?.let { message ->
+                item(key = "message") {
+                    Text(message)
+                }
+            }
+
+            val owner = opened ?: schedule?.choice
+            if (owner != null) {
+                item(key = "schedule-owner") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(owner.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        if (owner.kind == ScheduleKind.GROUP || owner.kind == ScheduleKind.TEACHER) {
+                            FavoriteButton(owner, favorites, state.pendingFavorites.keys, model::setFavorite)
+                        }
+                    }
+                }
+            }
+
+            when {
+                directory != null -> {
+                    if (matches.isEmpty() && !state.busy) {
+                        item(key = "empty-directory") {
+                            Text(if (entries.isEmpty()) "Справочник ещё не загружен." else "По заданным условиям ничего не найдено.")
+                        }
+                    }
+                    items(matches, key = { it.choice.id }) { entry ->
+                        val choice = entry.choice
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).clickable(enabled = !state.busy) {
+                                clearFocus()
+                                model.choose(choice)
+                            }.padding(vertical = 10.dp)) {
+                                Text(choice.name)
+                                val details = listOfNotNull(
+                                    entry.faculty, entry.course?.let { "$it курс" }, entry.program, entry.studyForm, entry.department
+                                )
+                                if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                            }
+                            FavoriteButton(choice, favorites, state.pendingFavorites.keys, model::setFavorite)
+                        }
                         HorizontalDivider(color = gridLine)
                     }
                 }
-            }
-            schedule != null -> {
-                item(key = "table") {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(schedule.choice.name, style = MaterialTheme.typography.titleMedium)
-                        ScheduleCalendar(schedule)
+                schedule != null -> {
+                    item(key = "table") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (schedule.choice.key in state.refreshErrors && !refreshing)
+                                Text("Не удалось обновить расписание. Показаны сохранённые данные.")
+                            val personalGroupId = state.personalStudentTimetable?.choice?.id
+                            val browsingGroup = opened?.kind == ScheduleKind.GROUP
+                            val selectedSubgroup = if (browsingGroup) browsedSubgroup
+                                else personalGroupId?.let(state::displayedSubgroup)
+                            val selectSubgroup: ((Int?) -> Unit)? = when {
+                                browsingGroup -> { id -> browsedSubgroup = id }
+                                personalGroupId != null -> { id -> model.showSubgroup(personalGroupId, id) }
+                                else -> null
+                            }
+                            ScheduleCalendar(
+                                schedule, state.academicPeriod, selectedDay, { selectedDay = it },
+                                selectedSubgroup, selectSubgroup, state.observedWeeks
+                            ) { lesson, day, kind ->
+                                model.openLessonParticipant(schedule.choice, lesson, day, kind)
+                            }
+                        }
+                    }
+                    if (state.section == ScheduleSection.OWN && opened == null) {
+                        items(state.personalSchedules.filter { it != schedule }, key = { it.choice.id }) { other ->
+                            TextButton({ model.showPersonalSchedule(other) }, enabled = !state.busy) { Text(other.choice.name) }
+                        }
                     }
                 }
-                if (!browsingTeachers) {
-                    items(state.tablesForTab.filter { it != schedule }, key = { it.choice.id }) { other ->
-                        TextButton({ model.show(other) }, enabled = !state.busy) { Text(other.choice.name) }
-                    }
+                opened != null -> item(key = "no-loaded-timetable") {
+                    Text(if (opened.key in state.refreshErrors) "Не удалось загрузить расписание."
+                        else "Расписание ещё не загружено.")
+                }
+                else -> item(key = "no-schedule") {
+                    Text(
+                        if (state.accountType == null) "ЭИОС пока не сообщила тип аккаунта."
+                        else "Расписание пока недоступно."
+                    )
                 }
             }
-            browsingTeachers -> item(key = "choose-teacher") {
-                TextButton(model::openTeacherSearch, enabled = !state.busy) { Text("Выбрать преподавателя") }
-            }
-            else -> item(key = "no-schedule") {
-                Text(
-                    if (state.accountType == null) "ЭИОС пока не сообщила тип аккаунта."
-                    else "Расписание пока недоступно."
-                )
-            }
+        }
+        if (refreshEnabled || refreshing) {
+            PullToRefreshDefaults.Indicator(
+                state = pullState,
+                isRefreshing = refreshing,
+                modifier = Modifier.align(Alignment.TopCenter),
+                containerColor = Color.White,
+                color = Color.Black
+            )
         }
     }
 }
 
 @Composable
-private fun TeacherSearch(state: ScreenState, model: ScheduleViewModel, clearFocus: () -> Unit) {
-    var query by remember { mutableStateOf(state.search) }
-    val updateQuery: (String) -> Unit = { text ->
-        query = text
-        model.search(text)
-    }
+private fun FavoriteButton(
+    choice: Choice,
+    favorites: Set<Pair<ScheduleKind, Int>>,
+    pending: Set<Pair<ScheduleKind, Int>>,
+    onChange: (Choice, Boolean) -> Unit
+) {
+    val favorite = choice.key in favorites
+    IconToggleButton(
+        checked = favorite,
+        onCheckedChange = { onChange(choice, it) },
+        enabled = choice.key !in pending,
+        modifier = Modifier.semantics {
+            contentDescription = if (favorite) "Убрать из избранного" else "Добавить в избранное"
+        }
+    ) { Text(if (favorite) "★" else "☆") }
+}
+
+@Composable
+private fun DirectorySearch(state: ScreenState, model: ScheduleViewModel, clearFocus: () -> Unit) {
+    val query = state.search
     OutlinedTextField(
         query,
-        updateQuery,
-        Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) model.openTeacherSearch() },
-        label = { Text("Поиск по ФИО") },
+        model::search,
+        Modifier.fillMaxWidth(),
+        label = { Text(if (state.catalog == Catalog.GROUPS) "Поиск по названию группы" else "Поиск по ФИО") },
         leadingIcon = {
             Canvas(Modifier.size(22.dp)) {
                 val stroke = 1.8.dp.toPx()
@@ -224,7 +438,7 @@ private fun TeacherSearch(state: ScreenState, model: ScheduleViewModel, clearFoc
         },
         trailingIcon = if (query.isEmpty()) null else {
             {
-                IconButton({ updateQuery("") }, modifier = Modifier.semantics { contentDescription = "Очистить поиск" }) {
+                IconButton({ model.search("") }, modifier = Modifier.semantics { contentDescription = "Очистить поиск" }) {
                     Text("×", style = MaterialTheme.typography.titleLarge)
                 }
             }
@@ -232,6 +446,7 @@ private fun TeacherSearch(state: ScreenState, model: ScheduleViewModel, clearFoc
         singleLine = true,
         keyboardOptions = KeyboardOptions(
             autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Text,
             imeAction = ImeAction.Search,
             hintLocales = LocaleList("ru-RU")
         ),
@@ -240,17 +455,81 @@ private fun TeacherSearch(state: ScreenState, model: ScheduleViewModel, clearFoc
 }
 
 @Composable
-private fun ScheduleCalendar(schedule: TimeTable) {
-    val today = remember { kemerovoDay() }
-    val firstMonday = rememberSaveable { mondayOf(today) }
-    var selectedDay by rememberSaveable { mutableIntStateOf(today) }
-    val middle = 26
-    val pager = rememberPagerState(initialPage = middle) { middle * 2 + 1 }
+private fun <T : Comparable<T>> DirectoryFilter(label: String, selected: T?, values: List<T>, select: (T?) -> Unit) {
+    if (values.isEmpty() && selected == null) return
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton({ expanded = true }) { Text(if (selected == null) label else "$label: $selected") }
+        DropdownMenu(expanded, { expanded = false }) {
+            DropdownMenuItem(text = { Text("Все") }, onClick = {
+                select(null)
+                expanded = false
+            })
+            for (value in values.distinct().sorted()) {
+                DropdownMenuItem(text = { Text(value.toString()) }, onClick = {
+                    select(value)
+                    expanded = false
+                })
+            }
+        }
+    }
+}
 
-    Text(
-        formatScheduleDay(selectedDay, "LLLL yyyy").replaceFirstChar { it.uppercase() },
-        style = MaterialTheme.typography.labelLarge
-    )
+@Composable
+private fun ScheduleCalendar(
+    schedule: TimeTable, activePeriod: AcademicPeriod?, selectedDay: Int, onDaySelected: (Int) -> Unit,
+    selectedSubgroup: Int?, onSubgroupSelected: ((Int?) -> Unit)?,
+    observedWeeks: Map<Int, ObservedAcademicWeek>,
+    onParticipantClick: (Lesson, Int, ScheduleKind) -> Unit
+) {
+    val startDay = remember { selectedDay }
+    var anchorMonday by rememberSaveable { mutableIntStateOf(mondayOf(startDay)) }
+    val centerPage = 26
+    val pager = rememberPagerState(initialPage = centerPage) { centerPage * 2 + 1 }
+    val scope = rememberCoroutineScope()
+    val observations = remember(schedule, observedWeeks) { schedule.observedWeeks() + observedWeeks }
+    val panelMonday = anchorMonday + (pager.currentPage - centerPage) * 7
+    val confirmedWeek = confirmedWeekForPanel(panelMonday, selectedDay, activePeriod, observations)
+    val timetable = schedule.tableOn(selectedDay, activePeriod)
+    val dayData = remember(timetable, selectedDay) { timetable?.dayInPeriod(selectedDay) }
+    val receivedAtLabel = remember(dayData) { dayData?.snapshot?.formatReceivedAt() }
+    val subgroupNames = if (schedule.choice.kind == ScheduleKind.GROUP) {
+        (timetable ?: schedule).subgroupNamesById
+    } else emptyMap()
+    if (onSubgroupSelected != null && (subgroupNames.isNotEmpty() || selectedSubgroup != null)) {
+        SubgroupFilter(schedule.choice.id, selectedSubgroup, subgroupNames, onSubgroupSelected)
+    }
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            formatScheduleDay(panelMonday, "LLLL yyyy").replaceFirstChar { it.uppercase() },
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelLarge
+        )
+        TextButton(onClick = {
+            val today = kemerovoDay()
+            val todayMonday = mondayOf(today)
+            val todayPage = centerPage + (todayMonday - anchorMonday) / 7
+            onDaySelected(today)
+            scope.launch {
+                if (todayPage in 0 until pager.pageCount) {
+                    pager.scrollToPage(todayPage)
+                } else {
+                    anchorMonday = todayMonday
+                    pager.scrollToPage(centerPage)
+                }
+            }
+        }) { Text("Сегодня") }
+    }
+    val parityLabel = when (confirmedWeek?.parity) {
+        Week.EVEN -> "Чётная"
+        Week.ODD -> "Нечётная"
+        else -> null
+    }
+    val weekLabel = listOfNotNull(confirmedWeek?.number?.let { "Учебная неделя $it" }, parityLabel)
+    if (weekLabel.isNotEmpty()) {
+        Text(weekLabel.joinToString(" · "), style = MaterialTheme.typography.labelLarge)
+    }
     HorizontalPager(
         state = pager,
         modifier = Modifier.fillMaxWidth(),
@@ -258,18 +537,65 @@ private fun ScheduleCalendar(schedule: TimeTable) {
         pageSpacing = 6.dp
     ) { page ->
         Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            val monday = firstMonday + (page - middle) * 7
+            val monday = anchorMonday + (page - centerPage) * 7
             weekdayLabels.forEachIndexed { index, label ->
                 val day = monday + index
-                DaySquare(day, label, day == selectedDay, Modifier.weight(1f)) { selectedDay = day }
+                DaySquare(day, label, day == selectedDay, Modifier.weight(1f)) { onDaySelected(day) }
             }
         }
     }
-    val lessons = schedule.lessonsOn(selectedDay)
+    if (receivedAtLabel != null) {
+        val shape = RoundedCornerShape(4.dp)
+        Text(
+            "Актуально на $receivedAtLabel",
+            modifier = Modifier.border(1.dp, gridLine, shape).padding(horizontal = 8.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+    Text(
+        formatScheduleDay(selectedDay, "EEEE, d MMMM yyyy").replaceFirstChar { it.uppercase() },
+        style = MaterialTheme.typography.labelLarge
+    )
+    val lessons = dayData?.lessons
+    val visibleLessons = if (selectedSubgroup == null) lessons else lessons?.filter {
+        it.audience.includesSubgroup(selectedSubgroup) != false
+    }
     when {
-        lessons == null -> Text("На эту неделю расписание недоступно.")
-        lessons.isEmpty() -> Text("Пар нет.")
-        else -> LessonTable(lessons, schedule.week == null && schedule.snapshot.referenceWeek == null)
+        visibleLessons == null -> Text("На выбранную неделю расписание не загружено.")
+        lessons.isNullOrEmpty() -> Text("Пар нет.")
+        visibleLessons.isEmpty() -> Text("Для выбранной подгруппы пар нет.")
+        else -> LessonTable(
+            visibleLessons, schedule.week == null && schedule.snapshot.referenceWeek == null,
+            schedule.choice.kind, subgroupNames
+        ) { lesson, kind ->
+            onParticipantClick(lesson, selectedDay, kind)
+        }
+    }
+}
+
+private fun subgroupLabel(id: Int, name: String?): String =
+    name?.takeIf(String::isNotBlank) ?: "Подгруппа (ID $id)"
+
+@Composable
+private fun SubgroupFilter(groupId: Int, selected: Int?, names: Map<Int, String?>, select: (Int?) -> Unit) {
+    var expanded by remember(groupId) { mutableStateOf(false) }
+    val all = "Все подгруппы"
+    Box {
+        TextButton({ expanded = true }) {
+            Text(selected?.let { subgroupLabel(it, names[it]) } ?: all)
+        }
+        DropdownMenu(expanded, { expanded = false }) {
+            DropdownMenuItem(text = { Text(all) }, onClick = {
+                expanded = false
+                select(null)
+            })
+            for ((id, name) in names.toSortedMap()) {
+                DropdownMenuItem(text = { Text(subgroupLabel(id, name)) }, onClick = {
+                    expanded = false
+                    select(id)
+                })
+            }
+        }
     }
 }
 
@@ -291,7 +617,10 @@ private fun DaySquare(day: Int, label: String, selected: Boolean, modifier: Modi
 }
 
 @Composable
-private fun LessonTable(lessons: List<Lesson>, showParity: Boolean) {
+private fun LessonTable(
+    lessons: List<Lesson>, showParity: Boolean, ownerKind: ScheduleKind?, subgroupNames: Map<Int, String?>,
+    onParticipantClick: (Lesson, ScheduleKind) -> Unit
+) {
     Column(Modifier.fillMaxWidth().border(1.dp, gridLine)) {
         TableRow("Время", "Пара", "Ауд.", header = true)
         lessons.forEach { lesson ->
@@ -301,14 +630,37 @@ private fun LessonTable(lessons: List<Lesson>, showParity: Boolean) {
                 Week.ODD -> "Нечётная неделя"
                 Week.BOTH -> null
             }
-            val details = listOfNotNull(lesson.details.takeIf(String::isNotBlank), parity).joinToString(" · ")
-            TableRow(lesson.time, lesson.subject, lesson.room ?: "—", details)
+            val participants = listOfNotNull(
+                lesson.teacherName?.let { ScheduleKind.TEACHER to it },
+                lesson.groupName?.let { ScheduleKind.GROUP to it }
+            )
+            val metadata = if (participants.isEmpty()) listOfNotNull(lesson.details.takeIf(String::isNotBlank))
+                else listOfNotNull(lesson.lessonType, lesson.periodType)
+            val audienceLabel = when (ownerKind) {
+                ScheduleKind.GROUP, ScheduleKind.TEACHER -> when (val audience = lesson.audience) {
+                    LessonAudience.Unknown -> "Состав не указан".takeIf { subgroupNames.isNotEmpty() }
+                    LessonAudience.WholeGroup -> "Вся группа".takeIf { ownerKind == ScheduleKind.GROUP }
+                    is LessonAudience.Subgroups -> audience.namesById.entries.sortedBy { it.key }
+                        .joinToString(", ") { (id, name) -> subgroupLabel(id, name ?: subgroupNames[id]) }
+                }
+                else -> null
+            }
+            val details = (metadata + listOfNotNull(parity)).joinToString(" · ")
+            TableRow(
+                lesson.time, lesson.subject, lesson.room ?: "—", details,
+                participants = participants, ownerKind = ownerKind, audienceLabel = audienceLabel
+            ) { kind -> onParticipantClick(lesson, kind) }
         }
     }
 }
 
 @Composable
-private fun TableRow(time: String, subject: String, room: String, details: String = "", header: Boolean = false) {
+private fun TableRow(
+    time: String, subject: String, room: String, details: String = "", header: Boolean = false,
+    participants: List<Pair<ScheduleKind, String>> = emptyList(), ownerKind: ScheduleKind? = null,
+    audienceLabel: String? = null,
+    onParticipantClick: (ScheduleKind) -> Unit = {}
+) {
     val style = if (header) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyMedium
     val weight = if (header) FontWeight.Bold else FontWeight.Normal
     Row(
@@ -321,6 +673,28 @@ private fun TableRow(time: String, subject: String, room: String, details: Strin
             Text(subject, style = style, fontWeight = weight)
             if (details.isNotBlank()) {
                 Text(details, style = MaterialTheme.typography.bodySmall)
+            }
+            for ((kind, name) in participants) {
+                if (kind == ownerKind) {
+                    Text(name, style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(
+                        name,
+                        Modifier.clickable(role = Role.Button) { onParticipantClick(kind) }.padding(vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        textDecoration = TextDecoration.Underline
+                    )
+                }
+            }
+            if (audienceLabel != null) {
+                Text(
+                    audienceLabel,
+                    Modifier.padding(top = 4.dp)
+                        .border(1.dp, gridLine, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium
+                )
             }
         }
         Box(Modifier.fillMaxHeight().width(1.dp).background(gridLine))
