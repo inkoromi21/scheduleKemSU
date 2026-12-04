@@ -40,7 +40,7 @@ internal class AppearanceSettings(context: Context) {
 }
 
 @Composable
-internal fun ScheduleAppTheme(mode: AppThemeMode, content: @Composable () -> Unit) {
+internal fun ScheduleAppTheme(mode: AppThemeMode, lightHeader: Boolean, content: @Composable () -> Unit) {
     val dark = when (mode) {
         AppThemeMode.LIGHT -> false
         AppThemeMode.DARK -> true
@@ -50,11 +50,11 @@ internal fun ScheduleAppTheme(mode: AppThemeMode, content: @Composable () -> Uni
     SideEffect {
         val activity = view.context as? ComponentActivity
         val style = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark }
+        val statusBar = if (lightHeader) {
+            SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        } else style
         activity?.enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT
-            ),
+            statusBarStyle = statusBar,
             navigationBarStyle = style
         )
     }

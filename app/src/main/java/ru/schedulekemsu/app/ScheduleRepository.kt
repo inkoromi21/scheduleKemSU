@@ -3,6 +3,9 @@ package ru.schedulekemsu.app
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -86,8 +89,7 @@ internal class ScheduleRepository(
     @Volatile private var requestEpoch = Any()
     @Volatile private var accountScheduleKeys = emptySet<Pair<ScheduleKind, Int>>()
     private var ownGroups: List<OwnGroup> = emptyList()
-    private val directoryLock = Mutex()
-    private val loadedDirectories = mutableSetOf<Catalog>()
+    private val directoryLocks = mapOf(Catalog.GROUPS to Mutex(), Catalog.TEACHERS to Mutex())
     private data class RequestKey(val epoch: Any, val method: String, val query: Map<String, Int>)
     private data class ScheduleResponse(val body: JsonObject, val receivedAt: Long)
     private data class RecentResponse(val at: Long, val response: ScheduleResponse)
@@ -135,6 +137,7 @@ internal class ScheduleRepository(
 
     suspend fun profile(
         previous: UserProfile?,
+        refreshOwnGroups: Boolean,
         onPartFinished: (ProfileRequest) -> Unit,
         onPart: suspend (UserProfile) -> Unit
     ): UserProfile = withContext(ProfileDiagnostics) {
@@ -180,9 +183,13 @@ internal class ScheduleRepository(
         }
         when (result.role) {
             AccountType.STUDENT -> part(ProfileRequest.OWN_GROUPS) {
-                val groups = ownGroups.ifEmpty { local?.readOwnGroups(account.login).orEmpty() }
-                if (groups.isEmpty()) catalog(Catalog.OWN)
-                else ProfileDiagnostics.logStudyYears(groups)
+                if (refreshOwnGroups) {
+                    catalog(Catalog.OWN)
+                } else {
+                    val groups = ownGroups.ifEmpty { local?.readOwnGroups(account.login).orEmpty() }
+                    if (groups.isEmpty()) catalog(Catalog.OWN)
+                    else ProfileDiagnostics.logStudyYears(groups)
+                }
             }
             AccountType.TEACHER -> part(ProfileRequest.EMPLOYEE_INFO) {
                 val response = auth.read(ProfileRequest.EMPLOYEE_INFO.path, emptyMap())
@@ -350,24 +357,38 @@ internal class ScheduleRepository(
         SemesterDownload(tables, tables.size == missing.size)
     }
 
-    suspend fun loadScheduleDirectory(catalog: Catalog, beforeRequest: suspend () -> Unit = {}) {
-        // Wait for foreground work before taking the shared catalog lock.
-        beforeRequest()
-        directoryLock.withLock {
-            if (catalog in loadedDirectories) return@withLock
+    suspend fun loadScheduleDirectory(catalog: Catalog, onFirstGroups: suspend () -> Unit = {}): Boolean {
+        val lock = directoryLocks[catalog] ?: return false
+        return lock.withLock {
+            val savedAt = local?.directoryUpdatedAt(catalog)
+            if (savedAt != null && System.currentTimeMillis() - savedAt in 0 until DIRECTORY_MAX_AGE)
+                return@withLock false
             when (catalog) {
                 Catalog.TEACHERS -> catalog(Catalog.TEACHERS)
                 Catalog.GROUPS -> {
-                    val faculties = catalog(Catalog.FACULTIES)
-                    for (faculty in faculties) catalog(Catalog.GROUPS, faculty.id)
+                    val faculties = catalog(Catalog.FACULTIES).distinctBy(Choice::id)
+                    var published = false
+                    var complete = true
+                    for (batch in faculties.chunked(3)) {
+                        val groups = coroutineScope {
+                            batch.map { faculty ->
+                                async { scheduleOrNull { catalog(Catalog.GROUPS, faculty.id) } }
+                            }.awaitAll()
+                        }
+                        if (groups.any { it == null }) complete = false
+                        if (!published && groups.any { !it.isNullOrEmpty() }) {
+                            published = true
+                            onFirstGroups()
+                        }
+                    }
+                    if (!complete) throw EiosError("Не удалось загрузить группы всех институтов.")
                 }
-                else -> return@withLock
+                else -> return@withLock false
             }
-            loadedDirectories += catalog
+            local?.markDirectoryUpdated(catalog, System.currentTimeMillis())
+            true
         }
     }
-
-    suspend fun clearScheduleDirectories() = directoryLock.withLock { loadedDirectories.clear() }
 
     private suspend fun <T> scheduleOrNull(action: suspend () -> T): T? = try {
         action()
@@ -433,13 +454,14 @@ internal class ScheduleRepository(
     }
 
     private companion object {
+        const val DIRECTORY_MAX_AGE = 24 * 60 * 60 * 1000L
         val sharedScheduleMethods = setOf(
             "currentDayInfo", "weekList", "getGroupSheduleTable", "prepSheduleTable", "auditorSchedule",
             "facultyList", "groupList", "teacherList", "scheduleAuditorList"
         )
     }
 
-    suspend fun catalog(catalog: Catalog, faculty: Int? = null): List<Choice> {
+    suspend fun catalog(catalog: Catalog, faculty: Int? = null): List<Choice> = withContext(Dispatchers.IO) {
         val query = if (faculty == null) emptyMap() else mapOf("facultyId" to faculty)
         val items = read(catalog.method, query).objects(catalog.list)
         val entries = items.map { item ->
@@ -464,7 +486,7 @@ internal class ScheduleRepository(
         } else {
             local?.saveUniversityCatalog(catalog, faculty, entries)
         }
-        return entries.map(CatalogEntry::choice).sortedBy(Choice::name)
+        entries.map(CatalogEntry::choice).sortedBy(Choice::name)
     }
 
     suspend fun universityCalendar(): ScheduleCalendarData {

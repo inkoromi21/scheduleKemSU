@@ -6,12 +6,27 @@ import java.util.Locale
 import java.util.TimeZone
 
 private const val MILLIS_PER_DAY = 86_400_000L
+internal val lessonTimeRange = Regex("^\\s*(\\d{1,2}:\\d{2})\\s*[-–—−]\\s*(\\d{1,2}:\\d{2})\\s*$")
 private val kemerovoTime = TimeZone.getTimeZone("Asia/Novokuznetsk")
 private val utc = TimeZone.getTimeZone("UTC")
 private val russian = Locale.forLanguageTag("ru")
 
 internal fun kemerovoDay(now: Long = System.currentTimeMillis()): Int =
     Math.floorDiv(now + kemerovoTime.getOffset(now), MILLIS_PER_DAY).toInt()
+
+internal fun lessonProgressAt(day: Int, time: String?, now: Long): Float? {
+    if (day != kemerovoDay(now)) return null
+    val range = time?.let(lessonTimeRange::matchEntire) ?: return null
+    fun minuteOfDay(value: String): Int? {
+        val (hours, minutes) = value.split(':').map(String::toInt)
+        return (hours * 60 + minutes).takeIf { hours in 0..23 && minutes in 0..59 }
+    }
+    val start = minuteOfDay(range.groupValues[1]) ?: return null
+    val end = minuteOfDay(range.groupValues[2]) ?: return null
+    val localMinute = Math.floorMod(now + kemerovoTime.getOffset(now), MILLIS_PER_DAY) / 60_000.0
+    if (localMinute < start || localMinute >= end) return null
+    return ((localMinute - start) / (end - start)).toFloat()
+}
 
 internal fun weekdayIndex(day: Int): Int = Math.floorMod(day + 3, 7)
 
@@ -97,7 +112,37 @@ private fun ScheduleSnapshot.coversDate(day: Int): Boolean {
     }
 }
 
-internal data class ScheduleDayData(val snapshot: ScheduleSnapshot, val lessons: List<Lesson>)
+internal data class ScheduleDayData(
+    val snapshot: ScheduleSnapshot,
+    val lessons: List<Lesson>,
+    val weekNumber: Int?,
+    val parity: Week?
+)
+
+internal fun TimeTable.academicWeekOn(
+    day: Int, activePeriod: AcademicPeriod?, observations: Map<Int, ObservedAcademicWeek>
+): ObservedAcademicWeek? {
+    confirmedWeekForPanel(mondayOf(day), day, activePeriod, observations)?.let { observed ->
+        return observed.copy(parity = observed.parity ?: observed.number?.weekParity())
+    }
+    val snapshot = tableOn(day, activePeriod)?.snapshot ?: return null
+    val anchor = snapshot.anchorDay() ?: return null
+    val offset = (mondayOf(day) - mondayOf(anchor)) / 7
+    val number = snapshot.referenceWeek?.plus(offset)
+    if (number != null && number < 1) return null
+    val parity = snapshot.parityAt(offset, number)
+    return ObservedAcademicWeek(day, number, parity)
+}
+
+private fun Int.weekParity(): Week = if (this % 2 == 0) Week.EVEN else Week.ODD
+
+private fun ScheduleSnapshot.parityAt(offset: Int, number: Int?): Week? = when {
+    week == null -> number?.weekParity()
+    offset % 2 == 0 -> week
+    week == Week.ODD -> Week.EVEN
+    week == Week.EVEN -> Week.ODD
+    else -> week
+}
 
 internal fun TimeTable.lessonsInPeriod(day: Int, selectedWeek: Int? = null): List<Lesson>? =
     dayInPeriod(day, selectedWeek)?.lessons
@@ -120,16 +165,10 @@ internal fun TimeTable.dayInPeriod(day: Int, selectedWeek: Int? = null): Schedul
     if (snapshot.sourceWeekId != null && snapshot.weekIds.isNotEmpty() &&
         weekNumber?.let(snapshot.weekIds::get) != snapshot.sourceWeekId
     ) return null
-    val parity = when {
-        week == null && weekNumber != null -> if (weekNumber % 2 == 0) Week.EVEN else Week.ODD
-        offset % 2 == 0 -> week
-        week == Week.ODD -> Week.EVEN
-        week == Week.EVEN -> Week.ODD
-        else -> week
-    }
+    val parity = snapshot.parityAt(offset, weekNumber)
     val lessons = lessonsForWeekday(weekdayIndex(day) + 1).filter {
         (parity == null || it.week == Week.BOTH || it.week == parity) &&
             (weekNumber == null || it.weeks == null || weekNumber in it.weeks)
     }
-    return ScheduleDayData(snapshot, lessons)
+    return ScheduleDayData(snapshot, lessons, weekNumber, parity)
 }

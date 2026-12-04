@@ -22,14 +22,15 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val theme by model.theme.collectAsStateWithLifecycle()
-            ScheduleAppTheme(theme) {
-                val state by model.state.collectAsStateWithLifecycle()
+            val state by model.state.collectAsStateWithLifecycle()
+            val showSchedule = state.hasSession && !state.logoutPending
+            ScheduleAppTheme(theme, lightHeader = showSchedule) {
                 SideEffect {
                     if (state.hasSession && !state.preparingSchedule) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
                 when {
-                    (state.hasSession && !state.preparingSchedule) || state.initialPersonalLoading -> ScheduleScreen(state, model)
+                    showSchedule -> ScheduleScreen(state, model)
                     else -> LoginScreen(state, model)
                 }
                 if (resumed && state.hasSession) {

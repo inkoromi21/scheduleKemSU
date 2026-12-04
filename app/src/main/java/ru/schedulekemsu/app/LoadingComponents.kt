@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -43,9 +42,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -126,37 +125,33 @@ internal fun rememberLoadingReveal(loading: Boolean): Modifier {
 }
 
 @Composable
-internal fun LoadingHint(text: String) {
-    Text(
-        text, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium
-    )
+internal fun KemsuLoadingSkeleton(modifier: Modifier = Modifier) {
+    KemsuShimmer {
+        Column(
+            modifier.fillMaxWidth().semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate },
+            verticalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)
+        ) {
+            KemsuSkeleton(Modifier.fillMaxWidth(0.75f).height(18.dp))
+            KemsuSkeleton(Modifier.fillMaxWidth(0.5f).height(12.dp))
+        }
+    }
 }
 
 @Composable
 internal fun ScheduleAgendaSkeleton() {
     KemsuShimmer {
-        Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-            KemsuCard(
-                Modifier.fillMaxWidth(), containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = KemsuShape.Compact,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = KemsuDimensions.Gap)
-            ) {
-                LoadingHint("Загружаем расписание…")
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                KemsuSkeleton(Modifier.width(136.dp).height(20.dp))
-                KemsuSkeleton(Modifier.width(44.dp).height(13.dp))
-            }
+        Column(
+            Modifier.semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate },
+            verticalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            KemsuSkeleton(Modifier.width(136.dp).height(20.dp))
             repeat(3) {
-                Row(Modifier.fillMaxWidth()) {
-                    SkeletonSlotTime()
-                    KemsuCard(
-                        Modifier.weight(1f).heightIn(min = 85.dp),
-                        contentPadding = PaddingValues(KemsuDimensions.CardInset, 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        KemsuSkeleton(Modifier.width(65.dp).height(KemsuDimensions.BadgeHeight), KemsuShape.Compact)
+                KemsuLessonCard(type = null, progress = null, time = { SkeletonSlotTime() }, Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            KemsuSkeleton(Modifier.width(35.dp).height(KemsuDimensions.BadgeHeight), KemsuShape.Compact)
+                            KemsuSkeleton(Modifier.width(50.dp).height(KemsuDimensions.BadgeHeight), KemsuShape.Compact)
+                        }
                         KemsuSkeleton(Modifier.fillMaxWidth(0.82f).height(18.dp))
                         KemsuSkeleton(Modifier.fillMaxWidth(0.52f).height(12.dp))
                     }
@@ -169,7 +164,6 @@ internal fun ScheduleAgendaSkeleton() {
 @Composable
 private fun SkeletonSlotTime() {
     Column(
-        Modifier.width(KemsuDimensions.AgendaTimeWidth).padding(top = 8.dp, end = 5.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         KemsuSkeleton(Modifier.fillMaxWidth(0.77f).height(12.dp))

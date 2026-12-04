@@ -268,6 +268,12 @@ internal class LocalData(private val context: Context) {
     suspend fun scheduleDirectory(kind: ScheduleKind) =
         withContext(Dispatchers.IO) { university.directory(kind) }
 
+    suspend fun directoryUpdatedAt(catalog: Catalog) =
+        withContext(Dispatchers.IO) { university.directoryUpdatedAt(catalog) }
+
+    suspend fun markDirectoryUpdated(catalog: Catalog, completedAt: Long) =
+        withContext(Dispatchers.IO) { university.markDirectoryUpdated(catalog, completedAt) }
+
     suspend fun relatedSchedules(
         source: Choice, lesson: Lesson, day: Int, kind: ScheduleKind,
         known: List<TimeTable>, period: AcademicPeriod?
@@ -292,8 +298,6 @@ internal class LocalData(private val context: Context) {
                 }
             }
     }
-
-    suspend fun hasScheduleDirectory() = withContext(Dispatchers.IO) { university.hasScheduleDirectory() }
 
     suspend fun universityLessonsOn(choice: Choice, day: Int): List<Lesson>? = withContext(Dispatchers.IO) {
         university.schedule(choice, weekdayIndex(day) + 1)?.lessonsOn(day, university.activePeriod())

@@ -11,7 +11,7 @@ import java.util.Locale
 internal const val UNIVERSITY_SCHEDULE_DB = "university-schedules.db"
 
 internal class UniversityScheduleDb(context: Context) :
-    SQLiteOpenHelper(context, UNIVERSITY_SCHEDULE_DB, null, 6) {
+    SQLiteOpenHelper(context, UNIVERSITY_SCHEDULE_DB, null, 7) {
 
     fun clearCachedData() {
         val db = writableDatabase
@@ -21,7 +21,7 @@ internal class UniversityScheduleDb(context: Context) :
                 "schedule_lesson", "schedule_day", "schedule", "lesson", "subgroup",
                 "study_group", "teacher", "entity", "department", "program", "institute",
                 "academic_week", "academic_period", "observed_academic_week", "observed_academic_period",
-                "university_schedule_failure", "university_sync_progress"
+                "university_schedule_failure", "university_sync_progress", "directory_refresh"
             )) delete(table, null, null)
             // Keep last_completed_at, so clearing cache cannot force a university-wide download.
             update("university_sync_state", values("run_key" to null, "period_key" to null, "started_at" to null),
@@ -132,6 +132,7 @@ internal class UniversityScheduleDb(context: Context) :
         createSyncState(db)
         createObservedPeriod(db)
         createObservedWeeks(db)
+        createDirectoryRefresh(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -140,6 +141,21 @@ internal class UniversityScheduleDb(context: Context) :
         if (oldVersion < 4) createObservedPeriod(db)
         if (oldVersion < 5) db.execSQL("ALTER TABLE schedule_lesson ADD COLUMN audience TEXT")
         if (oldVersion < 6) createObservedWeeks(db)
+        if (oldVersion < 7) createDirectoryRefresh(db)
+    }
+
+    private fun createDirectoryRefresh(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE directory_refresh (catalog TEXT PRIMARY KEY, completed_at INTEGER NOT NULL)")
+    }
+
+    fun directoryUpdatedAt(catalog: Catalog): Long? =
+        readableDatabase.id("SELECT completed_at FROM directory_refresh WHERE catalog = ?", catalog.name)
+
+    fun markDirectoryUpdated(catalog: Catalog, completedAt: Long) {
+        check(writableDatabase.insertWithOnConflict(
+            "directory_refresh", null, values("catalog" to catalog.name, "completed_at" to completedAt),
+            SQLiteDatabase.CONFLICT_REPLACE
+        ) != -1L)
     }
 
     private fun createObservedWeeks(db: SQLiteDatabase) {
@@ -355,9 +371,6 @@ internal class UniversityScheduleDb(context: Context) :
             }
         }
     }
-
-    fun hasScheduleDirectory(): Boolean =
-        readableDatabase.id("SELECT id FROM entity WHERE kind IN ('GROUP', 'TEACHER') LIMIT 1") != null
 
     fun saveSchedules(tables: List<TimeTable>) {
         require(tables.none { it.snapshot.personal })

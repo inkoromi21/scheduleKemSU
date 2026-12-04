@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,11 +54,7 @@ internal fun CacheSettings(state: ScreenState, model: ScheduleViewModel) {
             ProfileNote("Объём хранилища ещё не определён.")
         }
         if (state.cacheUsageLoading || state.cacheClearing) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            ProfileNote(
-                if (state.cacheClearing) "Ожидаем завершения фоновой записи и очищаем кеш…" else "Измеряем объём хранилища…",
-                announce = true
-            )
+            KemsuLoadingSkeleton()
         }
         state.cacheMessage?.let { ProfileNote(it, announce = true) }
         KemsuButton("Обновить размер", model::loadCacheUsage, Modifier.fillMaxWidth(), enabled = canMeasure, secondary = true)

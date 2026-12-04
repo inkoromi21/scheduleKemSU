@@ -16,8 +16,24 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.time.Instant
 
 class ScheduleTest {
+    @Test
+    fun lessonProgressUsesKemerovoTimeAndTheSelectedDay() {
+        val now = Instant.parse("2026-12-04T05:50:00Z").toEpochMilli()
+        val day = kemerovoDay(now)
+        val time = "12:20 – 13:50"
+
+        assertEquals(1f / 3, lessonProgressAt(day, time, now) ?: -1f, 0.0001f)
+        assertEquals(0f, lessonProgressAt(day, time, now - 30 * 60_000L) ?: -1f, 0f)
+        assertNull(lessonProgressAt(day, time, now - 31 * 60_000L))
+        assertNull(lessonProgressAt(day, time, now + 60 * 60_000L))
+        assertNull(lessonProgressAt(day - 1, time, now))
+        assertNull(lessonProgressAt(day, "12:70–13:50", now))
+        assertNull(lessonProgressAt(day, "13:50–12:20", now))
+    }
+
     @Test
     fun groupKeepsParityAndAllowsMissingSlots() {
         val parsed = groupSchedule(json(groupResponse.replace("coupleEven1", "unused")))
@@ -34,6 +50,25 @@ class ScheduleTest {
         assertEquals(listOf(Week.ODD, Week.ODD), parsed.single().lessons.map { it.week })
         assertEquals("Информатика", parsed.single().lessons.last().subject)
         assertEquals("ПИ-252", parsed.single().lessons.last().details)
+    }
+
+    @Test
+    fun teacherDayCombinesGroupsOnlyForTheSameLesson() {
+        val first = Lesson(5, "15:30–17:05", Week.ODD, "Философия", room = "7326",
+            weeks = 1..17, lessonType = "Практика", groupName = "ПБм-261")
+        val otherGroups = first.copy(week = Week.BOTH, weeks = 5..10, groupName = "РСм-261 / ЖСм-261; пбм-261")
+        val differentRoom = first.copy(room = "7327", groupName = "ОПм-261")
+        val differentType = first.copy(lessonType = "Лекция", groupName = "ОПм-261")
+        val differentSlot = first.copy(number = 6, time = "17:15–18:50", groupName = "ОПм-261")
+        val missingGroup = first.copy(groupName = null)
+        val rows = listOf(first, otherGroups, differentRoom, differentType, differentSlot, missingGroup)
+
+        assertEquals(
+            listOf(first.copy(groupName = "ПБм-261, РСм-261, ЖСм-261"),
+                differentRoom, differentType, differentSlot, missingGroup),
+            rows.mergeTeacherDayLessons(weekNumber = 7, parity = Week.ODD)
+        )
+        assertEquals(2, listOf(first, otherGroups).mergeTeacherDayLessons(null, null).size)
     }
 
     @Test
@@ -562,13 +597,33 @@ class ScheduleTest {
         assertEquals(listOf(teacher), employeeScreen.personalSchedules)
         assertNull(employeeScreen.withSavedSchedules(listOf(otherTeacher, oldGroup)).visibleSchedule)
 
-        for ((section, table) in listOf(ScheduleSection.TEACHERS to otherTeacher, ScheduleSection.GROUPS to oldGroup)) {
-            val directory = employeeScreen.copy(section = section).withSavedSchedules(cache)
-            assertNull(directory.visibleSchedule)
-            val detail = directory.copy(openedSchedule = table.choice).withSavedSchedules(cache)
+        for (table in listOf(otherTeacher, oldGroup)) {
+            val search = employeeScreen.copy(scheduleSearchVisible = true)
+            assertEquals(teacher, search.visibleSchedule)
+            val detail = search.copy(openedSchedule = table.choice, scheduleSearchVisible = false).withSavedSchedules(cache)
             assertEquals(table, detail.visibleSchedule)
             assertEquals(listOf(teacher), detail.personalSchedules)
         }
+    }
+
+    @Test
+    fun directorySearchOrdersTeachersFirstAndFlattensSurnameOnlyResults() {
+        val teacher = ScheduleDirectoryEntry(Choice(1, "Пирогова Мария", ScheduleKind.TEACHER), faculty = "Институт цифры")
+        val noInstitute = ScheduleDirectoryEntry(Choice(2, "Зотов Артём", ScheduleKind.TEACHER))
+        val group = ScheduleDirectoryEntry(Choice(1, "ПИ-251", ScheduleKind.GROUP), faculty = "Институт цифры")
+        val directories = mapOf(Catalog.GROUPS to listOf(group), Catalog.TEACHERS to listOf(teacher, noInstitute))
+
+        val all = directoryMatches(directories, ScheduleSearchCategory.ALL, "")
+        assertEquals(listOf(Catalog.TEACHERS, Catalog.GROUPS), all.map { it.catalog })
+        assertEquals(listOf(noInstitute), all.first().institutes["Институт не указан"])
+        val mixed = directoryMatches(directories, ScheduleSearchCategory.ALL, "Пи")
+        assertEquals(listOf(Catalog.TEACHERS, Catalog.GROUPS), mixed.map { it.catalog })
+        assertEquals(listOf(teacher), mixed.first().institutes["Институт цифры"])
+        assertEquals(listOf(teacher), directoryMatches(directories, ScheduleSearchCategory.ALL, "пирогова").single().flat)
+        assertTrue(directoryMatches(directories, ScheduleSearchCategory.GROUPS, "пирогова").isEmpty())
+        assertEquals(listOf(teacher), directoryMatches(directories, ScheduleSearchCategory.TEACHERS, "Пи").single().flat)
+        assertEquals(listOf(group), directoryMatches(directories, ScheduleSearchCategory.GROUPS, "пи 251")
+            .single().institutes["Институт цифры"])
     }
 
     @Test

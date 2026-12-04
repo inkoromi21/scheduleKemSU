@@ -44,6 +44,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalView
@@ -51,6 +53,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -236,14 +239,28 @@ internal fun KemsuCard(
 }
 
 @Composable
-internal fun KemsuLessonBadge(type: String, modifier: Modifier = Modifier) {
+internal fun KemsuLessonBadge(type: String, compact: Boolean = false) {
     val colors = LocalKemsuColors.current.forLesson(type)
-    Surface(modifier, shape = KemsuShape.Compact, color = colors.container, contentColor = colors.content) {
-        Box(
+    val label = if (compact) when (type.trim().trimEnd('.').lowercase()) {
+        "лекция", "лек" -> "Лек"
+        "практика", "пр" -> "Пр"
+        "лабораторная работа", "лаб" -> "Лаб"
+        "курсовая работа" -> "Курс"
+        else -> type
+    } else type
+    KemsuBadge(label, colors.container, colors.content)
+}
+
+@Composable
+internal fun KemsuBadge(label: String, background: Color, foreground: Color, modifier: Modifier = Modifier, icon: KemsuIcon? = null) {
+    Surface(modifier, shape = KemsuShape.Compact, color = background, contentColor = foreground) {
+        Row(
             Modifier.heightIn(min = KemsuDimensions.BadgeHeight).padding(horizontal = 9.dp, vertical = 2.dp),
-            contentAlignment = Alignment.Center
+            horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(type, style = KemsuText.Badge)
+            icon?.let { KemsuLineIcon(it, Modifier.size(13.dp)) }
+            Text(label, style = KemsuText.Badge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -251,18 +268,28 @@ internal fun KemsuLessonBadge(type: String, modifier: Modifier = Modifier) {
 @Composable
 internal fun KemsuLessonCard(
     type: String?,
+    progress: Float?,
+    time: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val accent = LocalKemsuColors.current.forLesson(type).accent
-    Box(modifier) {
-        KemsuCard(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(KemsuDimensions.CardInset, 8.dp),
-            content = content
-        )
-        Box(Modifier.matchParentSize().padding(start = KemsuDimensions.Border, top = 10.dp, bottom = 10.dp)) {
-            Box(Modifier.width(KemsuDimensions.AccentWidth).fillMaxHeight().background(accent, KemsuShape.Compact))
+    val colors = LocalKemsuColors.current
+    val accent = colors.forLesson(type).accent
+    KemsuCard(modifier = modifier, contentPadding = PaddingValues(0.dp)) {
+        Box(Modifier.fillMaxWidth().drawBehind {
+            if (progress != null) drawRect(colors.lessonProgress, size = Size(size.width * progress, size.height))
+        }) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.width(KemsuDimensions.AgendaTimeWidth).padding(horizontal = 8.dp)) { time() }
+                Column(
+                    Modifier.weight(1f).padding(start = KemsuDimensions.AccentWidth + 8.dp, end = 8.dp)
+                        .padding(vertical = 8.dp),
+                    content = content
+                )
+            }
+            Box(Modifier.matchParentSize().padding(start = KemsuDimensions.AgendaTimeWidth, top = 8.dp, bottom = 8.dp)) {
+                Box(Modifier.width(KemsuDimensions.AccentWidth).fillMaxHeight().background(accent, KemsuShape.Compact))
+            }
         }
     }
 }

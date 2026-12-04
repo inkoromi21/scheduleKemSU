@@ -1,9 +1,7 @@
 package ru.schedulekemsu.app
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,10 +13,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,188 +31,229 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.intl.LocaleList
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal enum class ScheduleSearchCategory(val title: String, val catalogs: List<Catalog>) {
+    ALL("Все", listOf(Catalog.TEACHERS, Catalog.GROUPS)),
+    TEACHERS("Преподаватели", listOf(Catalog.TEACHERS)),
+    GROUPS("Группы", listOf(Catalog.GROUPS))
+}
+
+internal data class DirectoryMatches(
+    val catalog: Catalog,
+    val institutes: Map<String, List<ScheduleDirectoryEntry>>,
+    val flat: List<ScheduleDirectoryEntry> = emptyList()
+)
+
+internal fun directoryMatches(
+    directories: Map<Catalog, List<ScheduleDirectoryEntry>>,
+    category: ScheduleSearchCategory,
+    query: String
+): List<DirectoryMatches> {
+    val matches = category.catalogs.associateWith { catalog ->
+        directories[catalog].orEmpty().filter { query.isBlank() || it.choice.matchesNameQuery(query) }
+    }
+    return matches.mapNotNull { (catalog, entries) ->
+        if (entries.isEmpty()) return@mapNotNull null
+        if (catalog == Catalog.TEACHERS && query.isNotBlank() && matches[Catalog.GROUPS].isNullOrEmpty()) {
+            DirectoryMatches(catalog, emptyMap(), flat = entries)
+        } else {
+            val institutes = entries.groupBy { it.faculty?.trim()?.takeIf(String::isNotEmpty) }
+            val named = institutes.entries.filter { it.key != null }.sortedBy { it.key }
+                .associate { checkNotNull(it.key) to it.value }
+            val unspecified = institutes[null]
+            DirectoryMatches(catalog, if (unspecified == null) named else named + ("Институт не указан" to unspecified))
+        }
+    }
+}
 
 @Composable
-internal fun ScheduleDirectory(catalog: Catalog, state: ScreenState, model: ScheduleViewModel, modifier: Modifier) {
-    val groups = catalog == Catalog.GROUPS
+internal fun ScheduleDirectory(
+    state: ScreenState,
+    model: ScheduleViewModel,
+    modifier: Modifier,
+    onChoose: (Choice) -> Unit
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf(ScheduleSearchCategory.ALL) }
+    var expanded by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var collapsedMatches by rememberSaveable(query, category) { mutableStateOf(arrayListOf<String>()) }
+    val searching = query.isNotBlank()
     val focus = LocalFocusManager.current
-    val entries = remember(state.directory) { state.directory.distinctBy { it.choice.key } }
-    var filtersExpanded by rememberSaveable { mutableStateOf(false) }
-    var faculty by rememberSaveable { mutableStateOf<String?>(null) }
-    var course by rememberSaveable { mutableStateOf<Int?>(null) }
-    var program by rememberSaveable { mutableStateOf<String?>(null) }
-    var studyForm by rememberSaveable { mutableStateOf<String?>(null) }
-    var department by rememberSaveable { mutableStateOf<String?>(null) }
-    val hasFilters = faculty != null || course != null || program != null || studyForm != null || department != null
-    val matches = remember(entries, state.search, faculty, course, program, studyForm, department) {
-        entries.filter { entry ->
-            entry.choice.matchesNameQuery(state.search) &&
-                (faculty == null || entry.faculty == faculty) && (course == null || entry.course == course) &&
-                (program == null || entry.program == program) &&
-                (studyForm == null || entry.studyForm == studyForm) && (department == null || entry.department == department)
-        }
-    }
     val listState = rememberLazyListState()
-    var lastSearch by rememberSaveable { mutableStateOf(state.search) }
-    LaunchedEffect(state.search) {
-        if (lastSearch != state.search) {
-            listState.scrollToItem(0)
-            lastSearch = state.search
-        }
+    val directories = state.directories
+    var results by remember(directories, category, query) { mutableStateOf<List<DirectoryMatches>?>(null) }
+    LaunchedEffect(directories, category, query) {
+        results = withContext(Dispatchers.Default) { directoryMatches(directories, category, query) }
+    }
+    LaunchedEffect(category, query) { listState.scrollToItem(0) }
+
+    val offline = state.offline || state.authorization.problem == EiosAuthProblem.OFFLINE
+    val hasEntries = category.catalogs.any { !directories[it].isNullOrEmpty() }
+    val pending = category.catalogs.any { it in state.directoryLoading && directories[it].isNullOrEmpty() }
+    val failed = category.catalogs.any { it in state.directoryErrors }
+    val needsAuth = state.authorization.phase.waitsForUser
+    val showSkeleton = pending && !offline && !needsAuth
+    val choose: (Choice) -> Unit = {
+        focus.clearFocus()
+        onChoose(it)
     }
 
-    val faculties = remember(entries) { entries.mapNotNull { it.faculty }.distinct().sorted() }
-    val otherFilterValuesAvailable = remember(entries, groups) {
-        if (groups) entries.any { it.course != null || it.program != null || it.studyForm != null }
-        else entries.any { it.department != null }
-    }
-    val showFilters = otherFilterValuesAvailable || hasFilters
-    val message = state.message
-    val offline = state.offline || state.authorization.problem == EiosAuthProblem.OFFLINE
-    val showOfflineSummary = offline && state.authorization.problem != EiosAuthProblem.OFFLINE && entries.isNotEmpty()
-    val catalogLoading = state.directoryLoading == catalog && !state.authorization.phase.waitsForUser
-    val awaitingDirectory = catalogLoading && state.directory.isEmpty()
-    val awaitingInstitutes = awaitingDirectory && faculty == null && faculties.isEmpty()
-    val showEmpty = !state.busy && !awaitingDirectory && matches.isEmpty()
-    val emptyCatalog = showEmpty && entries.isEmpty()
-    val reveal = rememberLoadingReveal(awaitingDirectory)
-    KemsuShimmer(active = awaitingDirectory) {
-        LazyColumn(
-            modifier.fillMaxSize(),
-            state = listState,
-            contentPadding = PaddingValues(horizontal = KemsuDimensions.ScreenInset, vertical = KemsuDimensions.SectionGap),
+    Column(modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = KemsuDimensions.ScreenInset, vertical = KemsuDimensions.SectionGap),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item(key = "directory-search") {
-                DirectorySearch(state.search, groups, model::search) { focus.clearFocus() }
+            DirectorySearch(query, category, { query = it }) { focus.clearFocus() }
+            Row(
+                Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)
+            ) {
+                for (option in ScheduleSearchCategory.entries) {
+                    val weight = when (option) {
+                        ScheduleSearchCategory.ALL -> 0.65f
+                        ScheduleSearchCategory.TEACHERS -> 1.65f
+                        ScheduleSearchCategory.GROUPS -> 1f
+                    }
+                    val selected = option == category
+                    val palette = MaterialTheme.colorScheme
+                    Surface(
+                        Modifier.weight(weight),
+                        shape = KemsuShape.Compact,
+                        color = if (selected) palette.secondaryContainer else palette.surfaceContainerLow,
+                        contentColor = if (selected) palette.onSecondaryContainer else palette.onSurface
+                    ) {
+                        Text(
+                            option.title,
+                            Modifier.selectable(selected, role = Role.Tab, onClick = {
+                                focus.clearFocus()
+                                category = option
+                            }).padding(horizontal = 4.dp, vertical = 10.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
             }
-            if (faculties.isNotEmpty() || faculty != null || awaitingDirectory) {
-                item(key = "directory-institutes") {
-                    if (awaitingInstitutes) {
-                        KemsuCard(
-                            Modifier.fillMaxWidth().heightIn(min = KemsuDimensions.TouchTarget),
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = KemsuShape.Field,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(Modifier.weight(1f)) { LoadingHint("Загружаем список институтов…") }
-                                KemsuSkeleton(Modifier.size(16.dp))
+        }
+
+        KemsuShimmer(active = showSkeleton) {
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f),
+                state = listState,
+                contentPadding = PaddingValues(
+                    start = KemsuDimensions.ScreenInset, end = KemsuDimensions.ScreenInset,
+                    bottom = KemsuDimensions.SectionGap
+                ),
+                verticalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)
+            ) {
+                if (offline) {
+                    item(key = "offline") {
+                        DirectoryStatus(
+                            if (hasEntries) "Нет сети · сохранённые данные" else "Справочник недоступен без сети",
+                            if (hasEntries) null else "На устройстве пока нет сохранённых записей."
+                        )
+                    }
+                }
+
+                for (section in results.orEmpty()) {
+                    if (category == ScheduleSearchCategory.ALL) {
+                        item(key = section.catalog.name) {
+                            Text(
+                                if (section.catalog == Catalog.TEACHERS) "Преподаватели" else "Группы",
+                                Modifier.padding(top = 4.dp).semantics { heading() },
+                                style = KemsuText.DayHeading
+                            )
+                        }
+                    }
+                    items(section.flat, key = { "teacher:" + it.choice.id }) { entry ->
+                        DirectoryEntry(entry, query, showInstitute = true, onChoose = choose)
+                    }
+                    for ((institute, entries) in section.institutes) {
+                        val key = section.catalog.name + ":" + institute
+                        val open = if (searching) key !in collapsedMatches else key in expanded
+                        item(key = key) {
+                            InstituteHeader(institute, open) {
+                                if (searching) {
+                                    collapsedMatches = ArrayList(
+                                        if (open) collapsedMatches + key else collapsedMatches - key
+                                    )
+                                } else {
+                                    expanded = ArrayList(if (open) expanded - key else expanded + key)
+                                }
                             }
                         }
-                    } else {
-                        DirectoryFilter("Институт", faculty, faculties) { faculty = it }
-                    }
-                }
-            }
-            if (showFilters) {
-                item(key = "directory-controls") {
-                    DirectoryToggle(
-                        label = "Фильтры", checked = filtersExpanded, icon = KemsuIcon.Filter,
-                        onCheckedChange = {
-                            focus.clearFocus()
-                            filtersExpanded = it
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        emphasized = hasFilters
-                    )
-                }
-            }
-            if (filtersExpanded && showFilters) {
-                item(key = "directory-filters") {
-                    val options = remember(entries) {
-                        DirectoryOptions(
-                            entries.mapNotNull { it.course }.distinct().sorted(),
-                            entries.mapNotNull { it.program }.distinct().sorted(),
-                            entries.mapNotNull { it.studyForm }.distinct().sorted(),
-                            entries.mapNotNull { it.department }.distinct().sorted()
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)) {
-                        if (groups) {
-                            DirectoryFilter("Курс", course, options.courses) { course = it }
-                            DirectoryFilter("Направление подготовки", program, options.programs) { program = it }
-                            DirectoryFilter("Форма обучения", studyForm, options.studyForms) { studyForm = it }
-                        } else {
-                            DirectoryFilter("Кафедра", department, options.departments) { department = it }
-                        }
-                        if (hasFilters) {
-                            TextButton(onClick = {
-                                faculty = null
-                                course = null
-                                program = null
-                                studyForm = null
-                                department = null
-                            }) { Text("Сбросить фильтры") }
+                        if (open) {
+                            items(entries, key = { section.catalog.name + ":entry:" + it.choice.id }) { entry ->
+                                DirectoryEntry(entry, query, showInstitute = false, onChoose = choose)
+                            }
                         }
                     }
                 }
-            }
-            if (state.busy && !catalogLoading) {
-                item(key = "directory-progress") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            }
-            if (message != null && !emptyCatalog) {
-                item(key = "directory-message") {
-                    DirectoryStatus(message)
-                }
-            }
-            if (showOfflineSummary && message == null) {
-                item(key = "directory-offline") { DirectoryStatus("Нет интернета. Поиск доступен по сохранённым записям.") }
-            }
-            if (showEmpty) {
-                item(key = "directory-empty") {
-                    when {
-                        entries.isEmpty() -> DirectoryStatus(
-                            if (offline) "Справочник недоступен без интернета" else "Справочник ещё не загружен",
-                            message ?: if (offline) "На устройстве пока нет сохранённых записей." else null
-                        )
-                        else -> DirectoryStatus("Ничего не найдено", "Измените запрос или сбросьте фильтры.")
+
+                if (showSkeleton) {
+                    items(4, key = { "loading-" + it }) { DirectoryEntrySkeleton() }
+                } else if (needsAuth && !hasEntries && !offline) {
+                    item(key = "authorization") {
+                        DirectoryStatus("Подтвердите вход в ЭИОС, чтобы загрузить справочник.")
+                        when (state.authorization.phase) {
+                            EiosAuthPhase.CODE_REQUIRED -> TextButton(model::openRecoveryDialog) { Text("Ввести код") }
+                            EiosAuthPhase.PASSWORD_REQUIRED -> TextButton(model::openPasswordDialog) { Text("Ввести пароль") }
+                            else -> Unit
+                        }
                     }
-                }
-            }
-            if (awaitingDirectory) {
-                item(key = "directory-results-heading") { LoadingHint("Загружаем справочник…") }
-                items(4, key = { "directory-placeholder-$it" }) { DirectoryEntrySkeleton() }
-            } else {
-                items(matches, key = { it.choice.id }) { entry ->
-                    DirectoryEntry(entry, state, model, modifier = reveal) { focus.clearFocus() }
+                } else if (failed && !offline) {
+                    item(key = "error") {
+                        DirectoryStatus(if (hasEntries) "Справочник обновлён не полностью" else "Не удалось загрузить справочник")
+                        TextButton(onClick = { model.retryDirectories(category) }) { Text("Повторить") }
+                    }
+                } else if (results?.isEmpty() == true && (!offline || hasEntries)) {
+                    item(key = "empty") {
+                        DirectoryStatus(
+                            if (searching) "Ничего не найдено" else "Справочник пока пуст",
+                            if (searching) "Проверьте запрос или смените фильтр." else null
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private data class DirectoryOptions(
-    val courses: List<Int>,
-    val programs: List<String>,
-    val studyForms: List<String>,
-    val departments: List<String>
-)
-
 @Composable
-private fun DirectorySearch(query: String, groups: Boolean, search: (String) -> Unit, clearFocus: () -> Unit) {
-    val searchIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+private fun DirectorySearch(
+    query: String,
+    category: ScheduleSearchCategory,
+    search: (String) -> Unit,
+    clearFocus: () -> Unit
+) {
+    val label = when (category) {
+        ScheduleSearchCategory.ALL -> "Группа или фамилия"
+        ScheduleSearchCategory.TEACHERS -> "Фамилия преподавателя"
+        ScheduleSearchCategory.GROUPS -> "Название группы"
+    }
     KemsuTextField(
         query,
         search,
         Modifier.fillMaxWidth(),
-        label = { Text(if (groups) "Поиск по названию группы" else "Поиск по ФИО") },
-        leadingIcon = { KemsuLineIcon(KemsuIcon.Search, tint = searchIconColor) },
-        trailingIcon = if (query.isEmpty()) null else {
+        label = { Text(label) },
+        leadingIcon = { KemsuLineIcon(KemsuIcon.Search) },
+        trailingIcon = if (query.isBlank()) null else {
             { KemsuIconButton(KemsuIcon.Close, "Очистить поиск", { search("") }) }
         },
         singleLine = true,
@@ -228,47 +268,60 @@ private fun DirectorySearch(query: String, groups: Boolean, search: (String) -> 
 }
 
 @Composable
-private fun DirectoryToggle(
-    label: String,
-    checked: Boolean,
-    icon: KemsuIcon,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-    emphasized: Boolean = checked
-) {
+private fun InstituteHeader(name: String, expanded: Boolean, toggle: () -> Unit) {
     val palette = MaterialTheme.colorScheme
-    val highlighted = checked || emphasized
-    Surface(
-        modifier = modifier,
-        shape = KemsuShape.Field,
-        color = if (highlighted) palette.primaryContainer else palette.surfaceContainerLow,
-        contentColor = if (highlighted) palette.onPrimaryContainer else palette.onSurface,
-        border = BorderStroke(KemsuDimensions.Border, if (highlighted) palette.primaryContainer else palette.outlineVariant)
+    KemsuCard(
+        Modifier.fillMaxWidth(),
+        containerColor = palette.surfaceContainerLow,
+        contentPadding = PaddingValues(0.dp)
     ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = KemsuDimensions.TouchTarget)
-                .toggleable(checked, role = Role.Checkbox, onValueChange = onCheckedChange)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap),
+                .clickable(role = Role.Button, onClickLabel = if (expanded) "Свернуть" else "Развернуть", onClick = toggle)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            KemsuLineIcon(icon, Modifier.size(16.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium)
+            KemsuLineIcon(KemsuIcon.Institute, Modifier.size(18.dp), palette.primary)
+            Text(name, Modifier.weight(1f).semantics { heading() }, style = KemsuText.LessonTitle)
+            KemsuLineIcon(KemsuIcon.Down, Modifier.size(18.dp).rotate(if (expanded) 180f else 0f))
         }
     }
 }
 
 @Composable
-private fun <T : Comparable<T>> DirectoryFilter(label: String, value: T?, values: List<T>, select: (T?) -> Unit) {
-    if (values.isEmpty() && value == null) return
-    KemsuChoiceMenu(
-        label = label,
-        value = value,
-        options = listOf<T?>(null) + values,
-        optionLabel = { it?.toString() ?: "Все" },
-        valueLabel = value?.toString(),
-        onSelect = select
+private fun DirectoryEntry(entry: ScheduleDirectoryEntry, query: String, showInstitute: Boolean, onChoose: (Choice) -> Unit) {
+    val palette = MaterialTheme.colorScheme
+    val choice = entry.choice
+    val details = listOfNotNull(
+        entry.faculty.takeIf { showInstitute }, entry.department,
+        entry.course?.let { "$it курс" }, entry.program, entry.studyForm
     )
+    Column(Modifier.fillMaxWidth().padding(start = if (showInstitute) 0.dp else 12.dp)) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = KemsuDimensions.TouchTarget)
+                .clickable(role = Role.Button, onClickLabel = "Открыть расписание") { onChoose(choice) }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            KemsuLineIcon(if (choice.kind == ScheduleKind.TEACHER) KemsuIcon.Profile else KemsuIcon.Groups)
+            Column(Modifier.weight(1f)) {
+                val match = query.trim().replace('ё', 'е', ignoreCase = true)
+                val start = if (match.isEmpty()) -1 else choice.name.replace('ё', 'е', ignoreCase = true)
+                    .indexOf(match, ignoreCase = true)
+                Text(buildAnnotatedString {
+                    append(choice.name)
+                    if (start >= 0) addStyle(SpanStyle(background = palette.primaryContainer), start, start + match.length)
+                }, style = KemsuText.LessonTitle)
+                if (details.isNotEmpty()) {
+                    Text(details.joinToString(" · "), style = KemsuText.Meta, color = palette.onSurfaceVariant)
+                }
+            }
+            KemsuLineIcon(KemsuIcon.Next, Modifier.size(16.dp), palette.primary)
+        }
+        HorizontalDivider(color = palette.outlineVariant)
+    }
 }
 
 @Composable
@@ -281,40 +334,5 @@ private fun DirectoryStatus(title: String, detail: String? = null) {
     ) {
         Text(title, style = MaterialTheme.typography.titleSmall)
         detail?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
-    }
-}
-
-@Composable
-private fun DirectoryEntry(
-    entry: ScheduleDirectoryEntry,
-    state: ScreenState,
-    model: ScheduleViewModel,
-    modifier: Modifier = Modifier,
-    clearFocus: () -> Unit
-) {
-    val palette = MaterialTheme.colorScheme
-    val choice = entry.choice
-    val details = listOfNotNull(
-        entry.faculty, entry.course?.let { "$it курс" }, entry.program, entry.studyForm, entry.department
-    )
-    KemsuCard(modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = KemsuDimensions.TouchTarget)
-                .clickable(enabled = !state.busy, role = Role.Button, onClickLabel = "Открыть расписание") {
-                    clearFocus()
-                    model.choose(choice)
-                }
-                .padding(horizontal = KemsuDimensions.CardInset, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(choice.name, style = KemsuText.LessonTitle)
-                if (details.isNotEmpty()) {
-                    Text(details.joinToString(" · "), style = KemsuText.Meta, color = palette.onSurfaceVariant)
-                }
-            }
-            KemsuLineIcon(KemsuIcon.Next, Modifier.size(16.dp), tint = palette.primary)
-        }
     }
 }

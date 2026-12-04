@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private val Brand = Color(0xFFBCD6EC)
-private val Today = Color(0xFFBAA9D7)
+private val ScheduleBlue = Color(0xFFBFE8FC)
 private val Accent = Color(0xFF365472)
 private val Ink = Color(0xFF23223B)
 private val Muted = Color(0xFF5D6172)
@@ -29,6 +29,7 @@ private val DarkBorder = Color(0xFF44415A)
 private val DarkInk = Color(0xFFF2F0FF)
 private val DarkMuted = Color(0xFFC1BED5)
 private val DarkLink = Color(0xFFBCD6EC)
+internal val KemsuEmptyScheduleCaption = Color(0xFFE0D9FA)
 
 internal val KemsuLightScheme = lightColorScheme(
     primary = Accent, onPrimary = Color.White,
@@ -36,7 +37,7 @@ internal val KemsuLightScheme = lightColorScheme(
     secondary = Accent, onSecondary = Color.White,
     secondaryContainer = Brand, onSecondaryContainer = Ink,
     tertiary = Color(0xFF51691D), onTertiary = Color.White,
-    tertiaryContainer = Today, onTertiaryContainer = Ink,
+    tertiaryContainer = ScheduleBlue, onTertiaryContainer = Ink,
     background = Color.White, onBackground = Ink,
     surface = Color.White, onSurface = Ink,
     surfaceVariant = TintedWhite, onSurfaceVariant = Muted,
@@ -56,7 +57,7 @@ internal val KemsuDarkScheme = darkColorScheme(
     secondary = PaleBlue, onSecondary = DarkBlue,
     secondaryContainer = Brand, onSecondaryContainer = Ink,
     tertiary = Color(0xFFC7E57D), onTertiary = Color(0xFF263509),
-    tertiaryContainer = Today, onTertiaryContainer = Ink,
+    tertiaryContainer = Color(0xFFBAA9D7), onTertiaryContainer = Ink,
     background = DarkSurface, onBackground = DarkInk,
     surface = DarkSurface, onSurface = DarkInk,
     surfaceVariant = DarkRaised, onSurfaceVariant = DarkMuted,
@@ -79,10 +80,9 @@ internal data class KemsuColors(
     val headerContent: Color,
     val headerSubtitle: Color,
     val headerControl: Color,
-    val brandMuted: Color,
-    val brandLime: Color,
-    val onBrandLime: Color,
-    val brandCyan: Color,
+    val roomContainer: Color,
+    val roomContent: Color,
+    val lessonProgress: Color,
     val lecture: LessonColors,
     val practice: LessonColors,
     val lab: LessonColors,
@@ -95,12 +95,11 @@ internal val KemsuLightColors = KemsuColors(
     headerContent = Ink,
     headerSubtitle = Ink,
     headerControl = Color(0xFFA4BED8),
-    brandMuted = Color(0xFF8C86B7),
-    brandLime = Color(0xFFA3C73B),
-    onBrandLime = Color(0xFF344615),
-    brandCyan = Color(0xFF29BDD6),
+    roomContainer = ScheduleBlue,
+    roomContent = Ink,
+    lessonProgress = Color(0xFFD8F1FD),
     lecture = LessonColors(Color(0xFFA3C73B), Color(0xFFEAF3D4), Color(0xFF344615)),
-    practice = LessonColors(Color(0xFF29BDD6), Color(0xFFDEF7FB), Color(0xFF155567)),
+    practice = LessonColors(Color(0xFFE97810), Color(0xFFFFD8AF), Color(0xFF713200)),
     lab = LessonColors(Color(0xFF8C86B7), Color(0xFFF0EDF9), Color(0xFF49406B)),
     coursework = LessonColors(Color(0xFFA3C73B), Color(0xFFF9ECD2), Color(0xFF6C4912)),
     otherLesson = LessonColors(Muted, TintedWhite, Muted)
@@ -111,10 +110,9 @@ internal val KemsuDarkColors = KemsuColors(
     headerContent = KemsuLightColors.headerContent,
     headerSubtitle = KemsuLightColors.headerSubtitle,
     headerControl = KemsuLightColors.headerControl,
-    brandMuted = Color(0xFF8C86B7),
-    brandLime = Color(0xFFA3C73B),
-    onBrandLime = Color(0xFF344615),
-    brandCyan = Color(0xFF29BDD6),
+    roomContainer = DarkBlue,
+    roomContent = DarkLink,
+    lessonProgress = DarkBlue,
     lecture = LessonColors(Color(0xFFA3C73B), Color(0xFF2C391C), Color(0xFFD4EEA7)),
     practice = LessonColors(Color(0xFF29BDD6), Color(0xFF143741), Color(0xFFA2EBF5)),
     lab = LessonColors(Color(0xFFA6A0D1), Color(0xFF342C4C), Color(0xFFE0D5FF)),
@@ -128,7 +126,6 @@ internal object KemsuDimensions {
     val ScreenInset = 18.dp
     val FormInset = 20.dp
     val AuthContentWidth = 440.dp
-    val AuthHeaderHeight = 202.dp
     val AuthFieldHeight = 43.dp
     val SmallGap = 4.dp
     val Gap = 6.dp
@@ -141,7 +138,7 @@ internal object KemsuDimensions {
     val NavIndicatorHeight = 27.dp
     val HeaderHeight = 73.dp
     val BottomBarHeight = 55.dp
-    val AgendaTimeWidth = 51.dp
+    val AgendaTimeWidth = 63.dp
     val GridTimeWidth = 48.dp
     val GridCellWidth = 87.dp
     val GridCellHeight = 69.dp

@@ -46,7 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 internal enum class KemsuIcon {
-    Calendar, Groups, Teachers, Profile, Back, Previous, Next, Down, List, Grid, Close, Search, Filter
+    Calendar, Groups, Teachers, Profile, Institute, Location, Back, Previous, Next, Down, List, Grid, Close, Search, Filter, Lock, Eye, EyeOff
 }
 
 @Composable
@@ -74,11 +74,26 @@ internal fun KemsuLineIcon(
                 trace(10, 9, 6, 7, 6, 4, 10, 2, 14, 4, 14, 7, 10, 9)
                 trace(3, 18, 3, 15, 7, 12, 13, 12, 17, 15, 17, 18)
             }
+            KemsuIcon.Location -> {
+                path.moveTo(10f, 18f)
+                path.cubicTo(8f, 15f, 4f, 11f, 4f, 8f)
+                path.cubicTo(4f, 0f, 16f, 0f, 16f, 8f)
+                path.cubicTo(16f, 11f, 12f, 15f, 10f, 18f)
+                path.close()
+                path.addOval(Rect(8f, 6f, 12f, 10f))
+            }
             KemsuIcon.Groups -> {
                 path.addOval(Rect(5f, 3f, 11f, 9f))
                 trace(2, 17, 2, 15, 5, 12, 11, 12, 14, 15, 14, 17)
                 trace(13, 3, 16, 4, 17, 6, 16, 8, 14, 9)
                 trace(15, 12, 18, 14, 19, 17)
+            }
+            KemsuIcon.Institute -> {
+                trace(2, 7, 10, 2, 18, 7, 2, 7)
+                trace(2, 18, 18, 18)
+                trace(5, 7, 5, 18)
+                trace(10, 7, 10, 18)
+                trace(15, 7, 15, 18)
             }
             KemsuIcon.Teachers -> {
                 trace(2, 3, 18, 3, 18, 14, 2, 14, 2, 3)
@@ -115,6 +130,20 @@ internal fun KemsuLineIcon(
             KemsuIcon.Search -> {
                 path.addOval(Rect(3f, 3f, 14f, 14f))
                 trace(12, 12, 18, 18)
+            }
+            KemsuIcon.Lock -> {
+                trace(4, 9, 16, 9, 16, 18, 4, 18, 4, 9)
+                path.moveTo(6f, 9f)
+                path.lineTo(6f, 6f)
+                path.cubicTo(6f, 1f, 14f, 1f, 14f, 6f)
+                path.lineTo(14f, 9f)
+            }
+            KemsuIcon.Eye, KemsuIcon.EyeOff -> {
+                path.moveTo(2f, 10f)
+                path.cubicTo(6f, 3f, 14f, 3f, 18f, 10f)
+                path.cubicTo(14f, 17f, 6f, 17f, 2f, 10f)
+                path.addOval(Rect(8f, 8f, 12f, 12f))
+                if (icon == KemsuIcon.EyeOff) trace(3, 3, 17, 17)
             }
         }
         scale(size.width / 20f, size.height / 20f, pivot = Offset.Zero) {

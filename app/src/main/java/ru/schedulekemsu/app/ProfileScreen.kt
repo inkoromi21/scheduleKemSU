@@ -14,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,7 +43,6 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ProfileContent(state: ScreenState, model: ScheduleViewModel) {
-    LaunchedEffect(Unit) { model.loadProfile() }
     val showStudies = state.accountType == AccountType.STUDENT && !state.cacheClearing && !state.logoutPending
     var studies by remember(showStudies) { mutableStateOf(emptyList<ProfileStudy>()) }
     LaunchedEffect(showStudies) {
@@ -52,7 +50,7 @@ internal fun ProfileContent(state: ScreenState, model: ScheduleViewModel) {
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap)) {
-        AccountCard(state, studies, model::loadProfile)
+        AccountCard(state, studies)
 
         if (state.accountType == AccountType.STUDENT) {
             ProfileHeading("Персональные настройки")
@@ -70,7 +68,7 @@ internal fun ProfileContent(state: ScreenState, model: ScheduleViewModel) {
 }
 
 @Composable
-private fun AccountCard(state: ScreenState, studies: List<ProfileStudy>, refresh: () -> Unit) {
+private fun AccountCard(state: ScreenState, studies: List<ProfileStudy>) {
     val profile = state.profile
     val photo = profile?.photo
     val bitmap by key(photo) {
@@ -112,7 +110,6 @@ private fun AccountCard(state: ScreenState, studies: List<ProfileStudy>, refresh
 
     KemsuShimmer(active = showSkeleton) {
         KemsuCard(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap)) {
-            if (state.profileLoading && !showSkeleton) LinearProgressIndicator(Modifier.fillMaxWidth())
             state.profileMessage?.let { ProfileNote(it, announce = true) }
             Row(
                 Modifier.fillMaxWidth(),
@@ -155,18 +152,11 @@ private fun AccountCard(state: ScreenState, studies: List<ProfileStudy>, refresh
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ProfileField(if (departments.size == 1) "Подразделение" else "Подразделения", departments.joinToString("\n"))
             }
-            if (showSkeleton) {
-                LoadingHint("Загружаем данные профиля…")
-            } else if (name == null && photo.isNullOrBlank() && studies.isEmpty() &&
+            if (!showSkeleton && name == null && photo.isNullOrBlank() && studies.isEmpty() &&
                 departments.isEmpty() && !state.profileLoading && state.profileMessage == null
             ) {
                 ProfileNote("Профиль ещё не загружен.")
             }
-            KemsuButton(
-                "Обновить профиль", refresh, Modifier.fillMaxWidth(),
-                enabled = !state.profileLoading && !state.cacheClearing && !state.logoutPending,
-                secondary = true
-            )
         }
     }
 }

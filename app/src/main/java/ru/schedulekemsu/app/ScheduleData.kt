@@ -153,14 +153,43 @@ internal data class Lesson(
     }
 }
 
-private val participantSeparator = Regex("[,;\\r\\n]+|\\s+/\\s+")
+private val participantSeparator = Regex("[,;\\r\\n]+|\\s+/\\s+(?!\\s*[гГ](?!\\p{L}))")
 private val scheduleWhitespace = Regex("[\\s\\p{Zs}]+")
 
 internal fun String.participantNameKey(): String = Normalizer.normalize(this, Normalizer.Form.NFC)
     .trim().lowercase().replace('ё', 'е').replace(scheduleWhitespace, " ")
 
+private fun String.participantNames(): List<String> =
+    split(participantSeparator).map(String::trim).filter(String::isNotBlank)
+
 internal fun String.participantNameKeys(): Set<String> =
-    (listOf(this) + split(participantSeparator)).map(String::participantNameKey).filter(String::isNotBlank).toSet()
+    (listOf(this) + participantNames()).map(String::participantNameKey).filter(String::isNotBlank).toSet()
+
+// Match only rows shown on the same day. Keep the saved lessons independent for other views and lookups.
+internal fun List<Lesson>.mergeTeacherDayLessons(weekNumber: Int?, parity: Week?): List<Lesson> =
+    withIndex().groupBy(keySelector = { (index, lesson) ->
+        if (lesson.groupName.isNullOrBlank() || lesson.subject == "Занятие") index to lesson
+        else null to lesson.copy(
+            time = lesson.time.replace(scheduleWhitespace, ""),
+            subject = lesson.subject.participantNameKey(),
+            room = lesson.room?.participantNameKey(),
+            details = "",
+            week = if (parity == Week.ODD || parity == Week.EVEN) Week.BOTH else lesson.week,
+            weeks = if (weekNumber == null) lesson.weeks else null,
+            lessonType = lesson.lessonType?.participantNameKey(),
+            teacherName = lesson.teacherName?.participantNameKey(),
+            groupName = null,
+            periodType = lesson.periodType?.participantNameKey()
+        )
+    }, valueTransform = { it.value }).values.map { rows ->
+        val first = rows.first()
+        if (first.groupName.isNullOrBlank()) first
+        else {
+            val groups = rows.flatMap { it.groupName.orEmpty().participantNames() }
+                .distinctBy(String::participantNameKey)
+            first.copy(groupName = groups.joinToString(", "))
+        }
+    }
 
 internal fun Lesson.matchesRelatedLesson(other: Lesson): Boolean =
     subject != "Занятие" && subject.participantNameKey() == other.subject.participantNameKey() &&

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,15 +19,13 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.PagerState
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -45,9 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 
-private const val WEEK_PAGE_COUNT = 53
-private const val WEEK_CENTER_PAGE = WEEK_PAGE_COUNT / 2
-
 @Composable
 internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
     val tabState = rememberSaveableStateHolder()
@@ -61,58 +57,39 @@ internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
     }
     val contentKey = state.scheduleVisit?.id ?: state.section.name
     tabState.SaveableStateProvider(contentKey) {
-        val scheduleKey = state.refreshableSchedule?.key
+        val scheduleKey = state.openedSchedule?.key
         var selectedDay by rememberSaveable(scheduleKey) {
             mutableIntStateOf(state.scheduleVisit?.selectedDay ?: kemerovoDay())
         }
-        var anchorMonday by rememberSaveable(scheduleKey) { mutableIntStateOf(mondayOf(selectedDay)) }
-        val pager = key(scheduleKey) { rememberPagerState(initialPage = WEEK_CENTER_PAGE) { WEEK_PAGE_COUNT } }
-        var calendarVisible by rememberSaveable(scheduleKey) { mutableStateOf(false) }
-        val showCalendar = calendarVisible && scheduleKey != null
-        val focus = LocalFocusManager.current
+        val firstDay by rememberSaveable(scheduleKey) {
+            mutableIntStateOf(mondayOf(selectedDay) - SCHEDULE_DAYS_BEFORE_ANCHOR)
+        }
+        val daysState = key(scheduleKey) { rememberLazyListState(initialFirstVisibleItemIndex = SCHEDULE_DAYS_BEFORE_ANCHOR) }
         Scaffold(
             Modifier.imePadding(),
             topBar = {
-                if (showCalendar) {
-                    KemsuTopBar(
-                        title = "Календарь",
-                        leading = { KemsuIconButton(KemsuIcon.Back, "К расписанию", { calendarVisible = false }, onHeader = true) }
-                    )
-                } else {
-                    val openCalendar: (() -> Unit)? = if (scheduleKey != null) {
-                        {
-                            focus.clearFocus()
-                            calendarVisible = true
-                        }
-                    } else null
-                    ScheduleTopBar(state, model, openCalendar)
-                }
+                if (state.scheduleSearchVisible) {
+                    KemsuTopBar("Поиск расписания", leading = {
+                        KemsuIconButton(KemsuIcon.Back, "К расписанию", model::closeScheduleSearch, onHeader = true)
+                    })
+                } else ScheduleTopBar(state, model)
             },
-            bottomBar = { if (!showCalendar) ScheduleTabs(state, model) }
+            bottomBar = { if (!state.scheduleSearchVisible) ScheduleTabs(state, model) }
         ) { padding ->
-            ScheduleContent(
-                state, model,
-                Modifier.padding(padding).consumeWindowInsets(padding)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
-                selectedDay = selectedDay,
-                onDaySelected = { selectedDay = it },
-                pager = pager,
-                anchorMonday = anchorMonday,
-                calendarVisible = showCalendar,
-                closeCalendar = { calendarVisible = false },
-                selectCalendarDay = { day ->
-                    selectedDay = day
-                    val monday = mondayOf(day)
-                    val page = WEEK_CENTER_PAGE + (monday - anchorMonday) / 7
-                    if (page in 0 until pager.pageCount) {
-                        pager.requestScrollToPage(page)
-                    } else {
-                        anchorMonday = monday
-                        pager.requestScrollToPage(WEEK_CENTER_PAGE)
-                    }
-                    calendarVisible = false
-                }
-            )
+            val contentModifier = Modifier.padding(padding).consumeWindowInsets(padding)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            if (state.scheduleSearchVisible) {
+                BackHandler(onBack = model::closeScheduleSearch)
+                ScheduleDirectory(state, model, contentModifier) { choice -> model.chooseSearchResult(choice, selectedDay) }
+            } else {
+                ScheduleContent(
+                    state, model, contentModifier,
+                    selectedDay = selectedDay,
+                    onDaySelected = { selectedDay = it },
+                    daysState = daysState,
+                    firstDay = firstDay
+                )
+            }
         }
     }
     state.relatedScheduleOptions?.let { options ->
@@ -136,14 +113,7 @@ internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
 }
 
 @Composable
-private fun ScheduleTopBar(state: ScreenState, model: ScheduleViewModel, openCalendar: (() -> Unit)?) {
-    val opened = state.openedSchedule
-    val owner = opened ?: state.visibleSchedule?.choice
-    val title = when (opened?.kind) {
-        ScheduleKind.GROUP -> "Расписание группы"
-        ScheduleKind.TEACHER -> "Расписание преподавателя"
-        else -> if (state.section == ScheduleSection.OWN) "Расписание" else state.section.title
-    }
+private fun ScheduleTopBar(state: ScreenState, model: ScheduleViewModel) {
     val focus = LocalFocusManager.current
     val auth = state.authorization
     val notice = when (auth.phase) {
@@ -151,27 +121,23 @@ private fun ScheduleTopBar(state: ScreenState, model: ScheduleViewModel, openCal
         EiosAuthPhase.PASSWORD_REQUIRED -> "Для обновления расписания введите актуальный пароль ЭИОС."
         else -> auth.problem?.message
     }
-    val back: (@Composable () -> Unit)? = if (opened != null) {
+    val back: (@Composable () -> Unit)? = if (state.scheduleHistory.size > 1) {
         {
             KemsuIconButton(
                 KemsuIcon.Back,
-                if (state.scheduleHistory.isEmpty()) "К списку" else "Назад",
+                "Назад",
                 onClick = {
                     focus.clearFocus()
                     model.closeSchedule()
                 },
-                enabled = !state.busy,
                 onHeader = true
             )
         }
     } else null
     Column {
-        KemsuTopBar(
-            title = title, subtitle = owner?.name, leading = back,
-            action = if (openCalendar != null) {
-                { KemsuIconButton(KemsuIcon.Calendar, "Открыть календарь", openCalendar, onHeader = true) }
-            } else null
-        )
+        KemsuTopBar(title = state.section.title, leading = back, action = if (state.section == ScheduleSection.OWN) {
+            { KemsuIconButton(KemsuIcon.Search, "Поиск расписания", model::openScheduleSearch, onHeader = true) }
+        } else null)
         if (notice != null && state.refreshableSchedule == null) {
             Column(
                 Modifier.fillMaxWidth()
@@ -192,21 +158,31 @@ private fun ScheduleTopBar(state: ScreenState, model: ScheduleViewModel, openCal
 }
 
 @Composable
+private fun ScheduleSource(choice: Choice, reset: () -> Unit) {
+    val group = choice.kind == ScheduleKind.GROUP
+    KemsuCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KemsuLineIcon(if (group) KemsuIcon.Groups else KemsuIcon.Profile)
+            Text(if (group) "Группа ${choice.name}" else choice.name, Modifier.weight(1f), style = KemsuText.LessonTitle)
+            KemsuIconButton(KemsuIcon.Close, "Вернуться к своему расписанию", reset)
+        }
+    }
+}
+
+@Composable
 private fun ScheduleTabs(state: ScreenState, model: ScheduleViewModel) {
     val focus = LocalFocusManager.current
     KemsuBottomBar {
         for (section in ScheduleSection.entries) {
             val icon = when (section) {
                 ScheduleSection.OWN -> KemsuIcon.Calendar
-                ScheduleSection.TEACHERS -> KemsuIcon.Teachers
-                ScheduleSection.GROUPS -> KemsuIcon.Groups
                 ScheduleSection.PROFILE -> KemsuIcon.Profile
             }
             KemsuBottomTab(
                 title = section.title,
                 icon = icon,
                 selected = state.section == section,
-                enabled = !state.busy && !state.cacheClearing && !state.preparingSchedule,
+                enabled = state.hasSession && !state.logoutPending,
                 onClick = {
                     focus.clearFocus()
                     model.selectSection(section)
@@ -225,44 +201,25 @@ private fun ScheduleContent(
     modifier: Modifier,
     selectedDay: Int,
     onDaySelected: (Int) -> Unit,
-    pager: PagerState,
-    anchorMonday: Int,
-    calendarVisible: Boolean,
-    closeCalendar: () -> Unit,
-    selectCalendarDay: (Int) -> Unit
+    daysState: LazyListState,
+    firstDay: Int
 ) {
     val opened = state.openedSchedule
-    val directory = state.catalog.takeIf { opened == null }
     val schedule = state.visibleSchedule
     val refreshChoice = state.refreshableSchedule
     val pullState = rememberPullToRefreshState()
     val refreshing = refreshChoice?.key in state.manualRefreshes
-    val initialScheduleLoading = schedule == null && !refreshing && !state.authorization.phase.waitsForUser &&
-        state.message == null &&
+    val initialScheduleLoading = schedule == null && !state.authorization.phase.waitsForUser &&
         (state.initialPersonalLoading || opened?.key in state.openingSchedules)
     val loadedContentReveal = rememberLoadingReveal(initialScheduleLoading)
     val refreshEnabled = refreshChoice != null && state.hasSession && !state.offline && !state.busy && !state.logoutPending
     val focus = LocalFocusManager.current
     val clearFocus = { focus.clearFocus() }
-    BackHandler(enabled = calendarVisible || (!state.busy && (opened != null || state.section != ScheduleSection.OWN))) {
+    BackHandler(enabled = opened != null || state.section != ScheduleSection.OWN) {
         clearFocus()
-        when {
-            calendarVisible -> closeCalendar()
-            opened != null -> model.closeSchedule()
-            else -> model.selectSection(ScheduleSection.OWN)
-        }
+        if (opened != null) model.closeSchedule() else model.selectSection(ScheduleSection.OWN)
     }
     val listState = rememberLazyListState()
-
-    if (calendarVisible) {
-        ScheduleMonthCalendar(modifier, schedule, state.academicPeriod, selectedDay, selectCalendarDay)
-        return
-    }
-
-    if (directory != null) {
-        ScheduleDirectory(directory, state, model, modifier)
-        return
-    }
 
     Box(
         modifier.fillMaxSize().pullToRefresh(
@@ -285,8 +242,8 @@ private fun ScheduleContent(
                 item(key = "profile") { ProfileContent(state, model) }
                 return@LazyColumn
             }
-            if (state.busy && !initialScheduleLoading) {
-                item(key = "progress") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if (opened != null) {
+                item(key = "schedule-source") { ScheduleSource(opened, model::returnToOwnSchedule) }
             }
             state.message?.let { message ->
                 item(key = "message") {
@@ -297,11 +254,8 @@ private fun ScheduleContent(
             when {
                 initialScheduleLoading -> item(key = "timetable") {
                     Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                        ScheduleWeekDays(pager, anchorMonday, WEEK_CENTER_PAGE, selectedDay, onDaySelected)
+                        ScheduleWeekDays(daysState, firstDay, selectedDay, onDaySelected)
                         ScheduleAgendaSkeleton()
-                        if (state.preparingSchedule) {
-                            KemsuButton("Выйти", model::logout, Modifier.fillMaxWidth(), enabled = !state.busy, secondary = true)
-                        }
                     }
                 }
                 schedule != null -> {
@@ -312,11 +266,11 @@ private fun ScheduleContent(
                             ScheduleTimetable(
                                 schedule = schedule,
                                 activePeriod = state.academicPeriod,
+                                observedWeeks = state.observedWeeks,
                                 selectedDay = selectedDay,
                                 onDaySelected = onDaySelected,
-                                pager = pager,
-                                anchorMonday = anchorMonday,
-                                centerPage = WEEK_CENTER_PAGE,
+                                daysState = daysState,
+                                firstDay = firstDay,
                                 selectedSubgroup = selectedSubgroup,
                                 status = { ScheduleStatus(state, model) },
                                 onParticipantClick = { lesson, day, kind ->
@@ -325,24 +279,27 @@ private fun ScheduleContent(
                             )
                         }
                     }
-                    if (state.section == ScheduleSection.OWN && opened == null) {
-                        items(state.personalSchedules.filter { it != schedule }, key = { it.choice.id }) { other ->
-                            TextButton({ model.showPersonalSchedule(other) }, enabled = !state.busy) { Text(other.choice.name) }
-                        }
-                    }
                 }
                 opened != null -> item(key = "no-loaded-timetable") {
                     ScheduleStatus(state, model)
                 }
                 else -> item(key = "no-schedule") {
-                    Text(
-                        when {
-                            state.offline || state.authorization.problem == EiosAuthProblem.OFFLINE ->
-                                "Нет интернета. Сохранённого личного расписания нет."
-                            state.accountType == null -> "ЭИОС пока не сообщила тип аккаунта."
-                            else -> "Расписание пока недоступно."
+                    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)) {
+                        Text(
+                            when {
+                                state.offline || state.authorization.problem == EiosAuthProblem.OFFLINE ->
+                                    "Нет интернета. Сохранённого личного расписания нет."
+                                state.personalScheduleError != null -> state.personalScheduleError
+                                state.accountType == null -> "ЭИОС пока не сообщила тип аккаунта."
+                                else -> "Расписание пока недоступно."
+                            }
+                        )
+                        if (state.preparingSchedule && !state.personalSyncActive && !state.offline &&
+                            !state.authorization.phase.waitsForUser
+                        ) {
+                            TextButton(model::retryInitialSchedule, enabled = !state.busy) { Text("Повторить загрузку") }
                         }
-                    )
+                    }
                 }
             }
         }
@@ -381,7 +338,8 @@ private fun ScheduleStatus(state: ScreenState, model: ScheduleViewModel) {
         state.visibleSchedule == null -> "Расписание ещё не загружено."
         else -> null
     }
-    val partialUpdate = state.partialScheduleUpdate && !refreshing
+    val partialUpdate = state.partialScheduleUpdate && !refreshing &&
+        state.section == ScheduleSection.OWN && state.openedSchedule == null
     if (problem == null && !partialUpdate) return
 
     KemsuCard(
