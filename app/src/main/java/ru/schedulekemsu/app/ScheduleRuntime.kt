@@ -1,5 +1,6 @@
 package ru.schedulekemsu.app
 
+import android.app.job.JobScheduler
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Build
@@ -12,6 +13,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 
 internal class ScheduleRuntime private constructor(context: Context) {
     val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    val appearance = AppearanceSettings(context.applicationContext)
     val data = LocalData(context)
     val repository = ScheduleRepository(
         EiosApi(
@@ -23,14 +25,13 @@ internal class ScheduleRuntime private constructor(context: Context) {
         local = data,
         saveSession = data::saveSession
     )
-    val universityJobs = UniversityJobs(context)
     private val priority = MutableStateFlow(0)
     private val sessionLock = Mutex()
     private var restored = false
-    var universitySyncAllowed = true
-        private set
-    var authorizationRevision = 0L
-        private set
+    init {
+        // Remove the persisted bulk download job when upgrading from earlier builds.
+        context.getSystemService(JobScheduler::class.java)?.cancel(901)
+    }
 
     suspend fun restoreLocalSession(): Session? = sessionLock.withLock {
         if (!restored) {
@@ -43,17 +44,6 @@ internal class ScheduleRuntime private constructor(context: Context) {
     fun beginPriority() = priority.update { it + 1 }
     fun endPriority() = priority.update { it - 1 }
     suspend fun awaitPriority() { priority.first { it == 0 } }
-
-    fun enableUniversitySync(authRecovered: Boolean = false) {
-        universitySyncAllowed = true
-        if (authRecovered) authorizationRevision++
-        universityJobs.ensure(authRecovered)
-    }
-
-    fun cancelUniversitySync() {
-        universitySyncAllowed = false
-        universityJobs.cancel()
-    }
 
     companion object {
         private var instance: ScheduleRuntime? = null

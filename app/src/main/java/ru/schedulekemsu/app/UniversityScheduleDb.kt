@@ -13,6 +13,24 @@ internal const val UNIVERSITY_SCHEDULE_DB = "university-schedules.db"
 internal class UniversityScheduleDb(context: Context) :
     SQLiteOpenHelper(context, UNIVERSITY_SCHEDULE_DB, null, 6) {
 
+    fun clearCachedData() {
+        val db = writableDatabase
+        db.inTransaction {
+            // Child tables first; keep foreign-key enforcement active throughout cleanup.
+            for (table in listOf(
+                "schedule_lesson", "schedule_day", "schedule", "lesson", "subgroup",
+                "study_group", "teacher", "entity", "department", "program", "institute",
+                "academic_week", "academic_period", "observed_academic_week", "observed_academic_period",
+                "university_schedule_failure", "university_sync_progress"
+            )) delete(table, null, null)
+            // Keep last_completed_at, so clearing cache cannot force a university-wide download.
+            update("university_sync_state", values("run_key" to null, "period_key" to null, "started_at" to null),
+                "id = 1", null)
+        }
+        // Reclaim free database pages without deleting an open database or its journal files.
+        db.execSQL("VACUUM")
+    }
+
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
     }
@@ -212,88 +230,18 @@ internal class UniversityScheduleDb(context: Context) :
         db.execSQL("INSERT INTO university_sync_state(id) VALUES (1)")
     }
 
-    fun syncDelayMillis(now: Long): Long = readableDatabase.rawQuery("""
-        SELECT last_completed_at, run_key FROM university_sync_state WHERE id = 1
-    """.trimIndent(), null).use {
-        check(it.moveToFirst())
-        if (it.isNull(0) || !it.isNull(1)) 0L
-        else (it.getLong(0) + UNIVERSITY_SYNC_INTERVAL - now).coerceIn(0L, UNIVERSITY_SYNC_INTERVAL)
-    }
-
-    fun beginSync(period: String, now: Long): UniversitySyncRun = writableDatabase.inTransaction {
-        val existing = rawQuery("""
-            SELECT run_key, period_key, started_at FROM university_sync_state WHERE id = 1
-        """.trimIndent(), null).use {
-            if (it.moveToFirst() && !it.isNull(0) && it.getString(1) == period)
-                UniversitySyncRun(it.getString(0), period, it.getLong(2))
-            else null
-        }
-        if (existing != null) return@inTransaction existing
-
-        val run = UniversitySyncRun(java.util.UUID.randomUUID().toString(), period, now)
-        delete("university_sync_progress", null, null)
-        update("university_sync_state", values("run_key" to run.key, "period_key" to period, "started_at" to now),
-            "id = 1", null)
-        run
-    }
-
-    fun finishSync(run: UniversitySyncRun, now: Long) {
-        writableDatabase.inTransaction {
-            val updated = update("university_sync_state", values(
-                "last_completed_at" to now, "run_key" to null, "period_key" to null, "started_at" to null
-            ), "id = 1 AND run_key = ?", arrayOf(run.key))
-            check(updated == 1)
-            delete("university_sync_progress", "period_key = ?", arrayOf(run.key))
-        }
-    }
-
-    fun syncProgress(run: UniversitySyncRun): Map<String, String?> =
-        readableDatabase.rawQuery(
-            "SELECT task, result FROM university_sync_progress WHERE period_key = ?", arrayOf(run.key)
-        ).use { cursor ->
-            buildMap {
-                while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1))
-            }
+    fun instituteName(groupId: Int, instituteId: Int?): String? =
+        readableDatabase.rawQuery("""
+            SELECT COALESCE(
+                (SELECT NULLIF(TRIM(name), '') FROM institute WHERE id = ?),
+                (SELECT NULLIF(TRIM(institute.name), '') FROM study_group
+                    JOIN institute ON institute.id = study_group.institute_id WHERE study_group.id = ?)
+            )
+        """.trimIndent(), arrayOf(instituteId?.toString().orEmpty(), groupId.toString())).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
         }
 
-    private fun SQLiteDatabase.completeSyncTask(checkpoint: SyncCheckpoint, result: String? = null) {
-        insertWithOnConflict("university_sync_progress", null,
-            values("period_key" to checkpoint.run.key, "task" to checkpoint.task, "result" to result),
-            SQLiteDatabase.CONFLICT_REPLACE)
-            .also { check(it != -1L) }
-    }
-
-    fun recordUnavailableSchedule(choice: Choice, weekId: Int?, checkpoint: SyncCheckpoint) {
-        writableDatabase.inTransaction {
-            insertWithOnConflict("university_schedule_failure", null, values(
-                "kind" to checkNotNull(choice.kind).name, "owner_id" to choice.id,
-                "period_key" to checkpoint.run.period, "slice" to weekId?.toString().orEmpty()
-            ), SQLiteDatabase.CONFLICT_IGNORE)
-            completeSyncTask(checkpoint, "unavailable")
-        }
-    }
-
-    fun scheduleRefreshFailed(choice: Choice): Boolean {
-        val db = readableDatabase
-        val period = db.observedPeriod()?.key ?: return false
-        return db.id("""
-            SELECT owner_id FROM university_schedule_failure
-            WHERE kind = ? AND owner_id = ? AND period_key = ? LIMIT 1
-        """.trimIndent(), checkNotNull(choice.kind).name, choice.id.toString(), period) != null
-    }
-
-    fun completeCachedSchedule(choice: Choice, weekId: Int?, checkpoint: SyncCheckpoint): Boolean =
-        writableDatabase.inTransaction {
-            val cached = id("""
-                SELECT id FROM schedule WHERE kind = ? AND owner_id = ? AND period_key = ? AND slice = ?
-                    AND received_at >= ?
-            """.trimIndent(), checkNotNull(choice.kind).name, choice.id.toString(),
-                checkpoint.run.period, weekId?.toString().orEmpty(), checkpoint.run.startedAt.toString()) != null
-            if (cached) completeSyncTask(checkpoint)
-            cached
-        }
-
-    fun saveCatalog(catalog: Catalog, faculty: Int?, entries: List<CatalogEntry>, checkpoint: SyncCheckpoint? = null) {
+    fun saveCatalog(catalog: Catalog, faculty: Int?, entries: List<CatalogEntry>) {
         require(catalog != Catalog.OWN)
         writableDatabase.inTransaction {
             for (entry in entries) {
@@ -320,9 +268,6 @@ internal class UniversityScheduleDb(context: Context) :
                     update("teacher", values("department_id" to departmentId), "id = ?", arrayOf(choice.id.toString()))
                 }
             }
-            if (checkpoint != null) completeSyncTask(checkpoint, Json.encodeToString(
-                entries.map(CatalogEntry::choice)
-            ))
         }
     }
 
@@ -414,12 +359,11 @@ internal class UniversityScheduleDb(context: Context) :
     fun hasScheduleDirectory(): Boolean =
         readableDatabase.id("SELECT id FROM entity WHERE kind IN ('GROUP', 'TEACHER') LIMIT 1") != null
 
-    fun saveSchedules(tables: List<TimeTable>, checkpoint: SyncCheckpoint? = null) {
+    fun saveSchedules(tables: List<TimeTable>) {
         require(tables.none { it.snapshot.personal })
         if (tables.isEmpty()) return
         writableDatabase.inTransaction {
             for (table in tables) saveTable(table)
-            if (checkpoint != null) completeSyncTask(checkpoint)
         }
     }
 
@@ -486,7 +430,7 @@ internal class UniversityScheduleDb(context: Context) :
                         "last_week" to lesson.weeks?.last, "group_id" to people.first,
                         "teacher_id" to people.second
                     ))
-                val audience = lesson.audience.takeUnless { it == LessonAudience.Unknown }
+                val audience = lesson.audience.structuredAudience()
                 insertOrThrow("schedule_lesson", null, values(
                     "schedule_id" to scheduleId, "weekday" to day.number, "position" to position, "lesson_id" to lessonId,
                     "details" to lesson.details, "teacher_name" to lesson.teacherName,
@@ -539,14 +483,14 @@ internal class UniversityScheduleDb(context: Context) :
                             firstDay = cursor.intOrNull(9), lastDay = cursor.intOrNull(10),
                             storedPeriodKey = period
                         )
-                        add(TimeTable(snapshot, readDays(cursor.getLong(0), weekday)))
+                        add(TimeTable(snapshot, readDays(cursor.getLong(0), weekday, kind)))
                     }
                 }
             }.currentPeriodTable()
         }
     }
 
-    private fun SQLiteDatabase.readDays(scheduleId: Long, weekday: Int?): List<ScheduleDay> =
+    private fun SQLiteDatabase.readDays(scheduleId: Long, weekday: Int?, kind: ScheduleKind): List<ScheduleDay> =
         rawQuery("""
             SELECT d.weekday, d.name, l.id, l.number, l.time, l.parity, l.subject, l.room,
                    s.details, l.first_week, l.last_week, l.lesson_type, s.teacher_name,
@@ -554,7 +498,7 @@ internal class UniversityScheduleDb(context: Context) :
             FROM schedule_day d LEFT JOIN schedule_lesson s
                 ON s.schedule_id = d.schedule_id AND s.weekday = d.weekday
             LEFT JOIN lesson l ON l.id = s.lesson_id
-            LEFT JOIN subgroup g ON g.local_id = l.subgroup_id
+            LEFT JOIN subgroup g ON g.group_id = l.group_id AND g.local_id = l.subgroup_id
             WHERE d.schedule_id = ? ${if (weekday == null) "" else "AND d.weekday = ?"}
             ORDER BY d.weekday, s.position
         """.trimIndent(), listOfNotNull(scheduleId.toString(), weekday?.toString()).toTypedArray()).use { cursor ->
@@ -562,14 +506,18 @@ internal class UniversityScheduleDb(context: Context) :
             while (cursor.moveToNext()) {
                 val lessons = days.getOrPut(cursor.getInt(0) to cursor.getString(1)) { mutableListOf() }
                 if (cursor.isNull(2)) continue
+                val subject = cursor.getString(6)
+                val groupName = cursor.getString(13)
                 val audience = cursor.getString(15)?.let { Json.decodeFromString<LessonAudience>(it) }
-                    ?: cursor.intOrNull(16)?.let { LessonAudience.Subgroups(mapOf(it to cursor.getString(17))) }
-                    ?: LessonAudience.Unknown
+                    ?.structuredAudience()
+                    ?: cursor.intOrNull(16)?.takeIf { it > 0 }
+                        ?.let { LessonAudience.Subgroups(mapOf(it to cursor.getString(17))) }
+                    ?: lessonAudience(kind, subject, groupName)
                 lessons += Lesson(
                     cursor.getInt(3), cursor.getString(4), Week.valueOf(cursor.getString(5)),
-                    cursor.getString(6), cursor.getString(7), cursor.getString(8),
+                    subject, cursor.getString(7), cursor.getString(8),
                     cursor.intOrNull(9)?.let { it..cursor.getInt(10) },
-                    cursor.getString(11), cursor.getString(12), cursor.getString(13),
+                    cursor.getString(11), cursor.getString(12), groupName,
                     cursor.getString(14), audience
                 )
             }

@@ -79,6 +79,59 @@ internal sealed interface LessonAudience {
     }
 }
 
+private val subgroupMarker = Regex(
+    "(?<![\\p{L}\\p{N}_])п[\\p{Zs}\\t]*/[\\p{Zs}\\t]*г(?!\\p{L})",
+    RegexOption.IGNORE_CASE
+)
+private val subgroupNumber = Regex("[0-9]+")
+private val wholeGroupAnnotation = Regex(
+    "(?<!\\p{L})(?:вся[\\p{Zs}\\t]+группа|для[\\p{Zs}\\t]+всей[\\p{Zs}\\t]+группы)(?!\\p{L})",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun lessonAudience(kind: ScheduleKind, subject: String, groupName: String?): LessonAudience {
+    if (kind == ScheduleKind.ROOM) return LessonAudience.Unknown
+    val fields = if (kind == ScheduleKind.TEACHER) listOfNotNull(subject, groupName) else listOf(subject)
+    var number: Int? = null
+    for (field in fields) {
+        val markers = subgroupMarker.findAll(field).iterator()
+        if (!markers.hasNext()) continue
+        val marker = markers.next()
+        if (markers.hasNext()) return LessonAudience.Unknown
+        val explicitNumber = field.explicitSubgroupNumber(marker) ?: return LessonAudience.Unknown
+        if (number != null && number != explicitNumber) return LessonAudience.Unknown
+        number = explicitNumber
+    }
+    if (number == null || fields.any(wholeGroupAnnotation::containsMatchIn)) return LessonAudience.Unknown
+    // The negative ID is local. Group schedules and saved selections also carry the owning group ID.
+    val localId = Int.MIN_VALUE + number
+    return LessonAudience.Subgroups(mapOf(localId to "Подгруппа $number"))
+}
+
+private fun String.explicitSubgroupNumber(marker: MatchResult): Int? {
+    val before = substring(0, marker.range.first)
+    val boundary = before.lastOrNull()
+    if (boundary != null && !boundary.isWhitespace() && boundary !in ",;([") return null
+    val after = substring(marker.range.last + 1).trim()
+    val number = when (before.trimEnd().lastOrNull()) {
+        '(' -> after.takeIf { it.endsWith(')') }?.dropLast(1)?.trimEnd()
+        '[' -> after.takeIf { it.endsWith(']') }?.dropLast(1)?.trimEnd()
+        else -> after
+    }
+    return number?.takeIf(subgroupNumber::matches)?.toIntOrNull()?.takeIf { it > 0 }
+}
+
+// Text-derived audiences are recomputed from cached titles. Positive IDs belong to structured data.
+internal fun LessonAudience.structuredAudience(): LessonAudience? = when (this) {
+    LessonAudience.Unknown -> null
+    LessonAudience.WholeGroup -> this
+    is LessonAudience.Subgroups -> takeIf { namesById.keys.all { it > 0 } }
+}
+
+internal fun subgroupLabel(id: Int, name: String?): String =
+    name?.takeIf(String::isNotBlank)
+        ?: if (id > Int.MIN_VALUE && id < 0) "Подгруппа ${id - Int.MIN_VALUE}" else "Подгруппа (ID $id)"
+
 internal data class Lesson(
     val number: Int,
     val time: String,
@@ -133,7 +186,8 @@ internal class TimeTable(
     val snapshot: ScheduleSnapshot,
     val days: List<ScheduleDay>,
     val weekTables: Map<Int, TimeTable> = emptyMap(),
-    val previousPeriods: List<TimeTable> = emptyList()
+    val previousPeriods: List<TimeTable> = emptyList(),
+    private val additionalSubgroups: Map<Int, String?> = emptyMap()
 ) {
     val choice = Choice(snapshot.id, snapshot.name, snapshot.kind)
     val week = snapshot.week
@@ -151,7 +205,31 @@ internal class TimeTable(
                     }
                 }
             }
+            for ((id, name) in additionalSubgroups) {
+                if (this[id] == null) put(id, name)
+            }
         }
+    }
+
+    fun withSubgroupObservations(shared: TimeTable): TimeTable {
+        if (choice.key != shared.choice.key || snapshot.periodKey == "undated") return this
+        val matchingPeriod = (listOf(shared) + shared.previousPeriods).firstOrNull {
+            it.snapshot.periodKey == snapshot.periodKey &&
+                (snapshot.semesterId == null || it.snapshot.semesterId == null ||
+                    snapshot.semesterId == it.snapshot.semesterId)
+        } ?: return this
+        if (matchingPeriod.subgroupNamesById.isEmpty()) return this
+        return TimeTable(snapshot, days, weekTables, previousPeriods, additionalSubgroups + matchingPeriod.subgroupNamesById)
+    }
+
+    fun withPreviousPeriods(periods: List<TimeTable>) =
+        TimeTable(snapshot, days, weekTables, periods, additionalSubgroups)
+
+    fun withMissingWeeksFrom(download: TimeTable): TimeTable {
+        if (snapshot.periodKey != download.snapshot.periodKey || snapshot.semesterId != download.snapshot.semesterId) return this
+        val missing = download.weekTables.filterKeys { it !in weekTables }
+        if (missing.isEmpty()) return this
+        return TimeTable(snapshot, days, weekTables + missing, previousPeriods, additionalSubgroups)
     }
 
     fun lessonsForWeekday(weekday: Int) = daysByNumber[weekday]?.lessons.orEmpty()
@@ -161,7 +239,7 @@ internal class TimeTable(
             for (day in days) {
                 val audiences = buildMap {
                     day.lessons.forEachIndexed { index, lesson ->
-                        if (lesson.audience != LessonAudience.Unknown) put(index, lesson.audience)
+                        lesson.audience.structuredAudience()?.let { put(index, it) }
                     }
                 }
                 if (audiences.isNotEmpty()) put(day.number, audiences)
@@ -200,10 +278,19 @@ internal fun List<TimeTable>.currentPeriodTable(): TimeTable? {
                 if (number != null && number !in this) put(number, table)
             }
         }
-        TimeTable(latest.snapshot, latest.days, weeks)
+        // A cached slice may have subgroup labels even when its week ID is missing from the calendar.
+        val otherSubgroups = buildMap {
+            for (table in records) {
+                if (table === latest || table in weeks.values) continue
+                for ((id, name) in table.subgroupNamesById) {
+                    if (this[id] == null) put(id, name)
+                }
+            }
+        }
+        TimeTable(latest.snapshot, latest.days, weeks, additionalSubgroups = otherSubgroups)
     }
     val latest = periods.firstOrNull() ?: return null
-    return TimeTable(latest.snapshot, latest.days, latest.weekTables, periods.drop(1))
+    return latest.withPreviousPeriods(periods.drop(1))
 }
 
 private fun parseSchedule(kind: ScheduleKind, body: JsonObject) = when (kind) {
@@ -247,7 +334,8 @@ internal data class ScheduleSnapshot(
         return TimeTable(this, days.map { day ->
             val audiences = lessonAudiences[day.number] ?: return@map day
             day.copy(lessons = day.lessons.mapIndexed { index, lesson ->
-                audiences[index]?.let { lesson.copy(audience = it) } ?: lesson
+                audiences[index]?.structuredAudience()
+                    ?.let { lesson.copy(audience = it) } ?: lesson
             })
         })
     }
@@ -297,16 +385,18 @@ private fun lessons(
     buckets: Map<String, Week>,
     fields: List<String>,
     firstWeek: String,
-    lastWeek: String
+    lastWeek: String,
+    kind: ScheduleKind
 ): List<Lesson> = buckets.flatMap { (key, week) ->
     slot.optionalList(key).mapNotNull { entry ->
         val values = fields.associateWith { field -> entry.text(field)?.takeIf(String::isNotBlank) }
         val first = entry.numberOrNull(firstWeek)
         val last = entry.numberOrNull(lastWeek)
         val weeks = if (first != null && last != null && first > 0 && last >= first) first..last else null
+        val subject = values[fields.first()] ?: "Занятие"
         if (values.values.all { it == null } && weeks == null) null else Lesson(
             period.number("Num"), period.requiredText("Description"), week,
-            subject = values[fields.first()] ?: "Занятие",
+            subject = subject,
             room = values["AuditoryName"] ?: values["auditoryName"],
             details = values.filterKeys { it != fields.first() && !it.equals("AuditoryName", ignoreCase = true) }
                 .values.filterNotNull().joinToString(" · "),
@@ -315,8 +405,7 @@ private fun lessons(
             teacherName = values["PrepName"] ?: values["prepName"],
             groupName = values["groupName"],
             periodType = values["periodTypeName"],
-            // The verified EIOS fields do not establish which subgroups attend.
-            audience = LessonAudience.Unknown
+            audience = lessonAudience(kind, subject, values["groupName"])
         )
     }
 }
@@ -332,7 +421,7 @@ internal fun groupSchedule(body: JsonObject): List<ScheduleDay> {
             val number = period.number("Num")
             val buckets = roomBuckets.mapKeys { (key, _) -> "$key$number" }
             val slot = table.obj("weekDay${day.number("DayNum")}")
-            lessons(period, slot, buckets, fields, "minWeekNum", "maxWeekNum")
+            lessons(period, slot, buckets, fields, "minWeekNum", "maxWeekNum", ScheduleKind.GROUP)
         }
         ScheduleDay(day.requiredText("DayName"), entries, day.number("DayNum"))
     }
@@ -343,7 +432,8 @@ internal fun teacherSchedule(body: JsonObject): List<ScheduleDay> {
     val fields = listOf("discName", "groupName", "lessonType", "auditoryName")
     return days.map { day ->
         val entries = day.optionalList("ceilList").sortedBy { it.obj("couple").number("Num") }.flatMap { slot ->
-            lessons(slot.obj("couple"), slot.obj("ceil"), teacherBuckets, fields, "startWeekNum", "endWeekNum")
+            lessons(slot.obj("couple"), slot.obj("ceil"), teacherBuckets, fields,
+                "startWeekNum", "endWeekNum", ScheduleKind.TEACHER)
         }
         val weekDay = day.obj("weekDay")
         ScheduleDay(weekDay.requiredText("DayName"), entries, weekDay.number("DayNum"))
@@ -361,7 +451,7 @@ internal fun roomSchedule(body: JsonObject): List<ScheduleDay> {
         val entries = periodOrder.flatMap { periodIndex ->
             val row = table[periodIndex] as? JsonArray ?: invalid("table")
             val slot = row[dayIndex] as? JsonObject ?: invalid("table")
-            lessons(periods[periodIndex], slot, roomBuckets, fields, "startWeekNum", "endWeekNum")
+            lessons(periods[periodIndex], slot, roomBuckets, fields, "startWeekNum", "endWeekNum", ScheduleKind.ROOM)
         }
         val day = days[dayIndex]
         ScheduleDay(day.requiredText("DayName"), entries, day.number("DayNum"))

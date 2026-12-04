@@ -278,6 +278,42 @@ class ScheduleTest {
     }
 
     @Test
+    fun semesterDownloadStartsWithPreferredWeekAndRetriesOnlyMissingWeeks() = runBlocking {
+        var thirdWeekAvailable = false
+        val fixture = Fixture {
+            when (it.route) {
+                "currentDayInfo" -> it.reply(200, """{"currentDay":{"weekNum":2,"weekType":"чётная"}}""")
+                "weekList" -> it.reply(200, """{"result":[{"Id":71,"Num":1},{"Id":72,"Num":2},{"Id":73,"Num":3}]}""")
+                "getGroupSheduleTable?groupId=42&semesterWeekId=71",
+                "getGroupSheduleTable?groupId=42&semesterWeekId=72" -> it.reply(200, groupResponse)
+                "getGroupSheduleTable?groupId=42&semesterWeekId=73" ->
+                    if (thirdWeekAvailable) it.reply(200, groupResponse) else it.reply(404, "{}")
+                else -> error("Unexpected route")
+            }
+        }
+        val repo = fixture.repo
+        repo.session = Session("tester", "access", null, null, accountType = AccountType.STUDENT)
+        val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+        val requested = mutableListOf<Int?>()
+        val first = repo.loadMissingSemester(choice, cached = null, preferredDay = kemerovoDay() - 7) {
+            requested += it.snapshot.sourceWeekId
+        }
+        assertEquals(listOf(71), requested)
+        assertEquals(listOf(71, 72), first.tables.map { it.snapshot.sourceWeekId })
+        assertFalse(first.complete)
+
+        thirdWeekAvailable = true
+        fixture.requests.clear()
+        val retry = repo.loadMissingSemester(choice, cached = first.tables.currentPeriodTable())
+        assertTrue(retry.complete)
+        assertEquals(listOf(73), retry.tables.map { it.snapshot.sourceWeekId })
+        assertEquals(
+            listOf("getGroupSheduleTable?groupId=42&semesterWeekId=73"),
+            fixture.requests.map { it.route }.filter { it.startsWith("getGroupSheduleTable") }
+        )
+    }
+
+    @Test
     fun silentSignInFetchesOwnScheduleWithNewSession() = runBlocking {
         val fixture = Fixture {
             when (it.route) {

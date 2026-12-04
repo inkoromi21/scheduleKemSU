@@ -1,7 +1,6 @@
 package ru.schedulekemsu.app
 
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -195,24 +194,37 @@ internal class EiosSessionManager(
     }
 
     suspend fun read(path: String, query: Map<String, Int>): JsonObject = observeAuthorization {
-        val body = request { checkNotNull(authorized(path, query)) }
-        if (body.flag("success") == false) throw EiosError("ЭИОС отклонила запрос расписания.")
+        val diagnostic = ProfileDiagnostics.request(path)
+        diagnostic?.let { ProfileDiagnostics.log(it.label, "read_start") }
+        val body = request {
+            checkNotNull(authorized(path, query)).also { reply ->
+                diagnostic?.let { ProfileDiagnostics.log(it.label, "parsed_body=${reply.body != null}") }
+            }
+        }
+        if (body.flag("success") == false) {
+            diagnostic?.let { ProfileDiagnostics.log(it.label, "api_rejected") }
+            throw EiosError("ЭИОС отклонила запрос расписания.")
+        }
         body
     }
 
     private suspend fun authorized(path: String, query: Map<String, Int>): EiosReply? {
+        val diagnostic = ProfileDiagnostics.request(path)
         val seenFailure = recoveryFailure
         val startedWith = active ?: throw EiosError("Войдите в ЭИОС.")
         val profile = path == PROFILE
         val (first, renewedBeforeRequest) = lock.withLock {
             val current = sameAccount(startedWith)
-            if (current.needsRenewal) recover(current, seenFailure, resolveProfile = !profile) to true
-            else current to false
+            if (current.needsRenewal) {
+                diagnostic?.let { ProfileDiagnostics.log(it.label, "renew_before_request") }
+                recover(current, seenFailure, resolveProfile = !profile) to true
+            } else current to false
         }
 
         val reply = sendProtected(first, path, query)
         if (reply?.hasExpiredToken() != true) return acceptReply(first, reply, profile)
 
+        diagnostic?.let { ProfileDiagnostics.log(it.label, "expired_token_reply") }
         val retry = lock.withLock {
             val current = reject(first)
             if (renewedBeforeRequest) throw EiosAuthFailure(EiosAuthProblem.SESSION_EXPIRED)
@@ -222,6 +234,7 @@ internal class EiosSessionManager(
             if (current.needsRenewal) recover(current, seenFailure, resolveProfile = !profile)
             else current
         }
+        diagnostic?.let { ProfileDiagnostics.log(it.label, "retry_after_expiration") }
         val retried = sendProtected(retry, path, query)
         if (retried?.hasExpiredToken() == true) {
             lock.withLock { reject(retry) }
@@ -290,7 +303,6 @@ internal class EiosSessionManager(
             return if (session === refreshed) updated else persist(updated.copy(session = session))
         }
 
-        if (currentCoroutineContext()[UniversityWifi] != null) throw SyncNeedsSession()
         val password = previous.password ?: run {
             requireNewPassword(current)
             throw EiosSessionUnavailable("Для обновления расписания введите актуальный пароль ЭИОС.")
@@ -385,6 +397,9 @@ internal class EiosSessionManager(
     ): EiosReply? {
         try {
             val response = withTimeoutOrNull(5_000L) { transport.send(PROFILE, token = access) }
+            if (response == null) {
+                ProfileDiagnostics.request(PROFILE)?.let { ProfileDiagnostics.log(it.label, "read_timeout") }
+            }
             if (response != null && (optional || !response.isServiceUnavailable())) return response
             if (!optional) throw EiosAuthFailure(EiosAuthProblem.SERVICE_UNAVAILABLE)
         } catch (error: EiosAuthFailure) {
@@ -400,9 +415,6 @@ internal class EiosSessionManager(
         verifyingCode: Boolean = false, verifyingPassword: Boolean = false, send: suspend () -> EiosReply
     ): JsonObject {
         val response = send()
-        if (response.status == 401 && currentCoroutineContext()[UniversityWifi] != null) {
-            throw SyncNeedsSession()
-        }
         if (response.isServiceUnavailable()) throw EiosAuthFailure(EiosAuthProblem.SERVICE_UNAVAILABLE)
         if (verifyingCode) rejectInvalidCode(response)
         if (verifyingPassword && response.rejectsPassword()) {
@@ -446,8 +458,6 @@ internal class EiosSessionManager(
         observeAuthorization { lock.withLock { action() } }
 
     private suspend fun <T> observeAuthorization(action: suspend () -> T): T {
-        // Bulk downloads never publish transport failures or initiate user interaction.
-        if (currentCoroutineContext()[UniversityWifi] != null) return action()
         val account = active?.account
         try {
             return action().also { lock.withLock { publishAuthorization() } }
@@ -480,7 +490,7 @@ internal class EiosSessionManager(
         authState.value = EiosAuthState(phase, problem)
     }
 
-    private companion object {
+    companion object {
         const val PROFILE = "/api/security/users"
     }
 }

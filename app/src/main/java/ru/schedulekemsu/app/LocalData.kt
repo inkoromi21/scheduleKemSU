@@ -1,6 +1,7 @@
 package ru.schedulekemsu.app
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -9,6 +10,9 @@ import android.system.OsConstants
 import android.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -41,8 +45,8 @@ private data class AccountSchedules(
     val login: String,
     val tables: List<ScheduleSnapshot> = emptyList(),
     val groups: List<OwnGroup> = emptyList(),
-    val favorites: List<Choice> = emptyList(),
     val groupSemesterChanges: Map<Int, List<GroupSemesterChange>> = emptyMap(),
+    val profile: UserProfile? = null,
     val selectedSubgroups: Map<Int, Int> = emptyMap()
 )
 
@@ -53,6 +57,8 @@ internal class LocalData(private val context: Context) {
     private val scheduleFile by lazy { File(context.noBackupFilesDir, "account-schedules.bin") }
     private val pendingScheduleFile by lazy { File(context.noBackupFilesDir, "account-schedules.tmp") }
     private val university by lazy { UniversityScheduleDb(context.applicationContext) }
+    private val profileStudyRevision = MutableStateFlow(0)
+    val profileStudyChanges = profileStudyRevision.asStateFlow()
     private val cache get() = context.getSharedPreferences(ACCOUNT_SCHEDULE_CACHE, Context.MODE_PRIVATE)
     private val legacy get() = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
 
@@ -95,6 +101,42 @@ internal class LocalData(private val context: Context) {
         writeSession(session)
     }
 
+    suspend fun cacheUsage(login: String): CacheUsage = authStorage {
+        val account = migrateScheduleCache(login)
+        val database = context.getDatabasePath(UNIVERSITY_SCHEDULE_DB)
+        val shared = listOf("", "-wal", "-shm", "-journal").sumOf { suffix -> File(database.path + suffix).length() }
+        val temporary = context.cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val photos = account.profile?.photo?.let { Base64.decode(it, Base64.NO_WRAP).size.toLong() } ?: 0L
+        CacheUsage(shared, scheduleFile.length() + pendingScheduleFile.length(), photos, temporary)
+    }
+
+    // Called after timetable downloads and other cache writers have stopped.
+    suspend fun clearCachedData(login: String) {
+        authStorage {
+            check(!logoutMarker.exists() && sessionFile.exists())
+            val account = migrateScheduleCache(login)
+            writeAccountSchedules(account.copy(tables = emptyList(), groups = emptyList(),
+                groupSemesterChanges = emptyMap(), profile = null))
+        }
+        withContext(Dispatchers.IO) {
+            university.clearCachedData()
+            // Delete disposable files only; never touch filesDir, noBackupFilesDir or preferences wholesale.
+            context.cacheDir.listFiles().orEmpty().forEach { file -> check(file.deleteRecursively()) }
+        }
+    }
+
+    suspend fun readProfile(login: String): UserProfile? = authStorage {
+        migrateScheduleCache(login).profile
+    }
+
+    suspend fun saveProfile(login: String, profile: UserProfile) = authStorage {
+        check(!logoutMarker.exists())
+        // A late network reply must never recreate private data after logout.
+        check(sessionFile.exists())
+        val account = migrateScheduleCache(login)
+        writeAccountSchedules(account.copy(profile = profile))
+    }
+
     suspend fun readSchedules(login: String): List<TimeTable> = authStorage {
         deleteIfPresent(pendingScheduleFile)
         val account = migrateScheduleCache(login)
@@ -113,6 +155,19 @@ internal class LocalData(private val context: Context) {
                 null
             }
         }.groupBy { it.choice.key }.values.mapNotNull { it.currentPeriodTable() }
+    }.let { tables ->
+        withContext(Dispatchers.IO) {
+            tables.map { table ->
+                if (!table.snapshot.personal || table.choice.kind != ScheduleKind.GROUP) return@map table
+                try {
+                    university.schedule(table.choice)?.let(table::withSubgroupObservations) ?: table
+                } catch (_: SQLiteException) {
+                    table
+                } catch (_: SerializationException) {
+                    table
+                }
+            }
+        }
     }
 
     suspend fun saveSchedules(login: String, tables: List<TimeTable>) {
@@ -128,6 +183,21 @@ internal class LocalData(private val context: Context) {
         withContext(Dispatchers.IO) { university.saveSchedules(shared) }
     }
 
+    suspend fun readOwnGroups(login: String): List<OwnGroup> = authStorage {
+        migrateScheduleCache(login).groups
+    }
+
+    suspend fun readProfileStudies(login: String): List<ProfileStudy> {
+        val groups = readOwnGroups(login)
+        return withContext(Dispatchers.IO) {
+            groups.map { group ->
+                val institute = group.instituteName?.trim()?.takeIf(String::isNotEmpty)
+                    ?: university.instituteName(group.id, group.instituteId)
+                ProfileStudy(group = group.name, institute = institute)
+            }
+        }
+    }
+
     suspend fun saveOwnGroups(login: String, groups: List<OwnGroup>) = authStorage {
         check(!logoutMarker.exists())
         val account = migrateScheduleCache(login)
@@ -140,22 +210,25 @@ internal class LocalData(private val context: Context) {
                 changes[group.id] = changes[group.id].orEmpty() + GroupSemesterChange(current, kemerovoDay())
             }
         }
-        val updated = account.copy(groups = groups, groupSemesterChanges = changes)
-        if (updated != account) writeAccountSchedules(updated)
-    }
-
-    suspend fun favorites(login: String): List<Choice> = authStorage {
-        migrateScheduleCache(login).favorites
-    }
-
-    suspend fun setFavorite(login: String, choice: Choice, favorite: Boolean): List<Choice> = authStorage {
-        check(!logoutMarker.exists())
-        require(choice.kind == ScheduleKind.GROUP || choice.kind == ScheduleKind.TEACHER)
-        val account = migrateScheduleCache(login)
-        val remaining = account.favorites.filterNot { it.key == choice.key }
-        val updated = if (favorite) remaining + choice else remaining
-        if (updated != account.favorites) writeAccountSchedules(account.copy(favorites = updated))
-        updated
+        val previousGroups = account.groups.associateBy(OwnGroup::id)
+        val preservedGroups = groups.map { group ->
+            val previous = previousGroups[group.id]
+            if (previous != null && (group.instituteId == null || group.instituteId == previous.instituteId)) {
+                group.copy(
+                    instituteId = group.instituteId
+                        ?: previous.instituteId.takeIf {
+                            group.instituteName.isNullOrBlank() ||
+                                group.instituteName?.trim() == previous.instituteName?.trim()
+                        },
+                    instituteName = group.instituteName?.takeIf(String::isNotBlank) ?: previous.instituteName
+                )
+            } else group
+        }
+        val updated = account.copy(groups = preservedGroups, groupSemesterChanges = changes)
+        if (updated != account) {
+            writeAccountSchedules(updated)
+            profileStudyRevision.update { it + 1 }
+        }
     }
 
     suspend fun selectedSubgroups(login: String): Map<Int, Int> = authStorage {
@@ -171,32 +244,11 @@ internal class LocalData(private val context: Context) {
     }
 
     suspend fun saveUniversityCatalog(
-        catalog: Catalog, faculty: Int?, entries: List<CatalogEntry>, checkpoint: SyncCheckpoint? = null
-    ) = withContext(Dispatchers.IO) { university.saveCatalog(catalog, faculty, entries, checkpoint) }
-
-    suspend fun universitySyncDelay(now: Long) =
-        withContext(Dispatchers.IO) { university.syncDelayMillis(now) }
-
-    suspend fun beginUniversitySync(period: String, now: Long) =
-        withContext(Dispatchers.IO) { university.beginSync(period, now) }
-
-    suspend fun finishUniversitySync(run: UniversitySyncRun, now: Long) =
-        withContext(Dispatchers.IO) { university.finishSync(run, now) }
-
-    suspend fun universitySyncProgress(run: UniversitySyncRun) =
-        withContext(Dispatchers.IO) { university.syncProgress(run) }
-
-    suspend fun recordUnavailableUniversitySchedule(choice: Choice, weekId: Int?, checkpoint: SyncCheckpoint) =
-        withContext(Dispatchers.IO) { university.recordUnavailableSchedule(choice, weekId, checkpoint) }
-
-    suspend fun universityScheduleRefreshFailed(choice: Choice) =
-        withContext(Dispatchers.IO) { university.scheduleRefreshFailed(choice) }
-
-    suspend fun saveUniversitySchedule(table: TimeTable, checkpoint: SyncCheckpoint) =
-        withContext(Dispatchers.IO) { university.saveSchedules(listOf(table), checkpoint) }
-
-    suspend fun completeCachedUniversitySchedule(choice: Choice, weekId: Int?, checkpoint: SyncCheckpoint) =
-        withContext(Dispatchers.IO) { university.completeCachedSchedule(choice, weekId, checkpoint) }
+        catalog: Catalog, faculty: Int?, entries: List<CatalogEntry>
+    ) = withContext(Dispatchers.IO) {
+        university.saveCatalog(catalog, faculty, entries)
+        if (catalog == Catalog.FACULTIES || catalog == Catalog.GROUPS) profileStudyRevision.update { it + 1 }
+    }
 
     suspend fun universityChoices(catalog: Catalog, query: String = "", faculty: Int? = null) =
         withContext(Dispatchers.IO) { university.choices(catalog, query, faculty) }
@@ -229,15 +281,16 @@ internal class LocalData(private val context: Context) {
         (directory + knownById.values.map(TimeTable::choice))
             .filter { it.id > 0 && it.name.participantNameKey() in names }
             .distinctBy(Choice::id)
-            .filter { target ->
-                // Both timetable owners come from EIOS IDs. A matching name alone is insufficient.
-                fun TimeTable?.confirms() = this?.lessonsOn(day, period).orEmpty().any { other ->
-                    sourceName in other.participantLabel(sourceKind)?.participantNameKeys().orEmpty() &&
-                        lesson.matchesRelatedLesson(other)
+            .groupBy { it.name.participantNameKey() }.values.mapNotNull { candidates ->
+                // A unique directory match can be opened before its first download.
+                candidates.singleOrNull() ?: candidates.singleOrNull { target ->
+                    fun TimeTable?.confirms() = this?.lessonsOn(day, period).orEmpty().any { other ->
+                        sourceName in other.participantLabel(sourceKind)?.participantNameKeys().orEmpty() &&
+                            lesson.matchesRelatedLesson(other)
+                    }
+                    knownById[target.id].confirms() || university.schedule(target, weekdayIndex(day) + 1).confirms()
                 }
-                knownById[target.id].confirms() || university.schedule(target, weekdayIndex(day) + 1).confirms()
             }
-            .groupBy { it.name.participantNameKey() }.values.mapNotNull { it.singleOrNull() }
     }
 
     suspend fun hasScheduleDirectory() = withContext(Dispatchers.IO) { university.hasScheduleDirectory() }
@@ -281,6 +334,9 @@ internal class LocalData(private val context: Context) {
         return migrated
     }
 
+    // Older account caches can contain the removed favorites field.
+    private val accountSchedulesJson = Json { ignoreUnknownKeys = true }
+
     private fun readAccountSchedules(login: String): AccountSchedules {
         if (!scheduleFile.exists()) return AccountSchedules(login)
         val bytes = scheduleFile.readBytes()
@@ -293,7 +349,7 @@ internal class LocalData(private val context: Context) {
         cipher.updateAAD(SCHEDULE_AAD)
         val payload = cipher.doFinal(bytes, 14, bytes.size - 14)
         return try {
-            Json.decodeFromString<AccountSchedules>(payload.decodeToString()).also { check(it.login == login) }
+            accountSchedulesJson.decodeFromString<AccountSchedules>(payload.decodeToString()).also { check(it.login == login) }
         } finally {
             payload.fill(0)
         }
@@ -303,7 +359,7 @@ internal class LocalData(private val context: Context) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())
         cipher.updateAAD(SCHEDULE_AAD)
-        val payload = Json.encodeToString(account).encodeToByteArray()
+        val payload = accountSchedulesJson.encodeToString(account).encodeToByteArray()
         val encrypted = try {
             cipher.doFinal(payload)
         } finally {

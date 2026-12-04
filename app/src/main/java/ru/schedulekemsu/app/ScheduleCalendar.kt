@@ -20,22 +20,6 @@ internal fun mondayOf(day: Int): Int = day - weekdayIndex(day)
 internal fun formatScheduleDay(day: Int, pattern: String): String =
     SimpleDateFormat(pattern, russian).apply { timeZone = utc }.format(Date(day * MILLIS_PER_DAY))
 
-internal fun ScheduleSnapshot.formatReceivedAt(): String? {
-    val format = SimpleDateFormat("d MMMM yyyy, HH:mm", russian)
-    receivedAt?.let {
-        format.timeZone = kemerovoTime
-        return format.format(Date(it))
-    }
-
-    // Legacy snapshots stored the local time of receipt without a time zone.
-    val legacyFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.ROOT).apply {
-        timeZone = utc
-        isLenient = false
-    }
-    format.timeZone = utc
-    return runCatching { legacyFormat.parse(savedAt) }.getOrNull()?.let { format.format(it) }
-}
-
 internal data class ObservedAcademicWeek(val day: Int, val number: Int?, val parity: Week?)
 
 internal fun confirmedWeekForPanel(

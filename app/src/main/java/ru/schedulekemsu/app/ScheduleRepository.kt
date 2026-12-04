@@ -2,11 +2,15 @@ package ru.schedulekemsu.app
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
@@ -43,6 +47,8 @@ internal data class CatalogEntry(
 
 internal data class UniversityDepartment(val id: Int?, val name: String, val instituteId: Int?)
 
+internal data class SemesterDownload(val tables: List<TimeTable>, val complete: Boolean)
+
 internal data class ScheduleCalendarData(
     val day: Int,
     val week: Int?,
@@ -70,17 +76,18 @@ private class ScheduleReadBatch : AbstractCoroutineContextElement(Key) {
 }
 
 internal class ScheduleRepository(
-    api: EiosApi,
+    private val api: EiosApi,
     private val local: LocalData? = null,
     saveSession: suspend (Session) -> Unit = {}
 ) {
     private val auth = EiosSessionManager(api, saveSession)
     val authorization = auth.authorization
     @Volatile private var semesterCalendar: ScheduleCalendarData? = null
-    @Volatile private var teacherCatalog: Pair<Long, List<CatalogEntry>>? = null
     @Volatile private var requestEpoch = Any()
     @Volatile private var accountScheduleKeys = emptySet<Pair<ScheduleKind, Int>>()
     private var ownGroups: List<OwnGroup> = emptyList()
+    private val directoryLock = Mutex()
+    private val loadedDirectories = mutableSetOf<Catalog>()
     private data class RequestKey(val epoch: Any, val method: String, val query: Map<String, Int>)
     private data class ScheduleResponse(val body: JsonObject, val receivedAt: Long)
     private data class RecentResponse(val at: Long, val response: ScheduleResponse)
@@ -126,11 +133,128 @@ internal class ScheduleRepository(
         }
     }
 
+    suspend fun profile(
+        previous: UserProfile?,
+        onPartFinished: (ProfileRequest) -> Unit,
+        onPart: suspend (UserProfile) -> Unit
+    ): UserProfile = withContext(ProfileDiagnostics) {
+        val account = session ?: throw EiosSessionUnavailable()
+        var result = previous?.takeIf { it.role == account.role } ?: UserProfile(role = account.role)
+        suspend fun publish(updated: UserProfile) {
+            currentCoroutineContext().ensureActive()
+            if (session?.login != account.login) throw EiosSessionUnavailable()
+            result = updated
+            onPart(result)
+        }
+        var incomplete = false
+        suspend fun part(request: ProfileRequest, action: suspend () -> Unit) {
+            currentCoroutineContext().ensureActive()
+            if (session?.login != account.login) throw EiosSessionUnavailable()
+            try { action() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                ProfileDiagnostics.log(request.label, "part_error=${ProfileDiagnostics.failure(error)}")
+                when (error) {
+                    is EiosAuthFailure -> {
+                        // SERVICE_UNAVAILABLE can mean either a failed resource or failed session recovery.
+                        if (error.problem != EiosAuthProblem.SERVICE_UNAVAILABLE ||
+                            authorization.value.phase != EiosAuthPhase.READY || session?.login != account.login
+                        ) throw error
+                        incomplete = true
+                    }
+                    is EiosSessionUnavailable -> throw error
+                    is EiosError, is java.io.IOException, is IllegalArgumentException -> incomplete = true
+                    else -> throw error
+                }
+            } finally {
+                onPartFinished(request)
+            }
+        }
+        part(ProfileRequest.IDENTITY) {
+            val identity = auth.read(ProfileRequest.IDENTITY.path, emptyMap())
+            val name = listOf("lastName", "firstName", "middleName")
+                .mapNotNull { identity.text(it)?.trim()?.takeIf(String::isNotEmpty) }.joinToString(" ")
+            ProfileDiagnostics.log("identity", "name_present=${name.isNotEmpty()} role_field_present=${identity.containsKey("userType")}")
+            if (name.isEmpty()) incomplete = true
+            publish(result.copy(role = session?.role, name = name.ifEmpty { result.name.orEmpty() }.ifBlank { null }))
+        }
+        when (result.role) {
+            AccountType.STUDENT -> part(ProfileRequest.OWN_GROUPS) {
+                val groups = ownGroups.ifEmpty { local?.readOwnGroups(account.login).orEmpty() }
+                if (groups.isEmpty()) catalog(Catalog.OWN)
+                else ProfileDiagnostics.logStudyYears(groups)
+            }
+            AccountType.TEACHER -> part(ProfileRequest.EMPLOYEE_INFO) {
+                val response = auth.read(ProfileRequest.EMPLOYEE_INFO.path, emptyMap())
+                if (BuildConfig.DEBUG) {
+                    ProfileDiagnostics.log("employee_info", "emp_list=${ProfileDiagnostics.shape(response["empList"])}")
+                }
+                val employees = response.objects("empList")
+                if (BuildConfig.DEBUG) {
+                    ProfileDiagnostics.log("employee_info",
+                        "dep_present=${employees.any { !it.text("DEP").isNullOrBlank() }} " +
+                            "institute_key_present=${employees.any { "INSTITUTE" in it || "FACULTY" in it }} " +
+                            "department_key_present=${employees.any { "DEPARTMENT" in it || "CHAIR" in it }} " +
+                            "position_key_present=${employees.any { "POSITION" in it || "POST" in it }}")
+                }
+                val departments = employees.mapNotNull { it.text("DEP")?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+                if (departments.isEmpty() && result.departments.isNotEmpty()) incomplete = true
+                else publish(result.copy(departments = departments))
+            }
+            null -> {
+                incomplete = true
+                ProfileDiagnostics.log("profile", "role_unresolved")
+            }
+        }
+        part(ProfileRequest.USER_INFO) {
+            val info = auth.read(ProfileRequest.USER_INFO.path, emptyMap())
+            val userInfo = info["userInfo"] as? JsonObject
+            val photoField = userInfo?.get("PHOTO_URL")
+            val rawUrl = userInfo?.text("PHOTO_URL")
+            val url = rawUrl?.trim()?.takeIf(String::isNotEmpty)
+            if (BuildConfig.DEBUG) {
+                ProfileDiagnostics.log("user_info", "user_info=${ProfileDiagnostics.shape(info["userInfo"])} " +
+                    "photo_field=${ProfileDiagnostics.shape(photoField)} photo_url_present=${url != null}")
+            }
+            if (url == null) {
+                if (result.role == AccountType.STUDENT) {
+                    if ((photoField == JsonNull || rawUrl != null) && result.photo != null) {
+                        publish(result.copy(photo = null))
+                    }
+                } else if (result.photo != null || (photoField != JsonNull && rawUrl == null)) {
+                    incomplete = true
+                }
+            } else {
+                val current = session?.takeIf { it.login == account.login }
+                if (authorization.value.phase != EiosAuthPhase.READY) throw EiosSessionUnavailable()
+                val bytes = api.photo(url, current?.access ?: throw EiosSessionUnavailable(),
+                    sameOriginOnly = result.role != AccountType.TEACHER)
+                withContext(Dispatchers.Default) {
+                    val bitmap = decodeProfileBitmap(bytes) ?: throw java.io.IOException()
+                    bitmap.recycle()
+                }
+                val encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                ProfileDiagnostics.log("photo_download", "base64_encoded")
+                publish(result.copy(photo = encoded))
+            }
+        }
+        if (incomplete) {
+            ProfileDiagnostics.log("profile", "load_partial")
+            throw EiosError("Не удалось полностью обновить профиль.")
+        }
+        result
+    }
+
+    fun discardCachedData() {
+        semesterCalendar = null
+        ownGroups = emptyList()
+        resetRequestScope()
+    }
+
     suspend fun restoreSession() = auth.restoreSession()
 
     suspend fun refreshSchedules(
         selected: Choice?,
-        favorites: List<Choice> = emptyList(),
         onUnavailable: (Choice) -> Unit = {},
         onTable: suspend (TimeTable) -> Unit = {}
     ): List<TimeTable> = withContext(ScheduleReadBatch()) {
@@ -157,7 +281,7 @@ internal class ScheduleRepository(
         val ownKeys = own.map(Choice::key).toSet()
         if (ownKeys.isNotEmpty() && isSameProfile(account)) accountScheduleKeys = ownKeys
         buildList {
-            for (choice in (own + favorites + listOfNotNull(browsed)).distinctBy(Choice::key)) {
+            for (choice in (own + listOfNotNull(browsed)).distinctBy(Choice::key)) {
                 if (!isSameProfile(account)) break
                 val table = scheduleOrNull {
                     load(choice, allowWeekFallback = false, personal = choice.key in accountScheduleKeys)
@@ -178,6 +302,72 @@ internal class ScheduleRepository(
         withContext(ScheduleReadBatch()) {
             load(choice, personal = knownPersonal || choice.key in accountScheduleKeys, selectedDay = selectedDay)
         }
+
+    suspend fun loadMissingSemester(
+        choice: Choice,
+        cached: TimeTable?,
+        preferredDay: Int? = null,
+        beforeRequest: suspend () -> Unit = {},
+        onFirstTable: suspend (TimeTable) -> Unit = {}
+    ): SemesterDownload = withContext(ScheduleReadBatch()) {
+        beforeRequest()
+        val account = session ?: throw EiosSessionUnavailable()
+        val calendar = universityCalendar()
+        val matching = (listOfNotNull(cached) + cached?.previousPeriods.orEmpty()).firstOrNull {
+            it.snapshot.periodKey == calendar.periodKey
+        }
+        val personal = cached?.snapshot?.personal == true || choice.key in accountScheduleKeys
+        if (choice.kind != ScheduleKind.GROUP) {
+            if (matching != null) return@withContext SemesterDownload(emptyList(), true)
+            beforeRequest()
+            val table = load(choice, personal = personal, calendar = calendar)
+            if (!isSameProfile(account)) throw EiosSessionUnavailable()
+            onFirstTable(table)
+            return@withContext SemesterDownload(listOf(table), true)
+        }
+
+        val preferredWeek = preferredDay?.let { day ->
+            calendar.week?.plus((mondayOf(day) - mondayOf(calendar.day)) / 7)
+        }
+        val order = (listOfNotNull(preferredWeek, calendar.week) + calendar.weekIds.keys.sorted()).distinct()
+        val missing = order.filter { number ->
+            val id = calendar.weekIds[number] ?: return@filter false
+            matching?.snapshot?.sourceWeekId != id && matching?.weekTables?.get(number)?.snapshot?.sourceWeekId != id
+        }
+        val tables = mutableListOf<TimeTable>()
+        for (number in missing) {
+            beforeRequest()
+            if (!isSameProfile(account) || calendar.day != kemerovoDay()) break
+            val table = scheduleOrNull {
+                load(choice, personal = personal, calendar = calendar, semesterWeekId = calendar.weekIds.getValue(number))
+            }
+            if (!isSameProfile(account)) throw EiosSessionUnavailable()
+            if (table != null) {
+                if (tables.isEmpty()) onFirstTable(table)
+                tables += table
+            }
+        }
+        SemesterDownload(tables, tables.size == missing.size)
+    }
+
+    suspend fun loadScheduleDirectory(catalog: Catalog, beforeRequest: suspend () -> Unit = {}) {
+        // Wait for foreground work before taking the shared catalog lock.
+        beforeRequest()
+        directoryLock.withLock {
+            if (catalog in loadedDirectories) return@withLock
+            when (catalog) {
+                Catalog.TEACHERS -> catalog(Catalog.TEACHERS)
+                Catalog.GROUPS -> {
+                    val faculties = catalog(Catalog.FACULTIES)
+                    for (faculty in faculties) catalog(Catalog.GROUPS, faculty.id)
+                }
+                else -> return@withLock
+            }
+            loadedDirectories += catalog
+        }
+    }
+
+    suspend fun clearScheduleDirectories() = directoryLock.withLock { loadedDirectories.clear() }
 
     private suspend fun <T> scheduleOrNull(action: suspend () -> T): T? = try {
         action()
@@ -200,9 +390,6 @@ internal class ScheduleRepository(
 
     private suspend fun requestOnce(method: String, query: Map<String, Int>, startedAt: Long?): ScheduleResponse {
         val epoch = requestEpoch
-        val wifi = currentCoroutineContext()[UniversityWifi]
-        val requestStart = startedAt ?: wifi?.let { System.nanoTime() }
-        wifi?.awaitDispatch()
         val key = RequestKey(epoch, method, query)
         while (true) {
             if (epoch !== requestEpoch) throw EiosSessionUnavailable()
@@ -217,7 +404,7 @@ internal class ScheduleRepository(
                 }
             }
             try {
-                val recent = requestStart?.let { start ->
+                val recent = startedAt?.let { start ->
                     synchronized(recentResponses) {
                         recentResponses[key]?.takeIf { it.at - start >= 0 }?.response
                     }
@@ -252,15 +439,8 @@ internal class ScheduleRepository(
         )
     }
 
-    suspend fun catalog(catalog: Catalog, faculty: Int? = null, checkpoint: SyncCheckpoint? = null): List<Choice> {
+    suspend fun catalog(catalog: Catalog, faculty: Int? = null): List<Choice> {
         val query = if (faculty == null) emptyMap() else mapOf("facultyId" to faculty)
-        val cachedTeachers = teacherCatalog?.takeIf {
-            catalog == Catalog.TEACHERS && checkpoint != null && it.first >= checkpoint.run.startedAt
-        }?.second
-        if (cachedTeachers != null) {
-            local?.saveUniversityCatalog(catalog, faculty, cachedTeachers, checkpoint)
-            return cachedTeachers.map(CatalogEntry::choice).sortedBy(Choice::name)
-        }
         val items = read(catalog.method, query).objects(catalog.list)
         val entries = items.map { item ->
             val label = item.requiredText(catalog.label)
@@ -273,6 +453,7 @@ internal class ScheduleRepository(
                 OwnGroup(item.number("groupId"), item.requiredText("groupName"), item.numberOrNull("facultyId"),
                     item.text("facultyName"), item.numberOrNull("studyYear"), item.numberOrNull("semesterId"))
             }
+            ProfileDiagnostics.logStudyYears(updatedGroups)
             if (updatedGroups.any { updated ->
                 updated.semesterId != null && ownGroups.any {
                     it.id == updated.id && it.semesterId != null && it.semesterId != updated.semesterId
@@ -281,8 +462,7 @@ internal class ScheduleRepository(
             ownGroups = updatedGroups
             session?.let { local?.saveOwnGroups(it.login, ownGroups) }
         } else {
-            local?.saveUniversityCatalog(catalog, faculty, entries, checkpoint)
-            if (catalog == Catalog.TEACHERS) teacherCatalog = System.currentTimeMillis() to entries
+            local?.saveUniversityCatalog(catalog, faculty, entries)
         }
         return entries.map(CatalogEntry::choice).sortedBy(Choice::name)
     }

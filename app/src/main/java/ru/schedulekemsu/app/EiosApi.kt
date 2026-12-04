@@ -1,9 +1,11 @@
 package ru.schedulekemsu.app
 
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Call
 import okhttp3.Callback
@@ -51,6 +53,61 @@ internal class EiosApi(
         }
     }
 
+    // Only university HTTPS origins may receive the access token. Never follow image redirects.
+    suspend fun photo(url: String, token: String, sameOriginOnly: Boolean): ByteArray = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        ProfileDiagnostics.log("photo_download", "start")
+        val target = baseUrl.resolve(url) ?: run {
+            ProfileDiagnostics.log("photo_download", "invalid_address")
+            throw IOException()
+        }
+        val allowed = target.isHttps && if (sameOriginOnly) target.hasSameOrigin(baseUrl)
+            else target.host in setOf("api.kemsu.ru", "api-next.kemsu.ru")
+        if (!allowed) ProfileDiagnostics.log("photo_download", "address_rejected")
+        require(allowed)
+        val request = Request.Builder().url(target.newBuilder().removeAllQueryParameters("accessToken").build())
+            .header("x-access-token", token).header("User-Agent", userAgent).build()
+        val call = client.newCall(request)
+        val cancellation = currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
+        try {
+            call.execute().use { response ->
+                ProfileDiagnostics.log("photo_download", "http=${response.code}")
+                if (!response.isSuccessful) throw IOException()
+                val body = response.body ?: run {
+                    ProfileDiagnostics.log("photo_download", "missing_body")
+                    throw IOException()
+                }
+                if (body.contentType()?.type != "image") {
+                    ProfileDiagnostics.log("photo_download", "non_image_content_type")
+                    throw IOException()
+                }
+                if (body.contentLength() > 5_000_000) {
+                    ProfileDiagnostics.log("photo_download", "size_limit")
+                    throw IOException()
+                }
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                body.byteStream().use { input ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (output.size() + count > 5_000_000) {
+                            ProfileDiagnostics.log("photo_download", "size_limit")
+                            throw IOException()
+                        }
+                        output.write(buffer, 0, count)
+                    }
+                }
+                ProfileDiagnostics.log("photo_download", if (output.size() == 0) "empty_body" else "bytes_received")
+                output.toByteArray()
+            }
+        } catch (error: IOException) {
+            ProfileDiagnostics.log("photo_download", "error=${ProfileDiagnostics.failure(error)}")
+            ProfileDiagnostics.logTlsFailure("photo_download", error)
+            throw error
+        } finally { cancellation?.dispose() }
+    }
+
     private suspend fun send(
         http: OkHttpClient,
         path: String,
@@ -58,8 +115,6 @@ internal class EiosApi(
         body: JsonObject?,
         token: String?
     ): EiosReply {
-        val wifi = currentCoroutineContext()[UniversityWifi]
-        val routed = wifi?.bind(http) ?: http
         val url = checkNotNull(baseUrl.resolve(path)).newBuilder().apply {
             query.forEach { (name, value) -> addQueryParameter(name, value.toString()) }
         }.build()
@@ -67,33 +122,42 @@ internal class EiosApi(
             token?.let { header("x-access-token", it) }
             body?.let { post(it.toString().encodeToByteArray().toRequestBody(JSON)) }
         }.build()
+        val diagnostic = ProfileDiagnostics.request(path)
 
         repeat(MAX_REDIRECTS + 1) { redirects ->
-            wifi?.beforeRequest()
-            val response = execute(routed, request)
-            if (wifi != null && response.reply.status == 429) {
-                throw SyncRateLimited(response.retryAfterMillis ?: 60_000L)
-            }
+            val response = execute(http, request, diagnostic)
             if (response.location == null ||
                 response.reply.status !in if (request.method == "POST") POST_REDIRECTS else GET_REDIRECTS
             ) {
                 return response.reply
             }
 
-            val nextUrl = request.url.resolve(response.location) ?: throw IOException()
+            val nextUrl = request.url.resolve(response.location) ?: run {
+                diagnostic?.let { ProfileDiagnostics.log(it.label, "invalid_redirect") }
+                throw IOException()
+            }
             if (redirects == MAX_REDIRECTS || !nextUrl.isHttps ||
                 (token != null && !nextUrl.hasSameOrigin(url))
-            ) throw IOException()
+            ) {
+                diagnostic?.let { ProfileDiagnostics.log(it.label, "redirect_rejected") }
+                throw IOException()
+            }
             request = request.newBuilder().url(nextUrl).get().build()
         }
         error("Unreachable")
     }
 
-    private suspend fun execute(client: OkHttpClient, request: Request): Received = suspendCancellableCoroutine { continuation ->
+    private suspend fun execute(
+        client: OkHttpClient, request: Request, diagnostic: ProfileRequest?
+    ): Received = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
+                diagnostic?.let {
+                    ProfileDiagnostics.log(it.label, "request_error=${ProfileDiagnostics.failure(e)}")
+                    ProfileDiagnostics.logTlsFailure(it.label, e)
+                }
                 continuation.resumeWithException(IOException())
             }
 
@@ -107,25 +171,38 @@ internal class EiosApi(
                                 (type.type == "text" && type.subtype == "json") ||
                                 type.subtype.endsWith("+json")
                             )
+                        diagnostic?.let { request ->
+                            ProfileDiagnostics.log(request.label, "http=${it.code} json_content_type=$isJson")
+                        }
                         val json = if (isJson) {
                             val raw = body?.string().orEmpty()
-                            if (raw.isEmpty()) null else Json.parseToJsonElement(raw) as? JsonObject
+                            if (raw.isEmpty()) {
+                                diagnostic?.let { ProfileDiagnostics.log(it.label, "empty_json_body") }
+                                null
+                            } else when (val parsed = Json.parseToJsonElement(raw)) {
+                                is JsonObject -> parsed
+                                is JsonArray -> JsonObject(mapOf("result" to parsed))
+                                else -> {
+                                    diagnostic?.let { ProfileDiagnostics.log(it.label, "invalid_json_root") }
+                                    null
+                                }
+                            }
                         } else null
-                        val retryAfter = it.header("Retry-After")?.toLongOrNull()
-                            ?.coerceIn(1L, 86_400L)?.times(1_000L)
-                        Received(EiosReply(it.code, json), it.header("Location"), retryAfter)
+                        Received(EiosReply(it.code, json), it.header("Location"))
                     }
                     continuation.resume(received)
                 } catch (_: IOException) {
+                    diagnostic?.let { ProfileDiagnostics.log(it.label, "body_read_error") }
                     continuation.resumeWithException(IOException())
                 } catch (_: SerializationException) {
+                    diagnostic?.let { ProfileDiagnostics.log(it.label, "invalid_json") }
                     continuation.resumeWithException(IOException())
                 }
             }
         })
     }
 
-    private data class Received(val reply: EiosReply, val location: String?, val retryAfterMillis: Long?)
+    private data class Received(val reply: EiosReply, val location: String?)
 
     companion object {
         private val JSON = "application/json".toMediaType()
