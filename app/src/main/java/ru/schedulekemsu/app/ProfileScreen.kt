@@ -210,7 +210,6 @@ private fun ProfileField(label: String, value: String?) {
 private fun ProfileSubgroupSettings(state: ScreenState, model: ScheduleViewModel) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ProfileHeading("Моя подгруппа")
-        ProfileNote("Выбор действует в личном расписании приложения.")
         val groups = state.personalSchedules
         if (groups.isEmpty()) {
             ProfileNote("Данные своей группы ещё не загружены. Выбор появится после загрузки личного расписания.")
