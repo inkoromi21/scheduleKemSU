@@ -279,24 +279,32 @@ internal class LocalData(private val context: Context) {
         known: List<TimeTable>, period: AcademicPeriod?
     ): List<Choice> = withContext(Dispatchers.IO) {
         val sourceKind = requireNotNull(source.kind)
-        val names = lesson.participantLabel(kind)?.participantNameKeys().orEmpty()
+        val label = lesson.participantLabel(kind).orEmpty()
+        val names = if (kind == ScheduleKind.TEACHER) {
+            label.participantNames().map(String::participantNameKey).toSet()
+        } else label.participantNameKeys()
         if (names.isEmpty() || sourceKind == kind) return@withContext emptyList()
         val sourceName = source.name.participantNameKey()
         val knownById = known.filter { it.choice.kind == kind }.associateBy { it.choice.id }
         val directory = university.directory(kind).map(ScheduleDirectoryEntry::choice)
-        (directory + knownById.values.map(TimeTable::choice))
-            .filter { it.id > 0 && it.name.participantNameKey() in names }
+        val choices = (directory + knownById.values.map(TimeTable::choice))
+            .filter { it.id > 0 }
             .distinctBy(Choice::id)
-            .groupBy { it.name.participantNameKey() }.values.mapNotNull { candidates ->
-                // A unique directory match can be opened before its first download.
-                candidates.singleOrNull() ?: candidates.singleOrNull { target ->
-                    fun TimeTable?.confirms() = this?.lessonsOn(day, period).orEmpty().any { other ->
-                        sourceName in other.participantLabel(sourceKind)?.participantNameKeys().orEmpty() &&
-                            lesson.matchesRelatedLesson(other)
-                    }
-                    knownById[target.id].confirms() || university.schedule(target, weekdayIndex(day) + 1).confirms()
+        val byName = choices.groupBy { it.name.participantNameKey() }
+        names.mapNotNull { name ->
+            val candidates = byName[name] ?: if (kind == ScheduleKind.TEACHER) {
+                val initials = name.teacherInitialsKey(abbreviatedOnly = true)
+                if (initials == null) emptyList() else choices.filter { it.name.teacherInitialsKey() == initials }
+            } else emptyList()
+            // A unique directory match can be opened before its first download.
+            candidates.singleOrNull() ?: candidates.singleOrNull { target ->
+                fun TimeTable?.confirms() = this?.lessonsOn(day, period).orEmpty().any { other ->
+                    sourceName in other.participantLabel(sourceKind)?.participantNameKeys().orEmpty() &&
+                        lesson.matchesRelatedLesson(other)
                 }
+                knownById[target.id].confirms() || university.schedule(target, weekdayIndex(day) + 1).confirms()
             }
+        }.distinctBy(Choice::id)
     }
 
     suspend fun universityLessonsOn(choice: Choice, day: Int): List<Lesson>? = withContext(Dispatchers.IO) {

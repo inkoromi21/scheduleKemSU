@@ -65,12 +65,10 @@ internal fun directoryMatches(
     category: ScheduleSearchCategory,
     query: String
 ): List<DirectoryMatches> {
-    val matches = category.catalogs.associateWith { catalog ->
-        directories[catalog].orEmpty().filter { query.isBlank() || it.choice.matchesNameQuery(query) }
-    }
-    return matches.mapNotNull { (catalog, entries) ->
+    return category.catalogs.mapNotNull { catalog ->
+        val entries = directories[catalog].orEmpty().filter { query.isBlank() || it.choice.matchesNameQuery(query) }
         if (entries.isEmpty()) return@mapNotNull null
-        if (catalog == Catalog.TEACHERS && query.isNotBlank() && matches[Catalog.GROUPS].isNullOrEmpty()) {
+        if (catalog == Catalog.TEACHERS) {
             DirectoryMatches(catalog, emptyMap(), flat = entries)
         } else {
             val institutes = entries.groupBy { it.faculty?.trim()?.takeIf(String::isNotEmpty) }

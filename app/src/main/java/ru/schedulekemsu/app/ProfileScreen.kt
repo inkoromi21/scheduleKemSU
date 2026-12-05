@@ -31,7 +31,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -50,25 +49,19 @@ internal fun ProfileContent(state: ScreenState, model: ScheduleViewModel) {
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap)) {
-        AccountCard(state, studies)
-
-        if (state.accountType == AccountType.STUDENT) {
-            ProfileHeading("Персональные настройки")
-            ProfileSubgroupSettings(state, model)
-        }
+        AccountCard(state, studies, model)
 
         Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap)) {
             ProfileHeading("Настройки приложения")
             ProfileNote("Общие для всех аккаунтов на этом устройстве.")
         }
         ProfileThemeSettings(state, model)
-        ProfileAboutApp()
         ProfileLogout(state, model::logout)
     }
 }
 
 @Composable
-private fun AccountCard(state: ScreenState, studies: List<ProfileStudy>) {
+private fun AccountCard(state: ScreenState, studies: List<ProfileStudy>, model: ScheduleViewModel) {
     val profile = state.profile
     val photo = profile?.photo
     val bitmap by key(photo) {
@@ -157,6 +150,10 @@ private fun AccountCard(state: ScreenState, studies: List<ProfileStudy>) {
             ) {
                 ProfileNote("Профиль ещё не загружен.")
             }
+            if (state.accountType == AccountType.STUDENT) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ProfileSubgroupSettings(state, model)
+            }
         }
     }
 }
@@ -211,7 +208,7 @@ private fun ProfileField(label: String, value: String?) {
 
 @Composable
 private fun ProfileSubgroupSettings(state: ScreenState, model: ScheduleViewModel) {
-    KemsuCard(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ProfileHeading("Моя подгруппа")
         ProfileNote("Выбор действует в личном расписании приложения.")
         val groups = state.personalSchedules
@@ -258,17 +255,6 @@ private fun ProfileThemeSettings(state: ScreenState, model: ScheduleViewModel) {
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium
             )
         }
-    }
-}
-
-@Composable
-private fun ProfileAboutApp() {
-    val context = LocalContext.current
-    val appName = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    KemsuCard(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ProfileHeading("О приложении")
-        ProfileField("Название", appName)
-        ProfileField("Версия", BuildConfig.VERSION_NAME)
     }
 }
 

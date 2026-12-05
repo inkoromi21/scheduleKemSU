@@ -18,11 +18,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -184,6 +182,11 @@ private fun DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, ow
     val slots = remember(day) { day.slots() }
     val grouped = remember(day) { day.lessons.groupBy(Lesson::number) }
     val firstLessonNumber = grouped.keys.minOrNull()
+    val today = kemerovoDay()
+    val nextSemesterUnavailable = day.data == null &&
+        formatScheduleDay(today, "M").toInt() >= 9 &&
+        formatScheduleDay(day.day, "yyyy").toInt() == formatScheduleDay(today, "yyyy").toInt() + 1 &&
+        formatScheduleDay(day.day, "M").toInt() < 9
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Column(Modifier.fillMaxWidth()) {
             Text(
@@ -204,7 +207,7 @@ private fun DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, ow
             }
         }
         when {
-            day.data == null -> Text("На выбранную дату расписание не загружено.")
+            day.data == null && !nextSemesterUnavailable -> Text("На выбранную дату расписание не загружено.")
             day.lessons.isEmpty() -> Column(
                 Modifier.fillMaxWidth().padding(top = 68.dp, bottom = 40.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -215,22 +218,19 @@ private fun DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, ow
                     contentDescription = null,
                     modifier = Modifier.widthIn(max = 192.dp).fillMaxWidth()
                 )
-                Surface(
-                    modifier = Modifier.widthIn(max = 192.dp).fillMaxWidth(),
-                    shape = CircleShape,
-                    color = KemsuEmptyScheduleCaption,
-                    contentColor = LocalKemsuColors.current.headerContent
-                ) {
-                    Text(
-                        "Нет пар",
-                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp).clearAndSetSemantics {
-                            contentDescription = if (day.data.lessons.isEmpty()) "Нет пар"
-                            else "У выбранной подгруппы нет пар"
-                        },
-                        textAlign = TextAlign.Center,
-                        style = MaterialTheme.typography.headlineLarge
-                    )
-                }
+                Text(
+                    if (nextSemesterUnavailable) "Новый семестр" else "Нет пар",
+                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp).clearAndSetSemantics {
+                        contentDescription = when {
+                            nextSemesterUnavailable -> "Расписание на новый семестр пока недоступно"
+                            day.data?.lessons.isNullOrEmpty() -> "Нет пар"
+                            else -> "У выбранной подгруппы нет пар"
+                        }
+                    },
+                    color = palette.onSurface,
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.headlineLarge
+                )
             }
             else -> {
                 val lifecycle = LocalLifecycleOwner.current.lifecycle

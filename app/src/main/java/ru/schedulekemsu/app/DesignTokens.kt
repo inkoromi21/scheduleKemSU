@@ -29,7 +29,6 @@ private val DarkBorder = Color(0xFF44415A)
 private val DarkInk = Color(0xFFF2F0FF)
 private val DarkMuted = Color(0xFFC1BED5)
 private val DarkLink = Color(0xFFBCD6EC)
-internal val KemsuEmptyScheduleCaption = Color(0xFFE0D9FA)
 
 internal val KemsuLightScheme = lightColorScheme(
     primary = Accent, onPrimary = Color.White,

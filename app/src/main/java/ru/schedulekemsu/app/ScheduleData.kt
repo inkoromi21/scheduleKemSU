@@ -159,8 +159,16 @@ private val scheduleWhitespace = Regex("[\\s\\p{Zs}]+")
 internal fun String.participantNameKey(): String = Normalizer.normalize(this, Normalizer.Form.NFC)
     .trim().lowercase().replace('ё', 'е').replace(scheduleWhitespace, " ")
 
-private fun String.participantNames(): List<String> =
+internal fun String.participantNames(): List<String> =
     split(participantSeparator).map(String::trim).filter(String::isNotBlank)
+
+internal fun String.teacherInitialsKey(abbreviatedOnly: Boolean = false): String? {
+    val parts = participantNameKey().replace(".", " ").trim().split(scheduleWhitespace)
+    if (parts.size != 3 || parts.any { it.isBlank() } ||
+        (abbreviatedOnly && (parts[1].length != 1 || parts[2].length != 1))
+    ) return null
+    return "${parts[0]} ${parts[1].first()} ${parts[2].first()}"
+}
 
 internal fun String.participantNameKeys(): Set<String> =
     (listOf(this) + participantNames()).map(String::participantNameKey).filter(String::isNotBlank).toSet()

@@ -607,7 +607,7 @@ class ScheduleTest {
     }
 
     @Test
-    fun directorySearchOrdersTeachersFirstAndFlattensSurnameOnlyResults() {
+    fun directorySearchListsTeachersFirstAndGroupsOnlyStudyGroupsByInstitute() {
         val teacher = ScheduleDirectoryEntry(Choice(1, "Пирогова Мария", ScheduleKind.TEACHER), faculty = "Институт цифры")
         val noInstitute = ScheduleDirectoryEntry(Choice(2, "Зотов Артём", ScheduleKind.TEACHER))
         val group = ScheduleDirectoryEntry(Choice(1, "ПИ-251", ScheduleKind.GROUP), faculty = "Институт цифры")
@@ -615,10 +615,13 @@ class ScheduleTest {
 
         val all = directoryMatches(directories, ScheduleSearchCategory.ALL, "")
         assertEquals(listOf(Catalog.TEACHERS, Catalog.GROUPS), all.map { it.catalog })
-        assertEquals(listOf(noInstitute), all.first().institutes["Институт не указан"])
+        assertEquals(listOf(teacher, noInstitute), all.first().flat)
+        assertTrue(all.first().institutes.isEmpty())
+        assertEquals(listOf(group), all.last().institutes["Институт цифры"])
         val mixed = directoryMatches(directories, ScheduleSearchCategory.ALL, "Пи")
         assertEquals(listOf(Catalog.TEACHERS, Catalog.GROUPS), mixed.map { it.catalog })
-        assertEquals(listOf(teacher), mixed.first().institutes["Институт цифры"])
+        assertEquals(listOf(teacher), mixed.first().flat)
+        assertEquals(listOf(group), mixed.last().institutes["Институт цифры"])
         assertEquals(listOf(teacher), directoryMatches(directories, ScheduleSearchCategory.ALL, "пирогова").single().flat)
         assertTrue(directoryMatches(directories, ScheduleSearchCategory.GROUPS, "пирогова").isEmpty())
         assertEquals(listOf(teacher), directoryMatches(directories, ScheduleSearchCategory.TEACHERS, "Пи").single().flat)
