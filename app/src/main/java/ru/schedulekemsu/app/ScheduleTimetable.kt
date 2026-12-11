@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,12 +48,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 
 internal val scheduleWeekdays = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 internal const val SCHEDULE_DAYS_BEFORE_ANCHOR = 26 * 7
@@ -84,6 +81,8 @@ internal fun ScheduleTimetable(
     daysState: LazyListState,
     firstDay: Int,
     selectedSubgroup: Int?,
+    modifier: Modifier,
+    header: @Composable () -> Unit,
     status: @Composable () -> Unit,
     onParticipantClick: (Lesson, Int, ScheduleKind) -> Unit
 ) {
@@ -94,9 +93,13 @@ internal fun ScheduleTimetable(
         schedule.academicWeekOn(selectedDay, activePeriod, observedWeeks)
     }
     var details by remember(schedule.choice, selectedSubgroup) { mutableStateOf<LessonDetails?>(null) }
-    Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-        ScheduleWeekDays(daysState, firstDay, selectedDay, onDaySelected)
-        status()
+    Column(modifier) {
+        header()
+        Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+            ScheduleWeekDays(daysState, firstDay, selectedDay, onDaySelected)
+            status()
+        }
+        Spacer(Modifier.height(11.dp))
         DayAgenda(selected, academicWeek, schedule.choice) { lesson -> details = LessonDetails(selected, lesson) }
     }
     details?.let { entry ->
@@ -139,77 +142,36 @@ internal fun ScheduleWeekDays(
     }
 }
 
-// Older normalized snapshots can omit the slot catalogue. Use their actual lesson times
-// and leave a missing slot's time blank when neither source supplies it.
-private fun TimetableDay.slots(): Map<Int, String?> {
-    if (lessons.isEmpty()) return emptyMap()
-    val current = data ?: return emptyMap()
-    val snapshot = current.snapshot
-    val result = snapshot.body["result"] as? JsonObject
-    val rawSlots: List<JsonElement>? = when (snapshot.kind) {
-        ScheduleKind.GROUP -> result?.get("CoupleList") as? JsonArray
-        ScheduleKind.ROOM -> snapshot.body["coupleList"] as? JsonArray
-        ScheduleKind.TEACHER -> {
-            val days = result?.get("prepScheduleTable") as? JsonArray
-            val record = days?.filterIsInstance<JsonObject>()?.firstOrNull {
-                val weekday = it["weekDay"] as? JsonObject
-                (weekday?.get("DayNum") as? JsonPrimitive)?.intOrNull == weekdayIndex(day) + 1
-            }
-            val slots = record?.get("ceilList") as? JsonArray
-            slots?.filterIsInstance<JsonObject>()?.mapNotNull { it["couple"] as? JsonObject }
+@Composable
+private fun ColumnScope.DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, owner: Choice, onLessonClick: (Lesson) -> Unit) {
+    val palette = MaterialTheme.colorScheme
+    val grouped = remember(day) { day.lessons.groupBy(Lesson::number) }
+    val slots = remember(day) { day.data?.agendaSlotTimes(day.day, grouped.keys).orEmpty() }
+    val firstLessonNumber = grouped.keys.minOrNull()
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            formatScheduleDay(day.day, "EEEE, d MMMM").replaceFirstChar { it.uppercase() },
+            Modifier.semantics { heading() },
+            style = KemsuText.DayHeading
+        )
+        val parity = when (academicWeek?.parity) {
+            Week.EVEN -> "чётная"
+            Week.ODD -> "нечётная"
+            else -> null
+        }
+        val weekLabel = academicWeek?.number?.let { number ->
+            listOfNotNull("$number-я неделя", parity).joinToString(" · ")
+        } ?: parity?.let { "${it.replaceFirstChar(Char::uppercase)} неделя" }
+        if (weekLabel != null) {
+            Text(weekLabel, color = palette.onSurfaceVariant, style = KemsuText.Meta)
         }
     }
-    val slotTimes = rawSlots.orEmpty().filterIsInstance<JsonObject>().mapNotNull { slot ->
-        val number = (slot["Num"] as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null
-        val time = (slot["Description"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
-        number to time
-    }.toMap()
-    val visible = lessons.map(Lesson::number).toSet()
-    val first = visible.min()
-    val last = visible.max()
-    val missingBefore = if (first in 2..24) (1 until first).toList() else emptyList()
-    val missingBetween = if (last.toLong() - first < 24) (first..last).toList() else emptyList()
-    val slotNumbers = slotTimes.keys.filter { it <= last }.toSet() + visible + missingBefore + missingBetween
-    return slotNumbers.associateWith { number ->
-        val actual = current.lessons.filter { it.number == number }.map(Lesson::time).filter(String::isNotBlank).distinct()
-        actual.singleOrNull() ?: slotTimes[number].takeIf { actual.isEmpty() }
-    }.toSortedMap()
-}
-
-@Composable
-private fun DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, owner: Choice, onLessonClick: (Lesson) -> Unit) {
-    val palette = MaterialTheme.colorScheme
-    val slots = remember(day) { day.slots() }
-    val grouped = remember(day) { day.lessons.groupBy(Lesson::number) }
-    val firstLessonNumber = grouped.keys.minOrNull()
-    val today = kemerovoDay()
-    val nextSemesterUnavailable = day.data == null &&
-        formatScheduleDay(today, "M").toInt() >= 9 &&
-        formatScheduleDay(day.day, "yyyy").toInt() == formatScheduleDay(today, "yyyy").toInt() + 1 &&
-        formatScheduleDay(day.day, "M").toInt() < 9
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Column(Modifier.fillMaxWidth()) {
-            Text(
-                formatScheduleDay(day.day, "EEEE, d MMMM").replaceFirstChar { it.uppercase() },
-                Modifier.semantics { heading() },
-                style = KemsuText.DayHeading
-            )
-            val parity = when (academicWeek?.parity) {
-                Week.EVEN -> "чётная"
-                Week.ODD -> "нечётная"
-                else -> null
-            }
-            val weekLabel = academicWeek?.number?.let { number ->
-                listOfNotNull("$number-я неделя", parity).joinToString(" · ")
-            } ?: parity?.let { "${it.replaceFirstChar(Char::uppercase)} неделя" }
-            if (weekLabel != null) {
-                Text(weekLabel, color = palette.onSurfaceVariant, style = KemsuText.Meta)
-            }
-        }
-        when {
-            day.data == null && !nextSemesterUnavailable -> Text("На выбранную дату расписание не загружено.")
-            day.lessons.isEmpty() -> Column(
-                Modifier.fillMaxWidth().padding(top = 68.dp, bottom = 40.dp),
+    when {
+        day.lessons.isEmpty() -> {
+            // Split the space left below the day heading without shrinking the illustration.
+            Spacer(Modifier.weight(1f))
+            Column(
+                Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -219,12 +181,11 @@ private fun DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, ow
                     modifier = Modifier.widthIn(max = 192.dp).fillMaxWidth()
                 )
                 Text(
-                    if (nextSemesterUnavailable) "Новый семестр" else "Нет пар",
-                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp).clearAndSetSemantics {
+                    "Нет занятий",
+                    Modifier.padding(horizontal = 16.dp).clearAndSetSemantics {
                         contentDescription = when {
-                            nextSemesterUnavailable -> "Расписание на новый семестр пока недоступно"
-                            day.data?.lessons.isNullOrEmpty() -> "Нет пар"
-                            else -> "У выбранной подгруппы нет пар"
+                            day.data?.lessons.isNullOrEmpty() -> "Нет занятий"
+                            else -> "У выбранной подгруппы нет занятий"
                         }
                     },
                     color = palette.onSurface,
@@ -232,34 +193,27 @@ private fun DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, ow
                     style = MaterialTheme.typography.headlineLarge
                 )
             }
-            else -> {
-                val lifecycle = LocalLifecycleOwner.current.lifecycle
-                val now by produceState(System.currentTimeMillis(), lifecycle) {
-                    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        while (true) {
-                            val currentTime = System.currentTimeMillis()
-                            value = currentTime
-                            delay(60_000L - Math.floorMod(currentTime, 60_000L))
-                        }
+            Spacer(Modifier.weight(1f))
+        }
+        else -> {
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            val now by produceState(System.currentTimeMillis(), lifecycle) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    while (true) {
+                        val currentTime = System.currentTimeMillis()
+                        value = currentTime
+                        delay(60_000L - Math.floorMod(currentTime, 60_000L))
                     }
                 }
+            }
+            Column(
+                Modifier.padding(top = 7.dp, bottom = KemsuDimensions.SectionGap),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
                 for ((number, time) in slots) {
                     val lessons = grouped[number].orEmpty()
                     if (lessons.isEmpty()) {
-                        KemsuCard(
-                            Modifier.fillMaxWidth().heightIn(min = 39.dp),
-                            containerColor = palette.surfaceContainerLow,
-                            shape = KemsuShape.Compact,
-                            contentPadding = PaddingValues(vertical = 7.dp),
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                SlotTime(number, time, Modifier.width(KemsuDimensions.AgendaTimeWidth).padding(horizontal = 8.dp))
-                                if (firstLessonNumber != null && number > firstLessonNumber) {
-                                    Text("Окно", color = palette.onSurfaceVariant, style = KemsuText.Meta)
-                                }
-                            }
-                        }
+                        FreePeriodCard(time, isWindow = firstLessonNumber != null && number > firstLessonNumber)
                     }
                     for (lesson in lessons) {
                         val lessonTime = lesson.time.takeIf(String::isNotBlank) ?: time
@@ -267,7 +221,7 @@ private fun DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, ow
                         KemsuLessonCard(
                             type = lesson.lessonType,
                             progress = progress,
-                            time = { SlotTime(number, lessonTime) },
+                            time = { SlotTime(lessonTime ?: "Пара $number") },
                             modifier = Modifier.fillMaxWidth().clip(KemsuShape.Card)
                                 .clickable(role = Role.Button, onClickLabel = "Подробности занятия") { onLessonClick(lesson) }
                                 .semantics { if (progress != null) stateDescription = "Идёт сейчас" }
@@ -282,10 +236,38 @@ private fun DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, ow
 }
 
 @Composable
-private fun SlotTime(number: Int, time: String?, modifier: Modifier = Modifier) {
-    val parts = time?.let(lessonTimeRange::matchEntire)
+private fun FreePeriodCard(time: String?, isWindow: Boolean) {
+    val palette = MaterialTheme.colorScheme
+    KemsuCard(
+        Modifier.fillMaxWidth().heightIn(min = 39.dp),
+        containerColor = palette.surfaceContainerLow,
+        shape = KemsuShape.Compact,
+        contentPadding = PaddingValues(vertical = 7.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (time != null) {
+                SlotTime(time, Modifier.width(KemsuDimensions.AgendaTimeWidth).padding(horizontal = 8.dp))
+            } else {
+                Text(
+                    "Время не указано",
+                    Modifier.padding(horizontal = 8.dp),
+                    style = KemsuText.Meta,
+                    color = palette.onSurfaceVariant
+                )
+            }
+            if (isWindow) {
+                Text("Окно", color = palette.onSurfaceVariant, style = KemsuText.Meta)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlotTime(time: String, modifier: Modifier = Modifier) {
+    val parts = lessonTimeRange.matchEntire(time)
     Column(modifier) {
-        Text(parts?.groupValues?.get(1) ?: time ?: "Пара $number", style = MaterialTheme.typography.labelLarge)
+        Text(parts?.groupValues?.get(1) ?: time, style = MaterialTheme.typography.labelLarge)
         parts?.let {
             Text(it.groupValues[2], style = KemsuText.Meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -312,8 +294,11 @@ private fun LessonSummary(lesson: Lesson, owner: Choice) {
                     type?.let { KemsuLessonBadge(it, compact = true) }
                 }
                 room?.let {
-                    KemsuBadge(it, colors.roomContainer, colors.roomContent,
-                        modifier = Modifier.widthIn(max = 136.dp), icon = KemsuIcon.Location)
+                    KemsuBadge(
+                        roomBadgeLabel(it), colors.roomContainer, colors.roomContent,
+                        modifier = Modifier.widthIn(max = 152.dp),
+                        icon = KemsuIcon.Location, maxLines = Int.MAX_VALUE
+                    )
                 }
             }
         }
@@ -374,7 +359,7 @@ private fun LessonSheet(
                     style = KemsuText.BrandSubtitle, textAlign = TextAlign.End)
             }
             HorizontalDivider(color = palette.outlineVariant)
-            LessonSheetField("Аудитория", lesson.room ?: "Не указана")
+            LessonSheetField("Аудитория", lesson.room?.takeIf(String::isNotBlank) ?: "Не указана")
             val teachers = lesson.teacherLabel(owner)
             LessonSheetField(
                 if (teachers?.participantNameKeys().orEmpty().size > 1) "Преподаватели" else "Преподаватель",

@@ -99,7 +99,6 @@ internal fun ScheduleDirectory(
     LaunchedEffect(directories, category, query) {
         results = withContext(Dispatchers.Default) { directoryMatches(directories, category, query) }
     }
-    LaunchedEffect(category, query) { listState.scrollToItem(0) }
 
     val offline = state.offline || state.authorization.problem == EiosAuthProblem.OFFLINE
     val hasEntries = category.catalogs.any { !directories[it].isNullOrEmpty() }
@@ -117,7 +116,12 @@ internal fun ScheduleDirectory(
             Modifier.fillMaxWidth().padding(horizontal = KemsuDimensions.ScreenInset, vertical = KemsuDimensions.SectionGap),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            DirectorySearch(query, category, { query = it }) { focus.clearFocus() }
+            DirectorySearch(query, category, {
+                if (query != it) {
+                    listState.requestScrollToItem(0)
+                    query = it
+                }
+            }) { focus.clearFocus() }
             Row(
                 Modifier.fillMaxWidth().selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)
@@ -140,7 +144,10 @@ internal fun ScheduleDirectory(
                             option.title,
                             Modifier.selectable(selected, role = Role.Tab, onClick = {
                                 focus.clearFocus()
-                                category = option
+                                if (category != option) {
+                                    listState.requestScrollToItem(0)
+                                    category = option
+                                }
                             }).padding(horizontal = 4.dp, vertical = 10.dp),
                             style = MaterialTheme.typography.labelMedium,
                             textAlign = TextAlign.Center
@@ -150,6 +157,8 @@ internal fun ScheduleDirectory(
             }
         }
 
+        // Wait for the saved query's matches before measuring the restored list position.
+        if (results == null && hasEntries) return@Column
         KemsuShimmer(active = showSkeleton) {
             LazyColumn(
                 Modifier.fillMaxWidth().weight(1f),
@@ -208,12 +217,7 @@ internal fun ScheduleDirectory(
                     items(4, key = { "loading-" + it }) { DirectoryEntrySkeleton() }
                 } else if (needsAuth && !hasEntries && !offline) {
                     item(key = "authorization") {
-                        DirectoryStatus("Подтвердите вход в ЭИОС, чтобы загрузить справочник.")
-                        when (state.authorization.phase) {
-                            EiosAuthPhase.CODE_REQUIRED -> TextButton(model::openRecoveryDialog) { Text("Ввести код") }
-                            EiosAuthPhase.PASSWORD_REQUIRED -> TextButton(model::openPasswordDialog) { Text("Ввести пароль") }
-                            else -> Unit
-                        }
+                        DirectoryStatus("Обновите расписание, чтобы восстановить вход в ЭИОС.")
                     }
                 } else if (failed && !offline) {
                     item(key = "error") {

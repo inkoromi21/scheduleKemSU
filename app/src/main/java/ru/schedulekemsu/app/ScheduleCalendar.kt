@@ -1,5 +1,12 @@
 package ru.schedulekemsu.app
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -118,6 +125,56 @@ internal data class ScheduleDayData(
     val weekNumber: Int?,
     val parity: Week?
 )
+
+// Older cached timetables can contain only occupied slots.
+private val standardPeriodTimes = mapOf(
+    1 to "8:00–9:35",
+    2 to "9:45–11:20",
+    3 to "11:45–13:20",
+    4 to "13:30–15:05",
+    5 to "15:30–17:05",
+    6 to "17:15–18:50"
+)
+
+internal fun ScheduleDayData.agendaSlotTimes(day: Int, occupiedSlots: Set<Int>): Map<Int, String?> {
+    if (occupiedSlots.isEmpty()) return emptyMap()
+    val result = snapshot.body["result"] as? JsonObject
+    val rawSlots: List<JsonElement>? = when (snapshot.kind) {
+        ScheduleKind.GROUP -> result?.get("CoupleList") as? JsonArray
+        ScheduleKind.ROOM -> snapshot.body["coupleList"] as? JsonArray
+        ScheduleKind.TEACHER -> {
+            val days = result?.get("prepScheduleTable") as? JsonArray
+            val record = days?.filterIsInstance<JsonObject>()?.firstOrNull {
+                val weekday = it["weekDay"] as? JsonObject
+                (weekday?.get("DayNum") as? JsonPrimitive)?.intOrNull == weekdayIndex(day) + 1
+            }
+            val slots = record?.get("ceilList") as? JsonArray
+            slots?.filterIsInstance<JsonObject>()?.mapNotNull { it["couple"] as? JsonObject }
+        }
+    }
+    val slotTimes = rawSlots.orEmpty().filterIsInstance<JsonObject>().mapNotNull { slot ->
+        val number = (slot["Num"] as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null
+        val time = (slot["Description"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+        number to time
+    }.toMap()
+    val first = occupiedSlots.min()
+    val last = occupiedSlots.max()
+    val missingBefore = if (first in 2..24) (1 until first).toList() else emptyList()
+    val missingBetween = if (last.toLong() - first < 24) (first..last).toList() else emptyList()
+    val slotNumbers = slotTimes.keys.filter { it <= last }.toSet() + occupiedSlots + missingBefore + missingBetween
+    val lessonsBySlot = lessons.groupBy(Lesson::number)
+    return slotNumbers.associateWith { number ->
+        val actual = lessonsBySlot[number].orEmpty().map(Lesson::time).filter(String::isNotBlank).distinct()
+        val scheduledTime = slotTimes[number]
+        if (number in occupiedSlots) {
+            actual.singleOrNull() ?: scheduledTime.takeIf { actual.isEmpty() }
+        } else {
+            actual.singleOrNull()?.takeIf(lessonTimeRange::matches)
+                ?: scheduledTime?.takeIf(lessonTimeRange::matches)
+                ?: standardPeriodTimes[number]
+        }
+    }.toSortedMap()
+}
 
 internal fun TimeTable.academicWeekOn(
     day: Int, activePeriod: AcademicPeriod?, observations: Map<Int, ObservedAcademicWeek>

@@ -17,12 +17,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,27 +39,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ProfileContent(state: ScreenState, model: ScheduleViewModel) {
-    val showStudies = state.accountType == AccountType.STUDENT && !state.cacheClearing && !state.logoutPending
-    var studies by remember(showStudies) { mutableStateOf(emptyList<ProfileStudy>()) }
-    LaunchedEffect(showStudies) {
-        if (showStudies) model.observeProfileStudies { studies = it }
-    }
-
+internal fun ProfileSettingsContent(state: ScreenState, model: ScheduleViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap)) {
-        AccountCard(state, studies, model)
-
-        Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap)) {
-            ProfileHeading("Настройки приложения")
-            ProfileNote("Общие для всех аккаунтов на этом устройстве.")
-        }
         ProfileThemeSettings(state, model)
         ProfileLogout(state, model::logout)
     }
 }
 
 @Composable
-private fun AccountCard(state: ScreenState, studies: List<ProfileStudy>, model: ScheduleViewModel) {
+internal fun ProfileContent(state: ScreenState, model: ScheduleViewModel) {
     val profile = state.profile
     val photo = profile?.photo
     val bitmap by key(photo) {
@@ -89,15 +75,22 @@ private fun AccountCard(state: ScreenState, studies: List<ProfileStudy>, model: 
         emptySet()
     } else state.pendingProfileParts
     val role = profile?.role ?: state.accountType
+    val canShowStudies = state.accountType == AccountType.STUDENT && !state.cacheClearing && !state.logoutPending
+    val studies = if (canShowStudies) state.profileStudies.orEmpty() else emptyList()
     val waitingForName = name == null && (state.profileCacheReading || ProfileRequest.IDENTITY in pending)
     val waitingForPhoto = photo.isNullOrBlank() &&
         (state.profileCacheReading && profile == null || ProfileRequest.USER_INFO in pending)
+    val loadingStudies = canShowStudies && (state.profileStudies == null || state.profileStudiesLoading ||
+        ProfileRequest.OWN_GROUPS in pending ||
+        state.personalSyncActive && !state.offline && !state.authorization.phase.waitsForUser)
     val waitingForFields = when (role) {
-        AccountType.STUDENT -> studies.isEmpty() && ProfileRequest.OWN_GROUPS in pending
+        AccountType.STUDENT -> studies.isEmpty() && loadingStudies
         AccountType.TEACHER -> departments.isEmpty() && ProfileRequest.EMPLOYEE_INFO in pending
         null -> false
     }
-    val showSkeleton = waitingForName || waitingForPhoto || waitingForFields
+    val loadingInstitute = studies.any { it.institute.isNullOrBlank() } &&
+        (loadingStudies || Catalog.GROUPS in state.directoryLoading)
+    val showSkeleton = waitingForName || waitingForPhoto || waitingForFields || loadingInstitute
     val revealName = rememberLoadingReveal(waitingForName)
     val revealPhoto = rememberLoadingReveal(waitingForPhoto)
 
@@ -130,13 +123,18 @@ private fun AccountCard(state: ScreenState, studies: List<ProfileStudy>, model: 
             }
             if (waitingForFields) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ProfileFieldSkeleton(if (role == AccountType.STUDENT) "Институт" else "Подразделение")
-                if (role == AccountType.STUDENT) ProfileFieldSkeleton("Учебная группа")
+                if (role == AccountType.STUDENT) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ProfileFieldSkeleton("Институт")
+                        ProfileFieldSkeleton("Учебная группа")
+                    }
+                } else ProfileFieldSkeleton("Подразделение")
             }
             studies.forEach { study ->
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProfileField("Институт", study.institute)
+                    if (loadingInstitute && study.institute.isNullOrBlank()) ProfileFieldSkeleton("Институт")
+                    else ProfileField("Институт", study.institute)
                     ProfileField("Курс", study.course?.takeIf { it > 0 }?.toString())
                     ProfileField("Учебная группа", study.group)
                 }
@@ -248,6 +246,7 @@ private fun ProfileThemeSettings(state: ScreenState, model: ScheduleViewModel) {
             optionLabel = { it.label },
             onSelect = model::setTheme
         )
+        ProfileNote("Тема общая для всех аккаунтов на этом устройстве.")
         state.themeMessage?.let {
             Text(
                 it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },

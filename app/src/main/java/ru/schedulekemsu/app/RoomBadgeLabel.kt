@@ -1,0 +1,44 @@
+package ru.schedulekemsu.app
+
+private val roomWhitespace = Regex("[\\s\\p{Zs}]+")
+private val namedSportsHall = Regex(
+    """((?:\S+ )?)спортивный зал ["«„“]?([^"«»„“”]+?)["»“”]?\.?""",
+    RegexOption.IGNORE_CASE
+)
+private val clinicalRoom = Regex(
+    """(?:(аудитория|помещение) (№ ?\d+)\.? (?:помещение )?|помещени[ея] )для клинических занятий (.+)""",
+    RegexOption.IGNORE_CASE
+)
+private val blockAuditorium = Regex("""(\d+) блочная аудитория""", RegexOption.IGNORE_CASE)
+
+private val roomLabels = mapOf(
+    "отделение офтальмологии №1 гауз \"кузбасская областная клиническая больница им.с.в. беляева\" " +
+        "(лечебный корпус офтальмологический литер а)" to "Офтальм. №1 · КОКБ, А",
+    "помещение для клинических занятий ккрб им. б.в. батиевского" to "Клин. занятия ККРБ",
+    "ветеринарный центр: конференц-зал" to "Ветцентр: конф.-зал",
+    "отделение неврологии, палата" to "Неврология, палата",
+    "отделение урологии, палата" to "Урология, палата",
+    "стрелковый тир (электронный)" to "Электронный тир",
+    "научно-образовательный центр" to "Науч.-образ. центр",
+    "легкоатлетический манеж" to "Легкоатл. манеж"
+)
+
+internal fun roomBadgeLabel(name: String): String {
+    val room = name.trim().replace(roomWhitespace, " ")
+    roomLabels[room.lowercase()]?.let { return it }
+    namedSportsHall.matchEntire(room)?.destructured?.let { (prefix, hall) ->
+        return "${prefix}Спорт. зал «${hall.trim()}»"
+    }
+    clinicalRoom.matchEntire(room)?.destructured?.let { (kind, number, venue) ->
+        val prefix = when (kind.lowercase()) {
+            "аудитория" -> "Ауд. $number"
+            "помещение" -> "Пом. $number"
+            else -> "Клин. занятия"
+        }
+        return "$prefix $venue"
+    }
+    blockAuditorium.matchEntire(room)?.destructured?.let { (number) ->
+        return "$number блочная ауд."
+    }
+    return room
+}

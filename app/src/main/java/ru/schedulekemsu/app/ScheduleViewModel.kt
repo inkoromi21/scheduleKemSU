@@ -10,8 +10,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -26,6 +29,8 @@ internal enum class ScheduleSection(val title: String) {
 
 internal data class ScheduleVisit(val id: Long, val selectedDay: Int?)
 
+internal data class ScheduleDayRequest(val key: Pair<ScheduleKind, Int>, val weekStart: Int)
+
 internal data class PreviousSchedule(val choice: Choice?, val table: TimeTable?, val visit: ScheduleVisit?)
 
 internal data class RelatedScheduleOptions(val day: Int, val choices: List<Choice>)
@@ -38,6 +43,8 @@ internal data class ScreenState(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val themeMessage: String? = null,
     val profile: UserProfile? = null,
+    val profileStudies: List<ProfileStudy>? = null,
+    val profileStudiesLoading: Boolean = false,
     val profileLoading: Boolean = false,
     val profileCacheReading: Boolean = false,
     val pendingProfileParts: Set<ProfileRequest> = emptySet(),
@@ -76,6 +83,8 @@ internal data class ScreenState(
     val refreshErrors: Set<Pair<ScheduleKind, Int>> = emptySet(),
     val manualRefreshes: Set<Pair<ScheduleKind, Int>> = emptySet(),
     val openingSchedules: Set<Pair<ScheduleKind, Int>> = emptySet(),
+    val dayLoadFailures: Set<ScheduleDayRequest> = emptySet(),
+    val dayLoads: Set<Pair<ScheduleKind, Int>> = emptySet(),
     val offline: Boolean = false,
     val partialScheduleUpdate: Boolean = false,
     val subgroupWrites: Set<Int> = emptySet(),
@@ -101,11 +110,14 @@ internal data class ScreenState(
             }
         }
 
+    val showScheduleSearch: Boolean
+        get() = section == ScheduleSection.OWN && scheduleSearchVisible
+
     val visibleSchedule: TimeTable?
-        get() = if (section == ScheduleSection.OWN || openedSchedule != null) schedule else null
+        get() = schedule.takeIf { section == ScheduleSection.OWN }
 
     val refreshableSchedule: Choice?
-        get() = openedSchedule ?: visibleSchedule?.choice
+        get() = openedSchedule ?: schedule?.choice
 
     val personalStudentTimetable: TimeTable?
         get() = schedule?.takeIf {
@@ -117,8 +129,9 @@ internal data class ScreenState(
         if (accountType == session?.role && teacherName == session?.teacherName) return this
         return copy(
             accountType = session?.role, teacherName = session?.teacherName,
+            profileStudies = null, profileStudiesLoading = false,
             schedule = null, openedSchedule = null, scheduleVisit = null, scheduleHistory = emptyList(),
-            relatedScheduleOptions = null, refreshErrors = emptySet()
+            relatedScheduleOptions = null, refreshErrors = emptySet(), dayLoadFailures = emptySet()
         )
     }
 
@@ -133,7 +146,6 @@ internal data class ScreenState(
             val available = if (selected != null && tables.none { it.choice.key == opened.key }) tables + selected else tables
             return copy(saved = available, schedule = selected, scheduleHistory = history)
         }
-        if (section != ScheduleSection.OWN) return copy(saved = tables, schedule = null, scheduleHistory = history)
         val currentKey = schedule?.choice?.key
         val available = copy(saved = tables).personalSchedules
         val selected = available.firstOrNull { it.choice.key == currentKey } ?: available.firstOrNull()
@@ -176,10 +188,11 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
     private val operations = Mutex()
     private val scheduleStorage = Mutex()
     private val openRequests = mutableMapOf<Pair<ScheduleKind, Int>, Job>()
-    private val manualRequests = mutableMapOf<Pair<ScheduleKind, Int>, Job>()
+    private val scheduleRefreshRequests = mutableMapOf<Pair<ScheduleKind, Int>, Job>()
     private val subgroupWrites = mutableMapOf<Int, Job>()
     private val directoryRequests = mutableMapOf<Catalog, Job>()
     private var nextVisitId = 0L
+    private var warmedVisitId: Long? = null
     private var cacheCleanup: Job? = null
     private var cacheMeasurement: Job? = null
     private var profileRequest: Job? = null
@@ -196,22 +209,28 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
     private var cachedAcademicPeriod: AcademicPeriod? = null
     private var cachedObservedWeeks = emptyMap<Int, ObservedAcademicWeek>()
 
-    private val restoration = viewModelScope.launch { restoreStoredSession() }
     private val connections = (connectivity?.scheduleConnections() ?: flowOf(ScheduleConnection()))
         .stateIn(viewModelScope, SharingStarted.Eagerly, connectivity?.scheduleConnection() ?: ScheduleConnection())
 
+    private val restoration = viewModelScope.launch { restoreStoredSession() }
+
     init {
+        viewModelScope.launch { observeProfileStudies() }
         viewModelScope.launch {
             restoration.join()
             var wasOnline = connections.value.online
             connections.collect { connection ->
-                screen.update { it.copy(offline = !connection.online) }
+                screen.update {
+                    it.copy(
+                        offline = !connection.online,
+                        dayLoadFailures = if (!wasOnline && connection.online) emptySet() else it.dayLoadFailures
+                    )
+                }
                 if (!connection.online) relatedPrefetch?.cancel()
                 if (!wasOnline && connection.online && screen.value.hasSession) {
                     warmDirectories()
                     synchronization?.join()
                     if (connections.value.online && screen.value.hasSession) {
-                        screen.value.openedSchedule?.let(::refreshOpenedSchedule)
                         synchronizeInBackground()
                     }
                 }
@@ -227,8 +246,8 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         var observedWeeks = emptyMap<Int, ObservedAcademicWeek>()
         try {
             runtime.restoreLocalSession()?.let {
-                cachedSchedules = data.readSchedules(it.login)
                 savedSubgroups = data.selectedSubgroups(it.login)
+                cachedSchedules = data.readSchedules(it.login)
                 cachedAcademicPeriod = data.activeAcademicPeriod()
                 observedWeeks = data.observedAcademicWeeks()
                 cachedObservedWeeks = observedWeeks
@@ -246,7 +265,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         }
         screen.update {
             it.copy(
-                ready = true, hasSession = repository.session != null,
+                ready = true, hasSession = repository.session != null, offline = !connections.value.online,
                 authStorageUnavailable = storageUnavailable, message = message,
                 academicPeriod = cachedAcademicPeriod, savedSubgroups = savedSubgroups,
                 observedWeeks = observedWeeks, profile = cachedProfile
@@ -322,10 +341,10 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         screen.update {
             val displayed = listOfNotNull(it.schedule) + it.saved
             val available = cachedSchedules.mapNotNull { table ->
-                if (table.choice.key in manualRequests) displayed.firstOrNull { old -> old.choice.key == table.choice.key }
+                if (table.choice.key in scheduleRefreshRequests) displayed.firstOrNull { old -> old.choice.key == table.choice.key }
                 else table
             }
-            val updatingVisible = it.refreshableSchedule?.key in manualRequests
+            val updatingVisible = it.refreshableSchedule?.key in scheduleRefreshRequests
             it.withAccount(repository.session).withSavedSchedules(available).copy(
                 academicPeriod = if (updatingVisible) it.academicPeriod else cachedAcademicPeriod,
                 observedWeeks = if (updatingVisible) it.observedWeeks else cachedObservedWeeks
@@ -333,7 +352,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         }
     }
 
-    private fun synchronizeInBackground() {
+    private fun synchronizeInBackground(userRequested: Boolean = false) {
         if (screen.value.cacheClearing || screen.value.logoutPending || synchronization?.isActive == true) return
         relatedPrefetch?.cancel()
         screen.update { it.copy(personalSyncActive = true, personalScheduleError = null) }
@@ -385,7 +404,6 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                         }
                     } catch (_: EiosRecoveryCodeRequired) {
                         markVisibleRefreshFailed()
-                        requireRecoveryCode()
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: EiosError) {
@@ -409,6 +427,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                 runtime.endPriority()
                 screen.update { it.copy(personalSyncActive = false) }
             }
+            if (userRequested && restoreSessionForRefresh { synchronizeInBackground(userRequested = true) }) return@launch
             refreshProfile()
             if (personal.isNotEmpty()) prefetchRelatedSchedules(personal)
         }
@@ -471,7 +490,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
     private fun publishSemesterCoverage(choice: Choice) {
         val downloaded = cachedSchedules.firstOrNull { it.choice.key == choice.key } ?: return
         screen.update {
-            if (it.logoutPending || it.cacheClearing || choice.key in manualRequests) return@update it
+            if (it.logoutPending || it.cacheClearing || choice.key in scheduleRefreshRequests) return@update it
             val shown = it.schedule
             val updated = when {
                 shown == null || shown.choice.key != choice.key -> shown
@@ -529,8 +548,10 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
 
     fun retryInitialSchedule() {
         val current = screen.value
-        if (!current.preparingSchedule || current.personalSyncActive || current.cacheClearing || current.logoutPending) return
-        synchronizeInBackground()
+        if (!canRefreshSchedule(current) || current.refreshableSchedule != null || current.personalSyncActive) return
+        if (!restoreSessionForRefresh { synchronizeInBackground(userRequested = true) }) {
+            synchronizeInBackground(userRequested = true)
+        }
     }
 
     private suspend fun saveSchedules(fresh: List<TimeTable>) = scheduleStorage.withLock {
@@ -583,29 +604,42 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
 
     fun confirmRecovery(code: String) {
         val trimmed = code.trim()
-        if (!screen.value.recoveryDialogVisible || screen.value.codeExpired || trimmed.isEmpty()) return
+        if (!screen.value.recoveryDialogVisible || screen.value.codeExpired || trimmed.isEmpty() ||
+            repository.authorization.value.phase != EiosAuthPhase.CODE_REQUIRED
+        ) return
         runCodeOperation {
             finishRecovery(repository.confirmRecovery(trimmed))
         }
     }
 
     fun resendCode() {
-        val current = screen.value
-        if (current.recoveryDialogVisible) {
-            runCodeOperation {
-                val session = repository.resendRecoveryCode()
-                if (session != null) finishRecovery(session)
-                else screen.update { it.copy(codeExpired = false) }
-            }
-        } else {
-            val login = current.pendingLogin ?: return
-            val password = pendingPassword ?: return
-            runCodeOperation {
-                val session = repository.login(login, password)
-                if (session != null) finishLogin(session)
-                else screen.update { it.copy(codeExpired = false) }
-            }
+        if (repository.authorization.value.resendSecondsRemaining > 0) return
+        val login = screen.value.pendingLogin ?: return
+        val password = pendingPassword ?: return
+        runCodeOperation {
+            val session = repository.login(login, password)
+            if (session != null) finishLogin(session)
+            else screen.update { it.copy(codeExpired = false) }
         }
+    }
+
+    fun requestRecoveryCode() {
+        val authorization = repository.authorization.value
+        if (!screen.value.recoveryDialogVisible || authorization.phase != EiosAuthPhase.CODE_REQUIRED ||
+            authorization.resendSecondsRemaining > 0
+        ) return
+        runCodeOperation { sendRecoveryCode() }
+    }
+
+    private suspend fun sendRecoveryCode() {
+        val session = try {
+            repository.requestRecoveryCode()
+        } catch (error: EiosAuthFailure) {
+            if (repository.authorization.value.phase != EiosAuthPhase.PASSWORD_REQUIRED) throw error
+            openPasswordDialog()
+            return
+        }
+        if (session == null) requireRecoveryCode() else finishRecovery(session)
     }
 
     private fun requireRecoveryCode() = screen.update {
@@ -615,17 +649,36 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         )
     }
 
-    fun openRecoveryDialog() = screen.update {
-        if (repository.authorization.value.phase == EiosAuthPhase.CODE_REQUIRED) {
-            it.copy(recoveryDialogVisible = true, passwordDialogVisible = false, codeError = null)
-        } else it
-    }
-
     fun closeRecoveryDialog() = screen.update {
         if (it.busy) it else it.copy(recoveryDialogVisible = false)
     }
 
-    fun openPasswordDialog() = screen.update {
+    private fun canRefreshSchedule(state: ScreenState): Boolean =
+        state.hasSession && state.section == ScheduleSection.OWN && !state.scheduleSearchVisible &&
+            !state.busy && !state.cacheClearing && !state.logoutPending && connections.value.online
+
+    private fun restoreSessionForRefresh(resume: suspend () -> Unit): Boolean {
+        val auth = repository.authorization.value
+        if (!auth.phase.waitsForUser) return false
+        val current = screen.value
+        if (!canRefreshSchedule(current) || current.recoveryDialogVisible || current.passwordDialogVisible) return true
+        interruptedScheduleRequest = resume
+        when (auth.phase) {
+            EiosAuthPhase.CODE_REQUIRED -> screen.update { it.copy(recoveryDialogVisible = true, message = null) }
+            EiosAuthPhase.PASSWORD_REQUIRED -> openPasswordDialog()
+            EiosAuthPhase.RECOVERY_REQUIRED -> runOperation {
+                try {
+                    sendRecoveryCode()
+                } catch (error: EiosAuthFailure) {
+                    screen.update { if (it.logoutPending) it else it.copy(message = error.message) }
+                }
+            }
+            else -> Unit
+        }
+        return true
+    }
+
+    private fun openPasswordDialog() = screen.update {
         if (repository.authorization.value.phase == EiosAuthPhase.PASSWORD_REQUIRED) {
             it.copy(passwordDialogVisible = true, recoveryDialogVisible = false, message = null)
         } else it
@@ -713,7 +766,8 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         if (logoutJob?.isActive == true || (!current.hasSession && !current.logoutPending)) return
         val foreground = accountOperation
         val background = synchronization
-        val requests = openRequests.values.toList() + manualRequests.values + subgroupWrites.values + directoryRequests.values +
+        val pendingSubgroups = subgroupWrites.values.toList()
+        val requests = openRequests.values.toList() + scheduleRefreshRequests.values + directoryRequests.values +
             listOfNotNull(profileRequest, cacheCleanup, cacheMeasurement, relatedPrefetch)
         participantLookup?.cancel()
         localApplication?.cancel()
@@ -730,6 +784,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                 foreground?.join()
                 background?.join()
                 requests.forEach { it.join() }
+                pendingSubgroups.forEach { it.join() }
                 operations.withLock { repository.logout(data::clearAccount) }
                 cachedSchedules = emptyList()
                 screen.value = ScreenState(ready = true)
@@ -748,21 +803,10 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         val current = screen.value
         if (!current.hasSession || current.logoutPending) return
         if (current.section == section) {
-            closeSchedule()
+            if (section == ScheduleSection.OWN && !current.showScheduleSearch) closeSchedule()
             return
         }
-        screen.update {
-            val next = it.copy(
-                section = section, schedule = null, openedSchedule = null, message = null,
-                scheduleSearchVisible = false,
-                scheduleVisit = null, scheduleHistory = emptyList(),
-                relatedScheduleOptions = null
-            )
-            if (section == ScheduleSection.OWN) {
-                val available = if (next.personalSchedules.isEmpty()) cachedSchedules else next.saved
-                next.withSavedSchedules(available)
-            } else next
-        }
+        screen.update { it.copy(section = section, relatedScheduleOptions = null) }
         if (section == ScheduleSection.PROFILE && profileRequest == null) refreshProfile()
     }
 
@@ -789,14 +833,16 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         val account = repository.session ?: return
         if (!current.hasSession || current.busy || current.logoutPending || current.cacheClearing) return
         screen.update { it.copy(cacheClearing = true, busy = true, cacheMessage = null) }
-        val producers = (openRequests.values.toList() + manualRequests.values +
-            subgroupWrites.values + directoryRequests.values + listOfNotNull(accountOperation, synchronization, relatedPrefetch, localApplication,
+        val pendingSubgroups = subgroupWrites.values.toList()
+        val producers = (openRequests.values.toList() + scheduleRefreshRequests.values +
+            directoryRequests.values + listOfNotNull(accountOperation, synchronization, relatedPrefetch, localApplication,
                 participantLookup, profileRequest, cacheMeasurement)).distinct()
         producers.forEach { it.cancel() }
         cacheCleanup = viewModelScope.launch {
             var message = "Кеш очищен. Личное расписание будет получено обычным обновлением."
             try {
                 producers.forEach { it.join() }
+                pendingSubgroups.forEach { it.join() }
                 // Foreground cancellation may have reset busy; cacheClearing remains the authoritative guard.
                 screen.update { if (it.logoutPending) it else it.copy(busy = true) }
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
@@ -816,8 +862,10 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                                         scheduleHistory = emptyList(), scheduleVisit = null, directories = emptyMap(),
                                         directoryLoading = emptySet(), directoryErrors = emptyMap(),
                                         academicPeriod = null, observedWeeks = emptyMap(),
-                                        relatedScheduleOptions = null, profile = null, profileLoading = false, profileCacheReading = false, pendingProfileParts = emptySet(),
+                                        relatedScheduleOptions = null, profile = null, profileStudies = null, profileStudiesLoading = false,
+                                        profileLoading = false, profileCacheReading = false, pendingProfileParts = emptySet(),
                                         refreshErrors = emptySet(), manualRefreshes = emptySet(), openingSchedules = emptySet(),
+                                        dayLoadFailures = emptySet(), dayLoads = emptySet(),
                                         partialScheduleUpdate = false,
                                         personalSyncActive = false, cacheUsage = null)
                                 }
@@ -842,22 +890,27 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         }
     }
 
-    suspend fun observeProfileStudies(onStudies: (List<ProfileStudy>) -> Unit) {
-        val account = repository.session?.takeIf { it.role == AccountType.STUDENT } ?: return
-        data.profileStudyChanges.collect {
-            if (repository.session?.login != account.login || screen.value.logoutPending || screen.value.cacheClearing) {
-                return@collect
-            }
+    private fun profileStudiesLogin(state: ScreenState): String? =
+        repository.session?.login.takeIf {
+            state.hasSession && state.accountType == AccountType.STUDENT && !state.logoutPending && !state.cacheClearing
+        }
+
+    private suspend fun observeProfileStudies() {
+        val accounts = screen.map(::profileStudiesLogin).distinctUntilChanged()
+        accounts.combine(data.profileStudyChanges) { login, _ -> login }.collectLatest { login ->
+            if (login == null || profileStudiesLogin(screen.value) != login) return@collectLatest
+            screen.update { it.copy(profileStudiesLoading = true) }
             val studies = try {
-                data.readProfileStudies(account.login)
+                data.readProfileStudies(login)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 ProfileDiagnostics.log("own_groups", "cache_read_error=${ProfileDiagnostics.failure(error)}")
-                return@collect
+                null
             }
-            if (repository.session?.login == account.login && !screen.value.logoutPending && !screen.value.cacheClearing) {
-                onStudies(studies)
+            screen.update {
+                if (profileStudiesLogin(it) != login) it
+                else it.copy(profileStudies = studies ?: it.profileStudies.orEmpty(), profileStudiesLoading = false)
             }
         }
     }
@@ -940,7 +993,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                 ProfileDiagnostics.log("profile", "cancelled")
                 throw cancelled
             } catch (_: EiosRecoveryCodeRequired) {
-                if (!screen.value.logoutPending && !screen.value.cacheClearing) requireRecoveryCode()
+                // Recovery starts on a manual schedule refresh.
             } catch (error: Exception) {
                 ProfileDiagnostics.log("profile", "load_error=${ProfileDiagnostics.failure(error)}")
                 if (!screen.value.logoutPending) screen.update { it.copy(profileMessage =
@@ -967,7 +1020,9 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         }
     }
 
-    fun closeScheduleSearch() = screen.update { it.copy(scheduleSearchVisible = false) }
+    fun closeScheduleSearch() {
+        screen.update { it.copy(scheduleSearchVisible = false) }
+    }
 
     fun retryDirectories(category: ScheduleSearchCategory) {
         category.catalogs.forEach(::loadDirectory)
@@ -998,7 +1053,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: EiosRecoveryCodeRequired) {
-                if (screen.value.scheduleSearchVisible && !hasEntries()) requireRecoveryCode()
+                // The authorization state shows the recovery action in search.
             } catch (_: Exception) {
                 screen.update {
                     if (it.logoutPending || it.cacheClearing) it
@@ -1044,7 +1099,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
 
     fun chooseSearchResult(choice: Choice, day: Int) {
         val current = screen.value
-        if (!current.scheduleSearchVisible) return
+        if (!current.showScheduleSearch) return
         val catalog = ScheduleSearchCategory.ALL.catalogs.firstOrNull { it.kind == choice.kind } ?: return
         if (current.directories[catalog]?.any { it.choice.key == choice.key } == true) navigateToSchedule(choice, day)
     }
@@ -1060,13 +1115,12 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             screen.update { it.copy(subgroupWrites = it.subgroupWrites + groupId, subgroupMessage = null) }
             try {
                 scheduleStorage.withLock {
-                    if (repository.session?.login != account.login || screen.value.logoutPending) return@withLock
-                    data.setSelectedSubgroup(account.login, groupId, subgroupId)
+                    if (repository.session?.login != account.login) return@withLock
+                    val savedSubgroups = data.setSelectedSubgroup(account.login, groupId, subgroupId)
                     screen.update {
                         if (it.logoutPending || repository.session?.login != account.login) it
                         else it.copy(
-                            savedSubgroups = if (subgroupId == null) it.savedSubgroups - groupId
-                                else it.savedSubgroups + (groupId to subgroupId),
+                            savedSubgroups = savedSubgroups,
                             subgroupMessage = "Выбор подгруппы сохранён."
                         )
                     }
@@ -1138,26 +1192,68 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         screen.update {
             it.copy(
                 openedSchedule = choice, schedule = snapshot, message = null, scheduleVisit = visit,
-                scheduleHistory = history, relatedScheduleOptions = null, scheduleSearchVisible = false
+                scheduleHistory = history, relatedScheduleOptions = null, scheduleSearchVisible = false,
+                dayLoadFailures = it.dayLoadFailures.filterNot { failure -> failure.key == choice.key }.toSet()
             )
         }
-        refreshOpenedSchedule(choice)
+        readOpenedSchedule(choice)
     }
 
-    fun refreshVisibleSchedule(choice: Choice, selectedDay: Int) {
-        if (screen.value.busy) return
-        requestManualRefresh(choice, selectedDay)
-    }
-
-    private fun requestManualRefresh(choice: Choice, selectedDay: Int) {
+    fun ensureScheduleDay(choice: Choice, selectedDay: Int, retry: Boolean = false) {
         val current = screen.value
         val key = choice.key
+        if (!current.hasSession || current.section != ScheduleSection.OWN || current.scheduleSearchVisible ||
+            current.cacheClearing || current.logoutPending || current.refreshableSchedule?.key != key
+        ) return
+        val target = ScheduleDayRequest(key, mondayOf(selectedDay))
+        if (current.visibleSchedule?.lessonsOn(selectedDay, current.academicPeriod) != null) {
+            if (current.openedSchedule?.key == key) warmOpenedSemester(choice, selectedDay)
+            return
+        }
+        if (key in current.openingSchedules || key in scheduleRefreshRequests) return
+        val cached = cachedSchedules.firstOrNull { it.choice.key == key }
+        if (cached?.lessonsOn(selectedDay, cachedAcademicPeriod) != null) {
+            screen.update {
+                it.copy(schedule = cached, academicPeriod = cachedAcademicPeriod, observedWeeks = cachedObservedWeeks)
+            }
+            return
+        }
+        if (!connections.value.online || repository.authorization.value.phase.waitsForUser ||
+            (!retry && target in current.dayLoadFailures)
+        ) return
+        requestScheduleRefresh(choice, selectedDay, missingDay = target, userRequested = retry)
+    }
+
+    fun refreshVisibleSchedule(selectedDay: Int, missingDay: Boolean) {
+        val current = screen.value
+        if (!canRefreshSchedule(current)) return
+        val choice = current.refreshableSchedule ?: return retryInitialSchedule()
+        val refresh: () -> Unit = {
+            if (missingDay) ensureScheduleDay(choice, selectedDay, retry = true)
+            else requestScheduleRefresh(choice, selectedDay)
+        }
+        if (!restoreSessionForRefresh { refresh() }) refresh()
+    }
+
+    private fun requestScheduleRefresh(
+        choice: Choice, selectedDay: Int, missingDay: ScheduleDayRequest? = null,
+        userRequested: Boolean = missingDay == null
+    ) {
+        val current = screen.value
+        val key = choice.key
+        val target = ScheduleDayRequest(key, mondayOf(selectedDay))
         if (!current.hasSession || !connections.value.online || current.cacheClearing || current.logoutPending ||
-            current.refreshableSchedule?.key != key || key in manualRequests
+            current.refreshableSchedule?.key != key || key in scheduleRefreshRequests
         ) return
         val account = repository.session ?: return
         val knownPersonal = (listOfNotNull(current.visibleSchedule) + current.saved + cachedSchedules)
             .any { it.choice.key == key && it.snapshot.personal }
+        fun failed(message: String?) {
+            if (missingDay == null) openedScheduleFailed(key, message)
+            else screen.update {
+                if (it.logoutPending) it else it.copy(dayLoadFailures = it.dayLoadFailures + missingDay)
+            }
+        }
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             localApplication?.cancel()
             runtime.beginPriority()
@@ -1177,98 +1273,61 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                         },
                         academicPeriod = if (it.refreshableSchedule?.key == key) cachedAcademicPeriod else it.academicPeriod,
                         observedWeeks = if (it.refreshableSchedule?.key == key) cachedObservedWeeks else it.observedWeeks,
-                        refreshErrors = it.refreshErrors - key
+                        refreshErrors = it.refreshErrors - key,
+                        dayLoadFailures = if (saved.lessonsOn(selectedDay, cachedAcademicPeriod) != null)
+                            it.dayLoadFailures - target
+                        else it.dayLoadFailures + target
                     )
                 }
-                refreshProfile(immediate = true)
+                if (missingDay == null) refreshProfile(immediate = true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: EiosRecoveryCodeRequired) {
-                openedScheduleFailed(key, "Для обновления расписания подтвердите вход в ЭИОС.")
-                interruptedScheduleRequest = { requestManualRefresh(choice, selectedDay) }
-                requireRecoveryCode()
-            } catch (error: EiosAuthFailure) {
-                if (error.problem == EiosAuthProblem.PASSWORD_REJECTED)
-                    interruptedScheduleRequest = { requestManualRefresh(choice, selectedDay) }
-                openedScheduleFailed(key, error.message)
+            } catch (error: EiosSessionUnavailable) {
+                val handled = userRequested && restoreSessionForRefresh {
+                    requestScheduleRefresh(choice, selectedDay, missingDay, userRequested = true)
+                }
+                if (!handled && !repository.authorization.value.phase.waitsForUser) failed(error.message)
             } catch (error: EiosError) {
-                openedScheduleFailed(key, error.message)
+                failed(error.message)
             } catch (_: Exception) {
-                openedScheduleFailed(key, null)
+                failed(null)
             } finally {
                 runtime.endPriority()
-                manualRequests.remove(key)
-                screen.update { it.copy(manualRefreshes = it.manualRefreshes - key) }
+                scheduleRefreshRequests.remove(key)
+                screen.update { it.copy(manualRefreshes = it.manualRefreshes - key, dayLoads = it.dayLoads - key) }
             }
         }
-        manualRequests[key] = job
-        screen.update { it.copy(manualRefreshes = it.manualRefreshes + key) }
+        scheduleRefreshRequests[key] = job
+        screen.update {
+            if (missingDay == null) it.copy(manualRefreshes = it.manualRefreshes + key)
+            else it.copy(dayLoads = it.dayLoads + key, dayLoadFailures = it.dayLoadFailures - missingDay)
+        }
         job.start()
     }
 
-    private fun refreshOpenedSchedule(choice: Choice) {
-        val current = screen.value
-        if (!current.hasSession || current.cacheClearing || current.logoutPending) return
-        if (current.openedSchedule?.key != choice.key) return
-        val account = repository.session ?: return
+    private fun readOpenedSchedule(choice: Choice) {
         val key = choice.key
-        val snapshot = current.schedule ?: current.saved.firstOrNull { it.choice.key == key }
-            ?: cachedSchedules.firstOrNull { it.choice.key == key }
-        if (key in openRequests || key in manualRequests) return
+        if (key in openRequests || key in scheduleRefreshRequests) return
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            runtime.beginPriority()
             try {
-                val shared = if (snapshot?.snapshot?.personal == true) null else data.universitySchedule(choice)
-                val newerLocal = shared?.takeIf { snapshot == null ||
-                    (it.snapshot.receivedAt ?: 0L) > (snapshot.snapshot.receivedAt ?: 0L)
-                }
-                val cached = newerLocal ?: snapshot
-                if (newerLocal != null) {
-                    scheduleStorage.withLock {
-                        if (cachedSchedules.none { it.choice.key == key && it.snapshot.personal })
-                            cachedSchedules = (listOf(newerLocal) + cachedSchedules).distinctBy { it.choice.key }
-                    }
-                    showOpenedSchedule(newerLocal)
-                }
-                if (!connections.value.online || repository.authorization.value.phase.waitsForUser) return@launch
-                var published: TimeTable? = null
-                val semester = repository.loadMissingSemester(choice, cached, current.scheduleVisit?.selectedDay) { first ->
-                    if (cached == null && repository.session?.login == account.login && !screen.value.logoutPending) {
-                        saveSchedules(listOf(first))
-                        updateAcademicPeriod(apply = false)
-                        showOpenedSchedule(cachedSchedules.firstOrNull { it.choice.key == key } ?: first)
-                        published = first
+                scheduleStorage.withLock {
+                    if (cachedSchedules.any { it.choice.key == key && it.snapshot.personal }) return@withLock
+                    val shared = data.universitySchedule(choice) ?: return@withLock
+                    cachedSchedules = (listOf(shared) + cachedSchedules).distinctBy { it.choice.key }
+                    screen.update {
+                        if (it.openedSchedule?.key != key || it.logoutPending || it.cacheClearing) it
+                        else it.copy(
+                            schedule = shared, saved = (listOf(shared) + it.saved).distinctBy { table -> table.choice.key }
+                        )
                     }
                 }
-                if (repository.session?.login != account.login || screen.value.logoutPending) return@launch
-                saveSchedules(semester.tables.filter { it !== published })
-                if (semester.complete) screen.update { it.copy(refreshErrors = it.refreshErrors - key) }
-                else markRefreshFailed(key)
-                updateAcademicPeriod(apply = false)
-                publishSemesterCoverage(choice)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: EiosRecoveryCodeRequired) {
-                markRefreshFailed(key)
-                interruptedScheduleRequest = { refreshOpenedSchedule(choice) }
-                requireRecoveryCode()
-            } catch (error: EiosAuthFailure) {
-                if (error.problem == EiosAuthProblem.PASSWORD_REJECTED)
-                    interruptedScheduleRequest = { refreshOpenedSchedule(choice) }
-                openedScheduleFailed(key, error.message)
-            } catch (error: EiosError) {
-                openedScheduleFailed(key, error.message)
             } catch (_: Exception) {
-                openedScheduleFailed(key, null)
+                // A failed cache read still allows a request for the selected date.
             } finally {
-                runtime.endPriority()
                 openRequests.remove(key)
                 screen.update { it.copy(openingSchedules = it.openingSchedules - key) }
-                val session = repository.session
-                if (session != null && session.login == account.login && session.access != account.access &&
-                    key !in manualRequests
-                )
-                    synchronizeInBackground()
             }
         }
         openRequests[key] = job
@@ -1276,14 +1335,35 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         job.start()
     }
 
-    private fun showOpenedSchedule(table: TimeTable) = screen.update {
-        if (it.openedSchedule?.key != table.choice.key || table.choice.key in manualRequests ||
-            (screenStarted && it.schedule != null)
-        ) it
-        else it.copy(
-            schedule = table, saved = (listOf(table) + it.saved).distinctBy { table -> table.choice.key },
-            academicPeriod = cachedAcademicPeriod, observedWeeks = cachedObservedWeeks
-        )
+    private fun warmOpenedSemester(choice: Choice, selectedDay: Int) {
+        val current = screen.value
+        val visit = current.scheduleVisit ?: return
+        val key = choice.key
+        if (warmedVisitId == visit.id || key in openRequests || key in scheduleRefreshRequests ||
+            !connections.value.online || repository.authorization.value.phase.waitsForUser
+        ) return
+        val account = repository.session ?: return
+        warmedVisitId = visit.id
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                runtime.awaitPriority()
+                val cached = cachedSchedules.firstOrNull { it.choice.key == key }
+                val semester = repository.loadMissingSemester(choice, cached, selectedDay, beforeRequest = runtime::awaitPriority)
+                if (repository.session?.login != account.login || screen.value.logoutPending) return@launch
+                saveSchedules(semester.tables)
+                publishSemesterCoverage(choice)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: EiosRecoveryCodeRequired) {
+                // Recovery starts on a manual schedule refresh.
+            } catch (_: Exception) {
+                // A missing date can still be requested directly.
+            } finally {
+                openRequests.remove(key)
+            }
+        }
+        openRequests[key] = job
+        job.start()
     }
 
     private fun openedScheduleFailed(key: Pair<ScheduleKind, Int>, message: String?) = screen.update {
@@ -1305,7 +1385,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: EiosRecoveryCodeRequired) {
-                requireRecoveryCode()
+                // Recovery starts on a manual schedule refresh.
             } catch (_: EiosAuthFailure) {
                 // The shared authorization state already carries the error.
             } catch (error: EiosError) {

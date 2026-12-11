@@ -61,6 +61,7 @@ internal class LocalData(private val context: Context) {
     val profileStudyChanges = profileStudyRevision.asStateFlow()
     private val cache get() = context.getSharedPreferences(ACCOUNT_SCHEDULE_CACHE, Context.MODE_PRIVATE)
     private val legacy get() = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+    private val subgroupPreferences get() = context.getSharedPreferences(SUBGROUP_PREFERENCES, Context.MODE_PRIVATE)
 
     suspend fun readSession(): Session? = authStorage {
         if (logoutMarker.exists()) {
@@ -232,15 +233,30 @@ internal class LocalData(private val context: Context) {
     }
 
     suspend fun selectedSubgroups(login: String): Map<Int, Int> = authStorage {
-        migrateScheduleCache(login).selectedSubgroups
+        readSubgroupPreferences(subgroupPreferenceKey(login), login)
     }
 
-    suspend fun setSelectedSubgroup(login: String, groupId: Int, subgroupId: Int?) = authStorage {
-        check(!logoutMarker.exists())
-        val account = migrateScheduleCache(login)
-        val current = account.selectedSubgroups
+    suspend fun setSelectedSubgroup(login: String, groupId: Int, subgroupId: Int?): Map<Int, Int> = authStorage {
+        check(!logoutMarker.exists() && sessionFile.exists())
+        val key = subgroupPreferenceKey(login)
+        val current = readSubgroupPreferences(key, login)
         val updated = if (subgroupId == null) current - groupId else current + (groupId to subgroupId)
-        if (updated != current) writeAccountSchedules(account.copy(selectedSubgroups = updated))
+        writeSubgroupPreferences(key, updated)
+        updated
+    }
+
+    private fun subgroupPreferenceKey(login: String) = login.encodeUtf8().sha256().hex()
+
+    private fun readSubgroupPreferences(key: String, login: String): Map<Int, Int> {
+        subgroupPreferences.getString(key, null)?.let { return Json.decodeFromString(it) }
+        val previous = readAccountSchedules(login).selectedSubgroups
+        if (previous.isNotEmpty()) writeSubgroupPreferences(key, previous)
+        return previous
+    }
+
+    private fun writeSubgroupPreferences(key: String, subgroups: Map<Int, Int>) {
+        // An empty selection also supersedes any selection left in the old cache.
+        check(subgroupPreferences.edit().putString(key, Json.encodeToString(subgroups)).commit())
     }
 
     suspend fun saveUniversityCatalog(
@@ -530,6 +546,7 @@ internal class LocalData(private val context: Context) {
         // App settings and any verified public data belong outside these account stores.
         const val ACCOUNT_SCHEDULE_CACHE = "schedule-cache"
         const val ACCOUNT_DATA = "account-data"
+        const val SUBGROUP_PREFERENCES = "subgroup-preferences"
         const val SCHEDULE = "schedule"
     }
 }

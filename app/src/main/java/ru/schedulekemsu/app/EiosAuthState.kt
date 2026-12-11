@@ -1,9 +1,12 @@
 package ru.schedulekemsu.app
 
-internal enum class EiosAuthPhase {
-    SIGNED_OUT, READY, EXPIRED, PASSWORD_REQUIRED, CODE_REQUIRED;
+import kotlin.time.TimeMark
 
-    val waitsForUser get() = this == PASSWORD_REQUIRED || this == CODE_REQUIRED
+internal enum class EiosAuthPhase {
+    SIGNED_OUT, READY, EXPIRED, PASSWORD_REQUIRED, RECOVERY_REQUIRED, CODE_REQUIRED;
+
+    val canOpenRecovery get() = this == RECOVERY_REQUIRED || this == CODE_REQUIRED
+    val waitsForUser get() = this == PASSWORD_REQUIRED || canOpenRecovery
 }
 
 internal enum class EiosAuthProblem(val message: String) {
@@ -17,8 +20,15 @@ internal enum class EiosAuthProblem(val message: String) {
 
 internal data class EiosAuthState(
     val phase: EiosAuthPhase = EiosAuthPhase.SIGNED_OUT,
-    val problem: EiosAuthProblem? = null
-)
+    val problem: EiosAuthProblem? = null,
+    val resendAvailableAt: TimeMark? = null
+) {
+    val resendSecondsRemaining: Long
+        get() {
+            val nanos = resendAvailableAt?.elapsedNow()?.inWholeNanoseconds ?: return 0
+            return (-nanos).coerceAtLeast(0).let { (it + 999_999_999) / 1_000_000_000 }
+        }
+}
 
 internal class EiosAuthFailure(
     val problem: EiosAuthProblem,

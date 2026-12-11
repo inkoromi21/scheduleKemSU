@@ -83,7 +83,7 @@ internal class ScheduleRepository(
     private val local: LocalData? = null,
     saveSession: suspend (Session) -> Unit = {}
 ) {
-    private val auth = EiosSessionManager(api, saveSession)
+    private val auth = EiosSessionManager(api, saveSession = saveSession)
     val authorization = auth.authorization
     @Volatile private var semesterCalendar: ScheduleCalendarData? = null
     @Volatile private var requestEpoch = Any()
@@ -115,7 +115,7 @@ internal class ScheduleRepository(
 
     suspend fun confirmRecovery(code: String) = auth.confirmRecovery(code)
 
-    suspend fun resendRecoveryCode() = auth.resendRecoveryCode()
+    suspend fun requestRecoveryCode() = auth.requestRecoveryCode()
 
     suspend fun replacePassword(password: String) = auth.replacePassword(password)
 

@@ -53,6 +53,30 @@ class ScheduleTest {
     }
 
     @Test
+    fun teacherFreeSlotsHaveTimesBeforeAndBetweenCachedLessons() {
+        val day = kemerovoDay(Instant.parse("2026-12-10T05:00:00Z").toEpochMilli())
+        val snapshot = ScheduleSnapshot(17, "Преподаватель", ScheduleKind.TEACHER, Week.ODD,
+            JsonObject(emptyMap()), "2026-12-10", referenceDay = day)
+        val data = ScheduleDayData(snapshot, listOf(
+            Lesson(3, "11:45–13:20", Week.ODD, "Программирование"),
+            Lesson(5, "15:30–17:05", Week.ODD, "Базы данных")
+        ), null, Week.ODD)
+        val occupiedSlots = setOf(3, 5)
+
+        assertEquals(
+            mapOf(1 to "8:00–9:35", 2 to "9:45–11:20", 3 to "11:45–13:20",
+                4 to "13:30–15:05", 5 to "15:30–17:05"),
+            data.agendaSlotTimes(day, occupiedSlots)
+        )
+        val withCatalogue = data.copy(snapshot = snapshot.copy(body = json("""
+            {"result":{"prepScheduleTable":[
+                {"weekDay":{"DayNum":4},"ceilList":[{"couple":{"Num":4,"Description":"13:45–15:20"}}]}
+            ]}}
+        """.trimIndent())))
+        assertEquals("13:45–15:20", withCatalogue.agendaSlotTimes(day, occupiedSlots)[4])
+    }
+
+    @Test
     fun teacherDayCombinesGroupsOnlyForTheSameLesson() {
         val first = Lesson(5, "15:30–17:05", Week.ODD, "Философия", room = "7326",
             weeks = 1..17, lessonType = "Практика", groupName = "ПБм-261")
@@ -219,7 +243,7 @@ class ScheduleTest {
     }
 
     @Test
-    fun rejectedRefreshSignsInWithSavedCredentialsAndRetriesSchedule() = runBlocking {
+    fun rejectedRefreshWaitsForUserBeforeSigningInWithSavedCredentials() = runBlocking {
         val fixture = Fixture { request ->
             when {
                 request.route == "/api/refresh-token" -> request.reply(403, "{}")
@@ -230,6 +254,9 @@ class ScheduleTest {
             }
         }
         fixture.repo.session = Session("tester", "old", "refresh", null, "secret fixture")
+        assertTrue(runCatching { fixture.repo.catalog(Catalog.OWN) }.exceptionOrNull() is EiosRecoveryCodeRequired)
+        assertEquals(listOf("currentGroupList", "/api/refresh-token"), fixture.requests.map { it.route })
+        assertTrue(fixture.repo.requestRecoveryCode() != null)
         assertTrue(fixture.repo.catalog(Catalog.OWN).isEmpty())
         assertEquals(
             listOf("currentGroupList", "/api/refresh-token", "/api/auth", "/api/security/users", "currentGroupList"),
@@ -291,7 +318,9 @@ class ScheduleTest {
         val fixture = Fixture { it.reply(200, """{"twoFactorAuthEnabled":true}""") }
         val restored = Session("tester", null, null, null, "secret fixture")
         fixture.repo.session = restored
-        assertTrue(runCatching { fixture.repo.restoreSession() }.exceptionOrNull() is EiosError)
+        assertTrue(runCatching { fixture.repo.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
+        assertTrue(fixture.requests.isEmpty())
+        assertNull(fixture.repo.requestRecoveryCode())
         assertEquals(listOf("/api/auth"), fixture.requests.map { it.route })
         assertEquals(restored, fixture.repo.session)
         assertTrue(fixture.savedSessions.isEmpty())
@@ -310,6 +339,28 @@ class ScheduleTest {
         fixture.repo.session = Session("tester", "access", null, null)
         assertNull(fixture.repo.load(Choice(42, "ПИ-251", ScheduleKind.GROUP)).week)
         assertEquals("getGroupSheduleTable?groupId=42&semesterWeekId=71", fixture.requests.last().route)
+    }
+
+    @Test
+    fun requestedGroupDateLoadsItsWeekAndConfirmsAnEmptyDay() = runBlocking {
+        val fixture = Fixture {
+            when (it.route) {
+                "currentDayInfo" -> it.reply(200, """{"currentDay":{"weekNum":2,"weekType":"чётная"}}""")
+                "weekList" -> it.reply(200, """{"result":[{"Id":72,"Num":2},{"Id":73,"Num":3}]}""")
+                "getGroupSheduleTable?groupId=42&semesterWeekId=73" -> it.reply(200, groupResponse)
+                else -> error("Unexpected route")
+            }
+        }
+        fixture.repo.session = Session("tester", "access", null, null)
+        val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+        val monday = mondayOf(kemerovoDay()) + 7
+
+        val table = fixture.repo.loadRequestedSchedule(choice, knownPersonal = true, selectedDay = monday + 1)
+
+        assertTrue(table.snapshot.personal)
+        assertNull(table.lessonsOn(monday - 7))
+        assertEquals(emptyList<Lesson>(), table.lessonsOn(monday + 1))
+        assertTrue(table.lessonsOn(monday).orEmpty().isNotEmpty())
     }
 
     @Test
@@ -349,7 +400,7 @@ class ScheduleTest {
     }
 
     @Test
-    fun silentSignInFetchesOwnScheduleWithNewSession() = runBlocking {
+    fun confirmedRecoveryFetchesOwnScheduleWithNewSession() = runBlocking {
         val fixture = Fixture {
             when (it.route) {
                 "/api/auth" -> it.reply(200, """{"accessToken":"new","userInfo":{"userType":"обучающийся"}}""")
@@ -363,6 +414,8 @@ class ScheduleTest {
         }
         val own = Choice(42, "ПИ-251", ScheduleKind.GROUP)
         fixture.repo.session = Session("tester", null, null, null, "fixture-password")
+        assertTrue(runCatching { fixture.repo.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
+        assertTrue(fixture.repo.requestRecoveryCode() != null)
         val schedule = fixture.repo.refreshSchedules(own).single()
         assertEquals(own, schedule.choice)
         assertEquals(Week.EVEN, schedule.week)
@@ -604,6 +657,32 @@ class ScheduleTest {
             assertEquals(table, detail.visibleSchedule)
             assertEquals(listOf(teacher), detail.personalSchedules)
         }
+    }
+
+    @Test
+    fun profileKeepsScheduleVisitAndSearchWhileCachedTablesUpdate() {
+        val group = TimeTable(Choice(42, "ПИ-251", ScheduleKind.GROUP), json(groupResponse), Week.ODD, personal = true)
+        val teacher = TimeTable(Choice(18, "Петров Пётр", ScheduleKind.TEACHER), json(teacherResponse), Week.ODD)
+        val visit = ScheduleVisit(1, selectedDay = 20_796)
+        val history = listOf(PreviousSchedule(null, group, null))
+        val profile = ScreenState(
+            section = ScheduleSection.PROFILE,
+            scheduleSearchVisible = true,
+            openedSchedule = teacher.choice,
+            schedule = teacher,
+            scheduleVisit = visit,
+            scheduleHistory = history
+        ).withSavedSchedules(listOf(group, teacher))
+
+        assertFalse(profile.showScheduleSearch)
+        assertNull(profile.visibleSchedule)
+        val returned = profile.copy(section = ScheduleSection.OWN)
+        assertTrue(returned.showScheduleSearch)
+        assertEquals(teacher, returned.visibleSchedule)
+        assertEquals(visit, returned.scheduleVisit)
+        assertEquals(history, returned.scheduleHistory)
+        assertEquals(group, profile.copy(openedSchedule = null, schedule = group)
+            .withSavedSchedules(listOf(group, teacher)).schedule)
     }
 
     @Test

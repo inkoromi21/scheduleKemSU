@@ -14,6 +14,9 @@ import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TestTimeSource
+import kotlin.time.TimeSource
 
 class Stage8AuthTest {
     @Test
@@ -41,7 +44,7 @@ class Stage8AuthTest {
     }
 
     @Test
-    fun expiredTokenRefreshesOrUsesSavedPassword() = runBlocking {
+    fun expiredTokenRefreshesOrWaitsForUserBeforeUsingSavedPassword() = runBlocking {
         for (refreshAccepted in listOf(true, false)) {
             val server = Fixture { request ->
                 when (request.url.encodedPath) {
@@ -54,7 +57,13 @@ class Stage8AuthTest {
                 }
             }
             server.manager.session = staleSession()
-            server.manager.restoreSession()
+            if (refreshAccepted) server.manager.restoreSession()
+            else {
+                assertTrue(runCatching { server.manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
+                assertEquals(listOf("/api/refresh-token"), server.paths)
+                assertEquals(EiosAuthPhase.RECOVERY_REQUIRED, server.manager.authorization.value.phase)
+                assertNotNull(server.manager.requestRecoveryCode())
+            }
             server.manager.read("/private", emptyMap())
             assertEquals("/api/refresh-token", server.paths.first())
             assertEquals(if (refreshAccepted) 0 else 1, server.paths.count { it == "/api/auth" })
@@ -110,6 +119,10 @@ class Stage8AuthTest {
         server.manager.session = saved
         assertTrue(runCatching { server.manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
         assertTrue(runCatching { server.manager.read("/private", emptyMap()) }.exceptionOrNull() is EiosRecoveryCodeRequired)
+        assertEquals(EiosAuthPhase.RECOVERY_REQUIRED, server.manager.authorization.value.phase)
+        assertEquals(listOf("/api/refresh-token"), server.paths)
+        assertEquals(0L, server.manager.authorization.value.resendSecondsRemaining)
+        assertNull(server.manager.requestRecoveryCode())
         assertEquals(EiosAuthPhase.CODE_REQUIRED, server.manager.authorization.value.phase)
         assertEquals(listOf("/api/refresh-token", "/api/auth"), server.paths)
         assertSame(saved, server.manager.session)
@@ -118,6 +131,32 @@ class Stage8AuthTest {
         server.manager.read("/private", emptyMap())
         assertEquals("/private", server.paths.last())
         assertEquals(EiosAuthPhase.READY, server.manager.authorization.value.phase)
+    }
+
+    @Test
+    fun recoveryResendWaitsFiveMinutesAndRestartsCooldown() = runBlocking {
+        val clock = TestTimeSource()
+        val server = Fixture(clock = clock) { request ->
+            when (request.url.encodedPath) {
+                "/api/refresh-token" -> request.reply(403, "{}")
+                "/api/auth" -> request.reply(200, CODE_REQUIRED)
+                else -> error("Unexpected route")
+            }
+        }
+        val manager = server.manager
+        manager.session = staleSession()
+        assertTrue(runCatching { manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
+        assertNull(manager.requestRecoveryCode())
+        assertEquals(300L, manager.authorization.value.resendSecondsRemaining)
+        clock += 4.minutes
+        assertEquals(60L, manager.authorization.value.resendSecondsRemaining)
+        assertNull(manager.requestRecoveryCode())
+        assertEquals(1, server.paths.count { it == "/api/auth" })
+        clock += 1.minutes
+        assertEquals(0L, manager.authorization.value.resendSecondsRemaining)
+        assertNull(manager.requestRecoveryCode())
+        assertEquals(2, server.paths.count { it == "/api/auth" })
+        assertEquals(300L, manager.authorization.value.resendSecondsRemaining)
     }
 
     @Test
@@ -134,7 +173,8 @@ class Stage8AuthTest {
             }
         }
         server.manager.session = staleSession()
-        val failure = runCatching { server.manager.restoreSession() }.exceptionOrNull() as EiosAuthFailure
+        assertTrue(runCatching { server.manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
+        val failure = runCatching { server.manager.requestRecoveryCode() }.exceptionOrNull() as EiosAuthFailure
         assertEquals(EiosAuthProblem.PASSWORD_REJECTED, failure.problem)
         val persisted = server.saved.single()
         assertTrue(persisted.passwordRejected)
@@ -161,7 +201,8 @@ class Stage8AuthTest {
             }
             val saved = staleSession()
             server.manager.session = saved
-            val failure = runCatching { server.manager.restoreSession() }.exceptionOrNull() as EiosAuthFailure
+            assertTrue(runCatching { server.manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
+            val failure = runCatching { server.manager.requestRecoveryCode() }.exceptionOrNull() as EiosAuthFailure
             assertEquals(if (offline) EiosAuthProblem.OFFLINE else EiosAuthProblem.SERVICE_UNAVAILABLE, failure.problem)
             assertSame(saved, server.manager.session)
             assertTrue(server.saved.isEmpty())
@@ -196,7 +237,11 @@ class Stage8AuthTest {
         assertTrue(server.saved.isEmpty())
     }
 
-    private class Fixture(offline: Boolean = false, reply: (Request) -> Response) {
+    private class Fixture(
+        offline: Boolean = false,
+        private val clock: TimeSource = TimeSource.Monotonic,
+        reply: (Request) -> Response
+    ) {
         val paths = CopyOnWriteArrayList<String>()
         val saved = CopyOnWriteArrayList<Session>()
         private val api = EiosApi(
@@ -209,7 +254,7 @@ class Stage8AuthTest {
             isOffline = { offline }
         )
         val manager = newManager()
-        fun newManager() = EiosSessionManager(api) { saved += it }
+        fun newManager() = EiosSessionManager(api, clock) { saved += it }
     }
 
     private companion object {

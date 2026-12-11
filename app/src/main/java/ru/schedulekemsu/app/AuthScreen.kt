@@ -31,9 +31,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,9 +58,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun LoginScreen(state: ScreenState, model: ScheduleViewModel) {
@@ -188,7 +194,8 @@ private fun AuthField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     hasError: Boolean = false,
     icon: KemsuIcon? = null,
-    action: (@Composable () -> Unit)? = null
+    action: (@Composable () -> Unit)? = null,
+    showLabel: Boolean = true
 ) {
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
@@ -200,7 +207,9 @@ private fun AuthField(
     }
     val inputStyle = MaterialTheme.typography.bodyMedium
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(label, Modifier.clearAndSetSemantics {}, color = colors.onSurface, style = MaterialTheme.typography.labelMedium)
+        if (showLabel) {
+            Text(label, Modifier.clearAndSetSemantics {}, color = colors.onSurface, style = MaterialTheme.typography.labelMedium)
+        }
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
@@ -316,32 +325,93 @@ internal fun LoginCodeForm(
     val error = if (!state.busy) state.codeError ?: state.authorization.problem?.message else null
     val fields: @Composable () -> Unit = {
         AuthField(
-            label = "Код подтверждения", placeholder = "Введите код", value = code, onValueChange = { code = it },
+            label = "Код подтверждения", placeholder = if (dialog) "Введите код из письма" else "Введите код",
+            value = code, onValueChange = { code = it },
             enabled = enabled && !state.codeExpired, visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { confirm() }), hasError = error != null
+            keyboardActions = KeyboardActions(onDone = { confirm() }), hasError = error != null, showLabel = !dialog
         )
         error?.let { AuthNotice(it) }
     }
     if (dialog) {
-        KemsuDialog(
+        val authorization = state.authorization
+        val deadline = authorization.resendAvailableAt
+        var seconds by remember(deadline) { mutableLongStateOf(authorization.resendSecondsRemaining) }
+        LaunchedEffect(deadline) {
+            while (seconds > 0) {
+                delay(250)
+                seconds = authorization.resendSecondsRemaining
+            }
+        }
+        Dialog(
             onDismissRequest = cancel,
-            title = { Text("Подтвердите вход в ЭИОС") },
-            text = {
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 360.dp).fillMaxWidth(),
+                shape = KemsuShape.Dialog,
+                color = MaterialTheme.colorScheme.surface
+            ) {
                 Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)
+                    Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    IconButton(
+                        onClick = cancel,
+                        modifier = Modifier.align(Alignment.End).semantics { contentDescription = "Закрыть" },
+                        enabled = enabled
+                    ) {
+                        KemsuLineIcon(KemsuIcon.Close)
+                    }
+                    Text(
+                        "Подтвердите вход", Modifier.fillMaxWidth().semantics { heading() },
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(16.dp))
                     fields()
-                    KemsuButton("Запросить новый код", requestNewCode, Modifier.fillMaxWidth(), enabled, secondary = true)
-                    state.message?.takeIf { it != error }?.let { AuthNotice(it) }
+                    Spacer(Modifier.height(KemsuDimensions.SectionGap))
+                    KemsuButton(
+                        title = "Подтвердить",
+                        onClick = confirm,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = canSubmit,
+                        secondary = true,
+                        emphasizeDisabled = true
+                    )
+                    if (seconds > 0) {
+                        val time = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+                        Row(
+                            Modifier.heightIn(min = KemsuDimensions.TouchTarget),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            KemsuLineIcon(KemsuIcon.Clock)
+                            Text("Отправить код заново через $time", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    } else {
+                        Spacer(Modifier.height(KemsuDimensions.Gap))
+                        val colors = MaterialTheme.colorScheme
+                        Button(
+                            onClick = requestNewCode,
+                            enabled = enabled,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = KemsuDimensions.TouchTarget),
+                            shape = KemsuShape.Card,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.onSurface.copy(alpha = 0.12f),
+                                contentColor = colors.onSurface,
+                                disabledContainerColor = colors.onSurface.copy(alpha = 0.08f),
+                                disabledContentColor = colors.onSurfaceVariant
+                            )
+                        ) {
+                            Text("Запросить снова", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                    state.message?.takeIf { it != error && !state.busy }?.let { AuthNotice(it) }
                     if (state.busy) KemsuLoadingSkeleton()
                 }
-            },
-            confirmButton = { KemsuButton("Подтвердить", confirm, enabled = canSubmit) },
-            dismissButton = { KemsuButton("Позже", cancel, enabled = enabled, secondary = true) },
-            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
-        )
+            }
+        }
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap)) {
             fields()

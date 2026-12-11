@@ -46,7 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 internal enum class KemsuIcon {
-    Calendar, Groups, Teachers, Profile, Institute, Location, Back, Previous, Next, Down, List, Grid, Close, Search, Filter, Lock, Eye, EyeOff
+    Calendar, Groups, Teachers, Profile, Institute, Location, Back, Previous, Next, Down, List, Grid, Close, Search, Filter, Lock, Eye, EyeOff, Clock, Settings
 }
 
 @Composable
@@ -121,6 +121,19 @@ internal fun KemsuLineIcon(
             KemsuIcon.Close -> {
                 trace(5, 5, 15, 15)
                 trace(15, 5, 5, 15)
+            }
+            KemsuIcon.Clock -> {
+                path.addOval(Rect(2f, 2f, 18f, 18f))
+                trace(10, 5, 10, 10, 13, 12)
+            }
+            KemsuIcon.Settings -> {
+                trace(
+                    8, 2, 12, 2, 13, 5, 16, 5, 18, 8, 16, 10,
+                    18, 12, 16, 15, 13, 15, 12, 18, 8, 18, 7, 15,
+                    4, 15, 2, 12, 4, 10, 2, 8, 4, 5, 7, 5, 8, 2
+                )
+                path.close()
+                path.addOval(Rect(7f, 7f, 13f, 13f))
             }
             KemsuIcon.Filter -> {
                 trace(3, 5, 17, 5)

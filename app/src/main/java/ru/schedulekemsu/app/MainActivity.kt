@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
                     when (state.authorization.phase) {
                         EiosAuthPhase.CODE_REQUIRED -> if (state.recoveryDialogVisible) {
                             LoginCodeForm(
-                                state, model::confirmRecovery, model::resendCode, model::closeRecoveryDialog,
+                                state, model::confirmRecovery, model::requestRecoveryCode, model::closeRecoveryDialog,
                                 dialog = true
                             )
                         }

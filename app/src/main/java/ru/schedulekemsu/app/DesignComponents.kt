@@ -252,7 +252,14 @@ internal fun KemsuLessonBadge(type: String, compact: Boolean = false) {
 }
 
 @Composable
-internal fun KemsuBadge(label: String, background: Color, foreground: Color, modifier: Modifier = Modifier, icon: KemsuIcon? = null) {
+internal fun KemsuBadge(
+    label: String,
+    background: Color,
+    foreground: Color,
+    modifier: Modifier = Modifier,
+    icon: KemsuIcon? = null,
+    maxLines: Int = 1
+) {
     Surface(modifier, shape = KemsuShape.Compact, color = background, contentColor = foreground) {
         Row(
             Modifier.heightIn(min = KemsuDimensions.BadgeHeight).padding(horizontal = 9.dp, vertical = 2.dp),
@@ -260,7 +267,7 @@ internal fun KemsuBadge(label: String, background: Color, foreground: Color, mod
             verticalAlignment = Alignment.CenterVertically
         ) {
             icon?.let { KemsuLineIcon(it, Modifier.size(13.dp)) }
-            Text(label, style = KemsuText.Badge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, style = KemsuText.Badge, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
         }
     }
 }
