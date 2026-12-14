@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
     val tabState = rememberSaveableStateHolder()
+    var searchSession by rememberSaveable { mutableIntStateOf(0) }
+    val directory = androidx.compose.runtime.key(searchSession) { rememberDirectoryState() }
     var profileSettingsOpen by rememberSaveable(state.section) { mutableStateOf(false) }
     val showProfileSettings = state.section == ScheduleSection.PROFILE && profileSettingsOpen
     val closeProfileSettings = { profileSettingsOpen = false }
@@ -105,10 +107,8 @@ internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
             val listState = rememberLazyListState()
             if (state.showScheduleSearch) {
                 BackHandler(onBack = model::closeScheduleSearch)
-                tabState.SaveableStateProvider("schedule-search") {
-                    ScheduleDirectory(state, model, contentModifier) { choice ->
-                        model.chooseSearchResult(choice, selectedDay)
-                    }
+                ScheduleDirectory(state, model, contentModifier, directory) { choice ->
+                    model.chooseSearchResult(choice, selectedDay)
                 }
             } else {
                 ScheduleContent(
@@ -117,7 +117,11 @@ internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
                     onDaySelected = { selectedDay = it },
                     daysState = daysState,
                     listState = listState,
-                    firstDay = firstDay
+                    firstDay = firstDay,
+                    onReturnToOwn = {
+                        searchSession++
+                        model.returnToOwnSchedule()
+                    }
                 )
             }
         }
@@ -216,7 +220,8 @@ private fun ScheduleContent(
     onDaySelected: (Int) -> Unit,
     daysState: LazyListState,
     listState: LazyListState,
-    firstDay: Int
+    firstDay: Int,
+    onReturnToOwn: () -> Unit
 ) {
     val opened = state.openedSchedule
     val schedule = state.visibleSchedule
@@ -278,7 +283,7 @@ private fun ScheduleContent(
             when {
                 scheduleLoading || missingDay -> item(key = "timetable") {
                     Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                        opened?.let { ScheduleSource(it, model::returnToOwnSchedule) }
+                        opened?.let { ScheduleSource(it, onReturnToOwn) }
                         ScheduleWeekDays(daysState, firstDay, selectedDay, onDaySelected)
                         if (scheduleLoading) {
                             ScheduleAgendaSkeleton()
@@ -310,7 +315,7 @@ private fun ScheduleContent(
                                 modifier = Modifier.heightIn(min = timetableMinHeight),
                                 header = {
                                     opened?.let {
-                                        ScheduleSource(it, model::returnToOwnSchedule)
+                                        ScheduleSource(it, onReturnToOwn)
                                         Spacer(Modifier.height(10.dp))
                                     }
                                     state.message?.let {
