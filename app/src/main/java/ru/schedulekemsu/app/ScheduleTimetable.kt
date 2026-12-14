@@ -1,7 +1,6 @@
 package ru.schedulekemsu.app
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,30 +18,28 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -58,8 +55,6 @@ private data class TimetableDay(
     val data: ScheduleDayData?,
     val lessons: List<Lesson>
 )
-
-private data class LessonDetails(val day: TimetableDay, val lesson: Lesson)
 
 private fun TimeTable.presentationDay(day: Int, period: AcademicPeriod?, subgroup: Int?): TimetableDay {
     val table = tableOn(day, period)
@@ -84,7 +79,7 @@ internal fun ScheduleTimetable(
     modifier: Modifier,
     header: @Composable () -> Unit,
     status: @Composable () -> Unit,
-    onParticipantClick: (Lesson, Int, ScheduleKind) -> Unit
+    onParticipantClick: (String, Int, ScheduleKind) -> Unit
 ) {
     val selected = remember(schedule, selectedDay, activePeriod, selectedSubgroup) {
         schedule.presentationDay(selectedDay, activePeriod, selectedSubgroup)
@@ -92,7 +87,6 @@ internal fun ScheduleTimetable(
     val academicWeek = remember(schedule, selectedDay, activePeriod, observedWeeks) {
         schedule.academicWeekOn(selectedDay, activePeriod, observedWeeks)
     }
-    var details by remember(schedule.choice, selectedSubgroup) { mutableStateOf<LessonDetails?>(null) }
     Column(modifier) {
         header()
         Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
@@ -100,12 +94,8 @@ internal fun ScheduleTimetable(
             status()
         }
         Spacer(Modifier.height(11.dp))
-        DayAgenda(selected, academicWeek, schedule.choice) { lesson -> details = LessonDetails(selected, lesson) }
-    }
-    details?.let { entry ->
-        LessonSheet(entry.day, entry.lesson, schedule.choice, { details = null }) { kind ->
-            details = null
-            onParticipantClick(entry.lesson, entry.day.day, kind)
+        DayAgenda(selected, academicWeek, schedule.choice) { name, kind ->
+            onParticipantClick(name, selected.day, kind)
         }
     }
 }
@@ -143,7 +133,7 @@ internal fun ScheduleWeekDays(
 }
 
 @Composable
-private fun ColumnScope.DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, owner: Choice, onLessonClick: (Lesson) -> Unit) {
+private fun ColumnScope.DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, owner: Choice, onParticipantClick: (String, ScheduleKind) -> Unit) {
     val palette = MaterialTheme.colorScheme
     val grouped = remember(day) { day.lessons.groupBy(Lesson::number) }
     val slots = remember(day) { day.data?.agendaSlotTimes(day.day, grouped.keys).orEmpty() }
@@ -222,11 +212,10 @@ private fun ColumnScope.DayAgenda(day: TimetableDay, academicWeek: ObservedAcade
                             type = lesson.lessonType,
                             progress = progress,
                             time = { SlotTime(lessonTime ?: "Пара $number") },
-                            modifier = Modifier.fillMaxWidth().clip(KemsuShape.Card)
-                                .clickable(role = Role.Button, onClickLabel = "Подробности занятия") { onLessonClick(lesson) }
+                            modifier = Modifier.fillMaxWidth()
                                 .semantics { if (progress != null) stateDescription = "Идёт сейчас" }
                         ) {
-                            LessonSummary(lesson, owner)
+                            LessonSummary(lesson, owner, onParticipantClick)
                         }
                     }
                 }
@@ -242,7 +231,7 @@ private fun FreePeriodCard(time: String?, isWindow: Boolean) {
         Modifier.fillMaxWidth().heightIn(min = 39.dp),
         containerColor = palette.surfaceContainerLow,
         shape = KemsuShape.Compact,
-        contentPadding = PaddingValues(vertical = 7.dp),
+        contentPadding = PaddingValues(vertical = 4.dp),
         verticalArrangement = Arrangement.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -267,9 +256,9 @@ private fun FreePeriodCard(time: String?, isWindow: Boolean) {
 private fun SlotTime(time: String, modifier: Modifier = Modifier) {
     val parts = lessonTimeRange.matchEntire(time)
     Column(modifier) {
-        Text(parts?.groupValues?.get(1) ?: time, style = MaterialTheme.typography.labelLarge)
+        Text(parts?.groupValues?.get(1) ?: time, style = KemsuText.AgendaTitle)
         parts?.let {
-            Text(it.groupValues[2], style = KemsuText.Meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(it.groupValues[2], style = KemsuText.AgendaMeta, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -281,37 +270,51 @@ private fun Lesson.teacherLabel(owner: Choice): String? =
     teacherName?.takeIf(String::isNotBlank) ?: owner.name.takeIf { owner.kind == ScheduleKind.TEACHER }
 
 @Composable
-private fun LessonSummary(lesson: Lesson, owner: Choice) {
+private fun LessonSummary(lesson: Lesson, owner: Choice, onParticipantClick: (String, ScheduleKind) -> Unit) {
     val palette = MaterialTheme.colorScheme
     val colors = LocalKemsuColors.current
-    val meta = KemsuText.Meta
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    val meta = KemsuText.AgendaMeta
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         val type = lesson.lessonType?.takeIf(String::isNotBlank)
-        val room = lesson.room?.takeIf(String::isNotBlank)
+        val room = lesson.room?.trim()?.takeIf(String::isNotBlank)
+        val badge = room?.let(::roomBadgeLabel)
         if (type != null || room != null) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f).padding(end = KemsuDimensions.SmallGap)) {
-                    type?.let { KemsuLessonBadge(it, compact = true) }
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 3.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(Modifier.widthIn(max = 96.dp).padding(end = KemsuDimensions.SmallGap)) {
+                    type?.let { KemsuLessonBadge(it) }
                 }
-                room?.let {
+                badge?.let {
                     KemsuBadge(
-                        roomBadgeLabel(it), colors.roomContainer, colors.roomContent,
-                        modifier = Modifier.widthIn(max = 152.dp),
-                        icon = KemsuIcon.Location, maxLines = Int.MAX_VALUE
+                        it, colors.roomContainer, colors.roomContent,
+                        modifier = Modifier.weight(1f, fill = false),
+                        icon = KemsuIcon.Location
                     )
                 }
             }
         }
         Text(
-            lesson.subject,
-            style = KemsuText.LessonTitle,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            lessonSubjectLabel(lesson.subject),
+            style = KemsuText.AgendaTitle
         )
+        if (room != null && badge != room && !isNamedSportsHall(room)) {
+            Text(room, color = palette.onSurfaceVariant, style = meta)
+        }
         lesson.teacherLabel(owner)?.let {
-            Row(horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap), verticalAlignment = Alignment.CenterVertically) {
-                KemsuLineIcon(KemsuIcon.Profile, Modifier.size(14.dp), palette.onSurfaceVariant)
-                Text(it, color = palette.onSurfaceVariant, style = meta)
+            Row(
+                Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                KemsuLineIcon(KemsuIcon.Profile, Modifier.size(16.dp), palette.onSurfaceVariant)
+                if (owner.kind == ScheduleKind.GROUP) {
+                    ParticipantLinks(it, ScheduleKind.TEACHER, onParticipantClick)
+                } else {
+                    Text(it, color = palette.onSurfaceVariant, style = meta)
+                }
             }
         }
         val groups = lesson.groupName?.takeIf(String::isNotBlank)
@@ -325,70 +328,24 @@ private fun LessonSummary(lesson: Lesson, owner: Choice) {
             Text(lesson.details, color = palette.onSurfaceVariant, style = meta)
         }
         if (owner.kind == ScheduleKind.TEACHER && groups != null) {
-            Text(groups, color = palette.onSurfaceVariant, style = meta)
+            ParticipantLinks(groups, ScheduleKind.GROUP, onParticipantClick)
         }
     }
 }
 
 @Composable
-private fun LessonSheet(
-    day: TimetableDay,
-    lesson: Lesson,
-    owner: Choice,
-    close: () -> Unit,
-    onParticipantClick: (ScheduleKind) -> Unit
-) {
-    val palette = MaterialTheme.colorScheme
-    KemsuBottomSheet(close) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            lesson.lessonType?.takeIf(String::isNotBlank)?.let { KemsuLessonBadge(it) }
-            Text(lesson.subject, Modifier.semantics { heading() }, style = KemsuText.DetailTitle)
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    formatScheduleDay(day.day, "d MMMM yyyy"),
-                    Modifier.weight(1f), color = palette.primary, style = KemsuText.BrandSubtitle
-                )
-                Text(lesson.time, Modifier.weight(1f), color = palette.primary,
-                    style = KemsuText.BrandSubtitle, textAlign = TextAlign.End)
+private fun ParticipantLinks(label: String, kind: ScheduleKind, open: (String, ScheduleKind) -> Unit) {
+    val names = remember(label) { label.participantNames().ifEmpty { listOf(label) } }
+    val links = TextLinkStyles(
+        style = SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.None)
+    )
+    val text = buildAnnotatedString {
+        names.forEachIndexed { index, name ->
+            if (index > 0) append(", ")
+            withLink(LinkAnnotation.Clickable(name, links) { open(name, kind) }) {
+                append(name)
             }
-            HorizontalDivider(color = palette.outlineVariant)
-            LessonSheetField("Аудитория", lesson.room?.takeIf(String::isNotBlank) ?: "Не указана")
-            val teachers = lesson.teacherLabel(owner)
-            LessonSheetField(
-                if (teachers?.participantNameKeys().orEmpty().size > 1) "Преподаватели" else "Преподаватель",
-                teachers ?: "Не указан",
-                onClick = if (owner.kind != ScheduleKind.TEACHER && !lesson.teacherName.isNullOrBlank()) {
-                    { onParticipantClick(ScheduleKind.TEACHER) }
-                } else null
-            )
-            lesson.groupName?.takeIf(String::isNotBlank)?.let { groups ->
-                LessonSheetField(
-                    if (groups.participantNameKeys().size > 1) "Совместно с группами" else "Группа",
-                    groups,
-                    onClick = if (owner.kind != ScheduleKind.GROUP) ({ onParticipantClick(ScheduleKind.GROUP) }) else null
-                )
-            }
-            lesson.wholeGroupLabel(owner)?.let { LessonSheetField("Состав занятия", it) }
         }
     }
-}
-
-@Composable
-private fun LessonSheetField(label: String, value: String, onClick: (() -> Unit)? = null) {
-    val palette = MaterialTheme.colorScheme
-    val modifier = if (onClick == null) Modifier else {
-        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .clickable(role = Role.Button, onClickLabel = "Открыть связанное расписание", onClick = onClick)
-    }
-    Column(modifier, verticalArrangement = Arrangement.Center) {
-        Text(label, color = palette.onSurfaceVariant, style = KemsuText.Badge)
-        Text(value, color = if (onClick == null) palette.onSurface else palette.primary, style = MaterialTheme.typography.labelMedium)
-    }
+    Text(text, style = KemsuText.AgendaMeta, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

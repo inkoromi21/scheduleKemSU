@@ -142,18 +142,18 @@ internal fun ScheduleAgendaSkeleton() {
     KemsuShimmer {
         Column(
             Modifier.semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate },
-            verticalArrangement = Arrangement.spacedBy(11.dp)
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             KemsuSkeleton(Modifier.width(136.dp).height(20.dp))
             repeat(3) {
                 KemsuLessonCard(type = null, progress = null, time = { SkeletonSlotTime() }, Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            KemsuSkeleton(Modifier.width(35.dp).height(KemsuDimensions.BadgeHeight), KemsuShape.Compact)
-                            KemsuSkeleton(Modifier.width(50.dp).height(KemsuDimensions.BadgeHeight), KemsuShape.Compact)
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(bottom = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            KemsuSkeleton(Modifier.width(42.dp).height(KemsuDimensions.AgendaBadgeHeight), KemsuShape.Compact)
+                            KemsuSkeleton(Modifier.width(60.dp).height(KemsuDimensions.AgendaBadgeHeight), KemsuShape.Compact)
                         }
-                        KemsuSkeleton(Modifier.fillMaxWidth(0.82f).height(18.dp))
-                        KemsuSkeleton(Modifier.fillMaxWidth(0.52f).height(12.dp))
+                        KemsuSkeleton(Modifier.fillMaxWidth(0.82f).height(21.dp))
+                        KemsuSkeleton(Modifier.fillMaxWidth(0.52f).height(19.dp))
                     }
                 }
             }
@@ -166,8 +166,8 @@ private fun SkeletonSlotTime() {
     Column(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        KemsuSkeleton(Modifier.fillMaxWidth(0.77f).height(12.dp))
-        KemsuSkeleton(Modifier.fillMaxWidth(0.66f).height(11.dp))
+        KemsuSkeleton(Modifier.fillMaxWidth(0.9f).height(16.dp))
+        KemsuSkeleton(Modifier.fillMaxWidth(0.78f).height(13.dp))
     }
 }
 

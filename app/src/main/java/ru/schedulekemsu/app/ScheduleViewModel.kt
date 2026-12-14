@@ -33,7 +33,6 @@ internal data class ScheduleDayRequest(val key: Pair<ScheduleKind, Int>, val wee
 
 internal data class PreviousSchedule(val choice: Choice?, val table: TimeTable?, val visit: ScheduleVisit?)
 
-internal data class RelatedScheduleOptions(val day: Int, val choices: List<Choice>)
 
 internal data class ScreenState(
     val cacheUsage: CacheUsage? = null,
@@ -74,7 +73,6 @@ internal data class ScreenState(
     val openedSchedule: Choice? = null,
     val scheduleVisit: ScheduleVisit? = null,
     val scheduleHistory: List<PreviousSchedule> = emptyList(),
-    val relatedScheduleOptions: RelatedScheduleOptions? = null,
     val directories: Map<Catalog, List<ScheduleDirectoryEntry>> = emptyMap(),
     val directoryLoading: Set<Catalog> = emptySet(),
     val directoryErrors: Map<Catalog, String> = emptyMap(),
@@ -131,7 +129,7 @@ internal data class ScreenState(
             accountType = session?.role, teacherName = session?.teacherName,
             profileStudies = null, profileStudiesLoading = false,
             schedule = null, openedSchedule = null, scheduleVisit = null, scheduleHistory = emptyList(),
-            relatedScheduleOptions = null, refreshErrors = emptySet(), dayLoadFailures = emptySet()
+            refreshErrors = emptySet(), dayLoadFailures = emptySet()
         )
     }
 
@@ -806,7 +804,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             if (section == ScheduleSection.OWN && !current.showScheduleSearch) closeSchedule()
             return
         }
-        screen.update { it.copy(section = section, relatedScheduleOptions = null) }
+        screen.update { it.copy(section = section) }
         if (section == ScheduleSection.PROFILE && profileRequest == null) refreshProfile()
     }
 
@@ -862,7 +860,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                                         scheduleHistory = emptyList(), scheduleVisit = null, directories = emptyMap(),
                                         directoryLoading = emptySet(), directoryErrors = emptyMap(),
                                         academicPeriod = null, observedWeeks = emptyMap(),
-                                        relatedScheduleOptions = null, profile = null, profileStudies = null, profileStudiesLoading = false,
+                                        profile = null, profileStudies = null, profileStudiesLoading = false,
                                         profileLoading = false, profileCacheReading = false, pendingProfileParts = emptySet(),
                                         refreshErrors = emptySet(), manualRefreshes = emptySet(), openingSchedules = emptySet(),
                                         dayLoadFailures = emptySet(), dayLoads = emptySet(),
@@ -1014,7 +1012,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
     fun openScheduleSearch() {
         val current = screen.value
         if (!current.hasSession || current.logoutPending || current.section != ScheduleSection.OWN) return
-        screen.update { it.copy(scheduleSearchVisible = true, relatedScheduleOptions = null) }
+        screen.update { it.copy(scheduleSearchVisible = true) }
         for (catalog in ScheduleSearchCategory.ALL.catalogs) {
             if (catalog !in current.directories && catalog !in current.directoryErrors) loadDirectory(catalog)
         }
@@ -1077,7 +1075,6 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             val restored = it.copy(
                 schedule = previous?.table, openedSchedule = previous?.choice, message = null,
                 scheduleVisit = previous?.visit, scheduleHistory = it.scheduleHistory.dropLast(1),
-                relatedScheduleOptions = null
             )
             if (previous == null || (previous.choice == null && previous.table == null)) {
                 restored.withSavedSchedules(if (restored.personalSchedules.isEmpty()) cachedSchedules else restored.saved)
@@ -1090,7 +1087,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             val previousOwn = it.scheduleHistory.firstOrNull { previous -> previous.choice == null }
             val own = it.copy(
                 openedSchedule = null, schedule = previousOwn?.table, message = null,
-                scheduleVisit = previousOwn?.visit, scheduleHistory = emptyList(), relatedScheduleOptions = null
+                scheduleVisit = previousOwn?.visit, scheduleHistory = emptyList()
             )
             if (previousOwn?.table != null) own
             else own.withSavedSchedules(if (own.personalSchedules.isEmpty()) cachedSchedules else own.saved)
@@ -1140,7 +1137,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         job.start()
     }
 
-    fun openLessonParticipant(source: Choice, lesson: Lesson, day: Int, kind: ScheduleKind) {
+    fun openLessonParticipant(source: Choice, name: String, day: Int, kind: ScheduleKind) {
         val origin = screen.value
         if (origin.visibleSchedule?.choice?.key != source.key || origin.logoutPending ||
             kind == ScheduleKind.ROOM || kind == source.kind
@@ -1148,14 +1145,14 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         participantLookup?.cancel()
         participantLookup = viewModelScope.launch {
             val choices = try {
-                val local = data.relatedSchedules(source, lesson, day, kind, origin.saved + cachedSchedules, origin.academicPeriod)
+                val local = data.relatedSchedules(name, kind, origin.saved + cachedSchedules)
                 if (local.isNotEmpty() || !connections.value.online ||
                     repository.authorization.value.phase.waitsForUser
                 ) local
                 else {
                     val catalog = if (kind == ScheduleKind.GROUP) Catalog.GROUPS else Catalog.TEACHERS
                     loadDirectory(catalog)?.join()
-                    data.relatedSchedules(source, lesson, day, kind, origin.saved + cachedSchedules, origin.academicPeriod)
+                    data.relatedSchedules(name, kind, origin.saved + cachedSchedules)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1166,20 +1163,13 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             if (current.logoutPending || current.scheduleSearchVisible || current.section != origin.section ||
                 current.scheduleVisit != origin.scheduleVisit || current.visibleSchedule?.choice?.key != source.key
             ) return@launch
-            val multipleParticipants = lesson.participantLabel(kind)?.participantNameKeys().orEmpty().size > 1
-            if (choices.size == 1 && !multipleParticipants) {
-                navigateToSchedule(choices.single(), day)
+            val target = choices.singleOrNull()
+            if (target != null) {
+                navigateToSchedule(target, day)
             } else {
-                screen.update { it.copy(relatedScheduleOptions = RelatedScheduleOptions(day, choices)) }
+                screen.update { it.copy(message = "Не удалось однозначно определить расписание для «$name».") }
             }
         }
-    }
-
-    fun closeRelatedScheduleOptions() = screen.update { it.copy(relatedScheduleOptions = null) }
-
-    fun chooseRelatedSchedule(choice: Choice) {
-        val options = screen.value.relatedScheduleOptions ?: return
-        if (choice in options.choices) navigateToSchedule(choice, options.day)
     }
 
     private fun navigateToSchedule(choice: Choice, day: Int? = null) {
@@ -1192,7 +1182,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         screen.update {
             it.copy(
                 openedSchedule = choice, schedule = snapshot, message = null, scheduleVisit = visit,
-                scheduleHistory = history, relatedScheduleOptions = null, scheduleSearchVisible = false,
+                scheduleHistory = history, scheduleSearchVisible = false,
                 dayLoadFailures = it.dayLoadFailures.filterNot { failure -> failure.key == choice.key }.toSet()
             )
         }

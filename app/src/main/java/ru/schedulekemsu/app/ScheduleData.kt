@@ -199,12 +199,16 @@ internal fun List<Lesson>.mergeTeacherDayLessons(weekNumber: Int?, parity: Week?
         }
     }
 
-internal fun Lesson.matchesRelatedLesson(other: Lesson): Boolean =
-    subject != "Занятие" && subject.participantNameKey() == other.subject.participantNameKey() &&
-        number == other.number && time.replace(scheduleWhitespace, "") == other.time.replace(scheduleWhitespace, "") &&
-        (room == null || other.room == null || room.participantNameKey() == other.room.participantNameKey()) &&
-        (lessonType == null || other.lessonType == null ||
-            lessonType.participantNameKey() == other.lessonType.participantNameKey())
+internal fun participantMatches(name: String, kind: ScheduleKind, choices: List<Choice>): List<Choice> {
+    val key = name.participantNameKey()
+    if (key.isBlank() || kind == ScheduleKind.ROOM) return emptyList()
+    // An abbreviated directory entry must not hide another teacher with the same initials.
+    val initials = if (kind == ScheduleKind.TEACHER) key.teacherInitialsKey(abbreviatedOnly = true) else null
+    return choices.asSequence().filter { it.kind == kind && it.id > 0 }
+        .distinctBy(Choice::id)
+        .filter { if (initials != null) it.name.teacherInitialsKey() == initials else it.name.participantNameKey() == key }
+        .toList()
+}
 
 internal data class ScheduleDay(val name: String, val lessons: List<Lesson>, val number: Int)
 

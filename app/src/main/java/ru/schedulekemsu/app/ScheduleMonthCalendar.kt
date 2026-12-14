@@ -106,18 +106,18 @@ private fun MonthDate(
 ) {
     val palette = MaterialTheme.colorScheme
     val container = when {
-        today -> palette.tertiaryContainer
         selected -> palette.secondaryContainer
+        today -> palette.tertiaryContainer
         hasLessons && inMonth -> palette.primaryContainer
         else -> Color.Transparent
     }
     val tint = when {
-        today -> palette.onTertiaryContainer
         selected -> palette.onSecondaryContainer
+        today -> palette.onTertiaryContainer
         !inMonth -> palette.onSurfaceVariant
         else -> palette.onSurface
     }
-    val selectedOutline = if (selected) Modifier.border(2.dp, tint, KemsuShape.Compact) else Modifier
+    val selectedOutline = if (selected && today) Modifier.border(2.dp, tint, KemsuShape.Compact) else Modifier
     Box(
         modifier.heightIn(min = 44.dp).clip(KemsuShape.Compact)
             .background(container).then(selectedOutline).selectable(selected, role = Role.Button, onClick = onClick)

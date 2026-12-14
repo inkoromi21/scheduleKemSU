@@ -262,7 +262,7 @@ internal fun KemsuBottomTab(
                 .background(if (selected) palette.primaryContainer else Color.Transparent),
             contentAlignment = Alignment.Center
         ) {
-            KemsuLineIcon(icon, tint = labelColor)
+            KemsuLineIcon(icon, Modifier.size(KemsuDimensions.NavIcon), tint = labelColor)
         }
         Text(
             title,

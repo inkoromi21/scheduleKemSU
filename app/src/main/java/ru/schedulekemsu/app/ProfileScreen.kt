@@ -246,7 +246,6 @@ private fun ProfileThemeSettings(state: ScreenState, model: ScheduleViewModel) {
             optionLabel = { it.label },
             onSelect = model::setTheme
         )
-        ProfileNote("Тема общая для всех аккаунтов на этом устройстве.")
         state.themeMessage?.let {
             Text(
                 it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },

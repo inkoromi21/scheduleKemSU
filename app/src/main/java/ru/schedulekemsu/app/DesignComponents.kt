@@ -22,21 +22,16 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,16 +43,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 
 @Composable
 internal fun KemsuButton(
@@ -239,15 +230,15 @@ internal fun KemsuCard(
 }
 
 @Composable
-internal fun KemsuLessonBadge(type: String, compact: Boolean = false) {
+internal fun KemsuLessonBadge(type: String) {
     val colors = LocalKemsuColors.current.forLesson(type)
-    val label = if (compact) when (type.trim().trimEnd('.').lowercase()) {
+    val label = when (type.trim().trimEnd('.').lowercase()) {
         "лекция", "лек" -> "Лек"
         "практика", "пр" -> "Пр"
         "лабораторная работа", "лаб" -> "Лаб"
         "курсовая работа" -> "Курс"
         else -> type
-    } else type
+    }
     KemsuBadge(label, colors.container, colors.content)
 }
 
@@ -257,17 +248,16 @@ internal fun KemsuBadge(
     background: Color,
     foreground: Color,
     modifier: Modifier = Modifier,
-    icon: KemsuIcon? = null,
-    maxLines: Int = 1
+    icon: KemsuIcon? = null
 ) {
     Surface(modifier, shape = KemsuShape.Compact, color = background, contentColor = foreground) {
         Row(
-            Modifier.heightIn(min = KemsuDimensions.BadgeHeight).padding(horizontal = 9.dp, vertical = 2.dp),
+            Modifier.heightIn(min = KemsuDimensions.AgendaBadgeHeight).padding(horizontal = 9.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            icon?.let { KemsuLineIcon(it, Modifier.size(13.dp)) }
-            Text(label, style = KemsuText.Badge, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+            icon?.let { KemsuLineIcon(it, Modifier.size(15.dp)) }
+            Text(label, style = KemsuText.AgendaBadge)
         }
     }
 }
@@ -283,14 +273,14 @@ internal fun KemsuLessonCard(
     val colors = LocalKemsuColors.current
     val accent = colors.forLesson(type).accent
     KemsuCard(modifier = modifier, contentPadding = PaddingValues(0.dp)) {
-        Box(Modifier.fillMaxWidth().drawBehind {
+        Box(Modifier.fillMaxWidth().heightIn(min = KemsuDimensions.AgendaMinHeight).drawBehind {
             if (progress != null) drawRect(colors.lessonProgress, size = Size(size.width * progress, size.height))
         }) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(KemsuDimensions.AgendaTimeWidth).padding(horizontal = 8.dp)) { time() }
                 Column(
-                    Modifier.weight(1f).padding(start = KemsuDimensions.AccentWidth + 8.dp, end = 8.dp)
-                        .padding(vertical = 8.dp),
+                    Modifier.weight(1f).align(Alignment.Top).padding(start = KemsuDimensions.AccentWidth + KemsuDimensions.AgendaInset, end = KemsuDimensions.AgendaInset)
+                        .padding(vertical = KemsuDimensions.AgendaInset),
                     content = content
                 )
             }
@@ -328,16 +318,16 @@ internal fun KemsuDayTile(
 ) {
     val palette = MaterialTheme.colorScheme
     val container = when {
-        today -> palette.tertiaryContainer
         selected -> palette.secondaryContainer
+        today -> palette.tertiaryContainer
         else -> palette.surfaceContainerLow
     }
     val content = when {
-        today -> palette.onTertiaryContainer
         selected -> palette.onSecondaryContainer
+        today -> palette.onTertiaryContainer
         else -> palette.onSurface
     }
-    val selectedOutline = if (selected) Modifier.border(2.dp, content, KemsuShape.Compact)
+    val selectedOutline = if (selected && today) Modifier.border(2.dp, content, KemsuShape.Compact)
         else Modifier
     Column(
         modifier.heightIn(min = KemsuDimensions.TouchTarget).clip(KemsuShape.Compact)
@@ -411,42 +401,4 @@ internal fun KemsuDialog(
         tonalElevation = 0.dp,
         properties = properties
     )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun KemsuBottomSheet(
-    onDismissRequest: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    val palette = MaterialTheme.colorScheme
-    ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = KemsuShape.Sheet,
-        containerColor = palette.surface,
-        contentColor = palette.onSurface,
-        tonalElevation = 0.dp,
-        scrimColor = palette.scrim.copy(alpha = 0.53f),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                width = 38.dp,
-                height = 4.dp,
-                color = palette.outlineVariant
-            )
-        }
-    ) {
-        val view = LocalView.current
-        SideEffect {
-            val window = (view.parent as? DialogWindowProvider)?.window
-            if (window != null) {
-                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
-            }
-        }
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = KemsuDimensions.FormInset)
-                .padding(bottom = KemsuDimensions.SectionGap),
-            content = content
-        )
-    }
 }

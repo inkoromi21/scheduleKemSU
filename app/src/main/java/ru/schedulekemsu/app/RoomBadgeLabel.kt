@@ -42,3 +42,10 @@ internal fun roomBadgeLabel(name: String): String {
     }
     return room
 }
+
+internal fun isNamedSportsHall(room: String) = namedSportsHall.matches(room.trim().replace(roomWhitespace, " "))
+
+private val trailingLessonMarker = Regex(""",\s*зан\.?$""", RegexOption.IGNORE_CASE)
+
+internal fun lessonSubjectLabel(subject: String): String =
+    subject.trim().replace(trailingLessonMarker, "").ifBlank { subject }

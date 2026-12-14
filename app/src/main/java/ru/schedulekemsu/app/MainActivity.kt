@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
             val theme by model.theme.collectAsStateWithLifecycle()
             val state by model.state.collectAsStateWithLifecycle()
             val showSchedule = state.hasSession && !state.logoutPending
-            ScheduleAppTheme(theme, lightHeader = showSchedule) {
+            ScheduleAppTheme(theme, hasHeader = showSchedule) {
                 SideEffect {
                     if (state.hasSession && !state.preparingSchedule) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

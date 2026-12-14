@@ -5,6 +5,13 @@ import org.junit.Test
 
 class RoomBadgeLabelTest {
     @Test
+    fun cleansOnlyTrailingLessonMarker() {
+        assertEquals("Безопасность жизнедеятельности", lessonSubjectLabel("Безопасность жизнедеятельности, зан"))
+        assertEquals("Дизайн, п/г 1", lessonSubjectLabel("Дизайн, п/г 1"))
+        assertEquals("Физика, занятие 2", lessonSubjectLabel("Физика, занятие 2"))
+    }
+
+    @Test
     fun keepsRoomNumbersWhenShorteningVenueNames() {
         assertEquals("7125 Спорт. зал «Барс»", roomBadgeLabel("7125 Спортивный зал \"Барс\""))
         assertEquals("Ауд. №2 КОКБ", roomBadgeLabel("Аудитория №2. Помещение для клинических занятий КОКБ"))
