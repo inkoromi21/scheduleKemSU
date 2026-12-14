@@ -229,7 +229,8 @@ private fun ScheduleContent(
     val pullState = rememberPullToRefreshState()
     val scheduleKey = refreshChoice?.key
     val refreshing = scheduleKey in state.manualRefreshes
-    val missingDay = refreshChoice != null && schedule?.lessonsOn(selectedDay, state.academicPeriod) == null
+    val afterSemester = state.academicPeriod?.let { selectedDay > it.lastDay } == true
+    val missingDay = !afterSemester && refreshChoice != null && schedule?.lessonsOn(selectedDay, state.academicPeriod) == null
     val dayLoadFailed = scheduleKey?.let { ScheduleDayRequest(it, mondayOf(selectedDay)) } in state.dayLoadFailures
     val checkingCache = scheduleKey in state.openingSchedules
     val loadingDay = scheduleKey in state.dayLoads
@@ -238,13 +239,13 @@ private fun ScheduleContent(
     val scheduleLoading = state.initialPersonalLoading ||
         (missingDay && (checkingCache || canLoadDay && (loadingDay || refreshing || !dayLoadFailed)))
     val loadedContentReveal = rememberLoadingReveal(scheduleLoading)
-    val refreshEnabled = state.hasSession && !state.offline && !state.busy && !state.cacheClearing && !state.logoutPending &&
+    val refreshEnabled = !afterSemester && state.hasSession && !state.offline && !state.busy && !state.cacheClearing && !state.logoutPending &&
         (if (refreshChoice == null) !state.personalSyncActive else !checkingCache && !loadingDay)
     LaunchedEffect(
-        scheduleKey, state.scheduleVisit, selectedDay, missingDay, canLoadDay, checkingCache,
+        scheduleKey, state.scheduleVisit, selectedDay, afterSemester, missingDay, canLoadDay, checkingCache,
         loadingDay, refreshing, dayLoadFailed
     ) {
-        if (!checkingCache && !loadingDay && !refreshing) {
+        if (!afterSemester && !checkingCache && !loadingDay && !refreshing) {
             refreshChoice?.let { model.ensureScheduleDay(it, selectedDay) }
         }
     }
