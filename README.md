@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/readme/hero.png" alt="Kemsu Schedule — Расписание КемГУ. Мобильное приложение для студентов и преподавателей." width="100%">
+  <img src="docs/readme/hero-v8.png" alt="Kemsu Schedule — Расписание КемГУ. Мобильное приложение для студентов и преподавателей." width="100%">
 </p>
 
 <p align="center">
