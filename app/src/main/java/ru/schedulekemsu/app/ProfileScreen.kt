@@ -3,7 +3,6 @@ package ru.schedulekemsu.app
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -77,16 +76,17 @@ internal fun ProfileContent(state: ScreenState, model: ScheduleViewModel) {
     val role = profile?.role ?: state.accountType
     val canShowStudies = state.accountType == AccountType.STUDENT && !state.cacheClearing && !state.logoutPending
     val studies = if (canShowStudies) state.profileStudies.orEmpty() else emptyList()
-    val waitingForName = name == null && (state.profileCacheReading || ProfileRequest.IDENTITY in pending)
-    val waitingForPhoto = photo.isNullOrBlank() &&
-        (state.profileCacheReading && profile == null || ProfileRequest.USER_INFO in pending)
+    val waitingForName = name == null && (state.profileLoading || state.profileCacheReading ||
+        ProfileRequest.IDENTITY in pending || state.profileMessage == null)
+    val waitingForPhoto = photo.isNullOrBlank() && state.profileMessage == null &&
+        (state.profileLoading || state.profileCacheReading || ProfileRequest.USER_INFO in pending)
     val loadingStudies = canShowStudies && (state.profileStudies == null || state.profileStudiesLoading ||
         ProfileRequest.OWN_GROUPS in pending ||
         state.personalSyncActive && !state.offline && !state.authorization.phase.waitsForUser)
-    val waitingForFields = when (role) {
+    val waitingForFields = state.profileMessage == null && when (role) {
         AccountType.STUDENT -> studies.isEmpty() && loadingStudies
-        AccountType.TEACHER -> departments.isEmpty() && ProfileRequest.EMPLOYEE_INFO in pending
-        null -> false
+        AccountType.TEACHER -> departments.isEmpty() && (state.profileLoading || ProfileRequest.EMPLOYEE_INFO in pending)
+        null -> state.profileLoading
     }
     val loadingInstitute = studies.any { it.institute.isNullOrBlank() } &&
         (loadingStudies || Catalog.GROUPS in state.directoryLoading)
@@ -97,6 +97,9 @@ internal fun ProfileContent(state: ScreenState, model: ScheduleViewModel) {
     KemsuShimmer(active = showSkeleton) {
         KemsuCard(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap)) {
             state.profileMessage?.let { ProfileNote(it, announce = true) }
+            if (state.profileRetryable) {
+                KemsuButton("Повторить", model::retryProfile, Modifier.fillMaxWidth(), enabled = !state.profileLoading)
+            }
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap),
@@ -110,7 +113,7 @@ internal fun ProfileContent(state: ScreenState, model: ScheduleViewModel) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap)) {
                     if (waitingForName) {
                         KemsuSkeleton(Modifier.fillMaxWidth(0.9f).height(20.dp))
-                    } else {
+                    } else if (name != null || state.profileMessage == null) {
                         Box(revealName) { ProfileHeading(name ?: "Данные аккаунта") }
                     }
                     val roleLabel = when (role) {
@@ -268,18 +271,21 @@ private fun ProfileLogout(state: ScreenState, logout: () -> Unit) {
             onDismissRequest = { confirmation = false },
             title = { Text("Выйти из аккаунта?") },
             text = {
-                Text(
-                    "Локальные данные аккаунта будут удалены с устройства. Для повторного доступа к личному расписанию потребуется вход в ЭИОС. Общая тема оформления сохранится.",
-                    Modifier.verticalScroll(rememberScrollState())
-                )
+                Text("Для доступа к расписанию потребуется вход в ЭИОС")
             },
             confirmButton = {
-                KemsuButton("Выйти", {
-                    confirmation = false
-                    logout()
-                }, enabled = enabled, destructive = true)
-            },
-            dismissButton = { KemsuButton("Отмена", { confirmation = false }, secondary = true) }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    KemsuButton("Отмена", { confirmation = false }, secondary = true)
+                    KemsuButton("Выйти", {
+                        confirmation = false
+                        logout()
+                    }, enabled = enabled, destructive = true)
+                }
+            }
         )
     }
 }

@@ -38,7 +38,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
@@ -100,11 +102,22 @@ internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
             var selectedDay by rememberSaveable {
                 mutableIntStateOf(state.scheduleVisit?.selectedDay ?: kemerovoDay())
             }
-            val firstDay by rememberSaveable {
+            var firstDay by rememberSaveable {
                 mutableIntStateOf(mondayOf(selectedDay) - SCHEDULE_DAYS_BEFORE_ANCHOR)
             }
             val daysState = rememberLazyListState(initialFirstVisibleItemIndex = SCHEDULE_DAYS_BEFORE_ANCHOR)
             val listState = rememberLazyListState()
+            val scope = rememberCoroutineScope()
+            val today = kemerovoDay()
+            val refreshToday = {
+                selectedDay = today
+                firstDay = mondayOf(today) - SCHEDULE_DAYS_BEFORE_ANCHOR
+                scope.launch {
+                    daysState.scrollToItem(SCHEDULE_DAYS_BEFORE_ANCHOR)
+                    listState.scrollToItem(0)
+                }
+                model.refreshVisibleSchedule(today, missingDay = false)
+            }
             if (state.showScheduleSearch) {
                 BackHandler(onBack = model::closeScheduleSearch)
                 ScheduleDirectory(state, model, contentModifier, directory) { choice ->
@@ -118,6 +131,7 @@ internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
                     daysState = daysState,
                     listState = listState,
                     firstDay = firstDay,
+                    onManualRefresh = refreshToday,
                     onReturnToOwn = {
                         searchSession++
                         model.returnToOwnSchedule()
@@ -221,6 +235,7 @@ private fun ScheduleContent(
     daysState: LazyListState,
     listState: LazyListState,
     firstDay: Int,
+    onManualRefresh: () -> Unit,
     onReturnToOwn: () -> Unit
 ) {
     val opened = state.openedSchedule
@@ -260,7 +275,7 @@ private fun ScheduleContent(
             state = pullState,
             isRefreshing = refreshing,
             enabled = refreshEnabled,
-            onRefresh = { model.refreshVisibleSchedule(selectedDay, missingDay) }
+            onRefresh = onManualRefresh
         )
     ) {
         val hasTimetable = schedule != null && !missingDay
@@ -293,7 +308,7 @@ private fun ScheduleContent(
                                 else "Не удалось загрузить расписание на выбранную дату."
                             Text(state.message ?: problem)
                             TextButton(
-                                { model.refreshVisibleSchedule(selectedDay, missingDay = true) },
+                                onManualRefresh,
                                 enabled = refreshEnabled
                             ) { Text("Повторить загрузку") }
                         }
@@ -313,6 +328,8 @@ private fun ScheduleContent(
                                 daysState = daysState,
                                 firstDay = firstDay,
                                 selectedSubgroup = selectedSubgroup,
+                                failed = dayLoadFailed,
+                                onRetry = { model.refreshVisibleSchedule(selectedDay, missingDay = true) },
                                 modifier = Modifier.heightIn(min = timetableMinHeight),
                                 header = {
                                     opened?.let {
@@ -366,7 +383,7 @@ private fun ScheduleContent(
 private fun ScheduleStatus(state: ScreenState) {
     val auth = state.authorization
     val key = state.refreshableSchedule?.key
-    val refreshing = key in state.manualRefreshes
+    val refreshing = key in state.manualRefreshes || key in state.dayLoads || state.personalSyncActive
     val problem = when {
         auth.phase.canOpenRecovery -> null
         auth.phase == EiosAuthPhase.PASSWORD_REQUIRED ->
@@ -375,9 +392,9 @@ private fun ScheduleStatus(state: ScreenState) {
         state.offline || auth.problem == EiosAuthProblem.OFFLINE ->
             if (state.visibleSchedule == null) "Нет интернета. Сохранённого расписания нет."
             else "Нет интернета. Показаны сохранённые данные."
-        auth.problem == EiosAuthProblem.SERVICE_UNAVAILABLE ->
-            if (state.visibleSchedule == null) "ЭИОС временно недоступна."
-            else "ЭИОС временно недоступна. Показаны сохранённые данные."
+        auth.problem == EiosAuthProblem.SERVICE_UNAVAILABLE && state.visibleSchedule == null ->
+            "ЭИОС временно недоступна."
+        auth.problem == EiosAuthProblem.SERVICE_UNAVAILABLE -> null
         key in state.refreshErrors ->
             if (state.visibleSchedule == null) "Не удалось загрузить расписание."
             else "Не удалось обновить расписание. Показаны последние успешно полученные данные."

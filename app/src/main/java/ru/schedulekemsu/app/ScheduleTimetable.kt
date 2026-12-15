@@ -53,7 +53,8 @@ private const val SCHEDULE_DAY_COUNT = SCHEDULE_DAYS_BEFORE_ANCHOR * 2 + 7
 private data class TimetableDay(
     val day: Int,
     val data: ScheduleDayData?,
-    val lessons: List<Lesson>
+    val lessons: List<Lesson>,
+    val failed: Boolean = false
 )
 
 private fun TimeTable.presentationDay(day: Int, period: AcademicPeriod?, subgroup: Int?): TimetableDay {
@@ -79,10 +80,12 @@ internal fun ScheduleTimetable(
     modifier: Modifier,
     header: @Composable () -> Unit,
     status: @Composable () -> Unit,
+    failed: Boolean,
+    onRetry: () -> Unit,
     onParticipantClick: (String, Int, ScheduleKind) -> Unit
 ) {
-    val selected = remember(schedule, selectedDay, activePeriod, selectedSubgroup) {
-        schedule.presentationDay(selectedDay, activePeriod, selectedSubgroup)
+    val selected = remember(schedule, selectedDay, activePeriod, selectedSubgroup, failed) {
+        schedule.presentationDay(selectedDay, activePeriod, selectedSubgroup).copy(failed = failed)
     }
     val academicWeek = remember(schedule, selectedDay, activePeriod, observedWeeks) {
         schedule.academicWeekOn(selectedDay, activePeriod, observedWeeks)
@@ -94,7 +97,7 @@ internal fun ScheduleTimetable(
             status()
         }
         Spacer(Modifier.height(11.dp))
-        DayAgenda(selected, academicWeek, schedule.choice) { name, kind ->
+        DayAgenda(selected.copy(failed = failed), academicWeek, schedule.choice, onRetry) { name, kind ->
             onParticipantClick(name, selected.day, kind)
         }
     }
@@ -133,11 +136,16 @@ internal fun ScheduleWeekDays(
 }
 
 @Composable
-private fun ColumnScope.DayAgenda(day: TimetableDay, academicWeek: ObservedAcademicWeek?, owner: Choice, onParticipantClick: (String, ScheduleKind) -> Unit) {
+private fun ColumnScope.DayAgenda(
+    day: TimetableDay,
+    academicWeek: ObservedAcademicWeek?,
+    owner: Choice,
+    onRetry: () -> Unit,
+    onParticipantClick: (String, ScheduleKind) -> Unit
+) {
     val palette = MaterialTheme.colorScheme
     val grouped = remember(day) { day.lessons.groupBy(Lesson::number) }
     val slots = remember(day) { day.data?.agendaSlotTimes(day.day, grouped.keys).orEmpty() }
-    val firstLessonNumber = grouped.keys.minOrNull()
     Column(Modifier.fillMaxWidth()) {
         Text(
             formatScheduleDay(day.day, "EEEE, d MMMM").replaceFirstChar { it.uppercase() },
@@ -157,6 +165,16 @@ private fun ColumnScope.DayAgenda(day: TimetableDay, academicWeek: ObservedAcade
         }
     }
     when {
+        day.lessons.isEmpty() && day.failed && day.data == null -> {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Не удалось загрузить расписание на эту дату.", color = palette.onSurfaceVariant)
+                TextButton(onClick = onRetry) { Text("Повторить загрузку") }
+            }
+        }
         day.lessons.isEmpty() -> {
             // Split the space left below the day heading without shrinking the illustration.
             Spacer(Modifier.weight(1f))
@@ -203,7 +221,7 @@ private fun ColumnScope.DayAgenda(day: TimetableDay, academicWeek: ObservedAcade
                 for ((number, time) in slots) {
                     val lessons = grouped[number].orEmpty()
                     if (lessons.isEmpty()) {
-                        FreePeriodCard(time, isWindow = firstLessonNumber != null && number > firstLessonNumber)
+                        FreePeriodCard(time)
                     }
                     for (lesson in lessons) {
                         val lessonTime = lesson.time.takeIf(String::isNotBlank) ?: time
@@ -225,7 +243,7 @@ private fun ColumnScope.DayAgenda(day: TimetableDay, academicWeek: ObservedAcade
 }
 
 @Composable
-private fun FreePeriodCard(time: String?, isWindow: Boolean) {
+private fun FreePeriodCard(time: String?) {
     val palette = MaterialTheme.colorScheme
     KemsuCard(
         Modifier.fillMaxWidth().heightIn(min = 39.dp),
@@ -244,9 +262,6 @@ private fun FreePeriodCard(time: String?, isWindow: Boolean) {
                     style = KemsuText.Meta,
                     color = palette.onSurfaceVariant
                 )
-            }
-            if (isWindow) {
-                Text("Окно", color = palette.onSurfaceVariant, style = KemsuText.Meta)
             }
         }
     }
@@ -267,7 +282,8 @@ private fun Lesson.wholeGroupLabel(owner: Choice): String? =
     "Вся группа".takeIf { audience == LessonAudience.WholeGroup && owner.kind == ScheduleKind.GROUP }
 
 private fun Lesson.teacherLabel(owner: Choice): String? =
-    teacherName?.takeIf(String::isNotBlank) ?: owner.name.takeIf { owner.kind == ScheduleKind.TEACHER }
+    (teacherName?.takeIf(String::isNotBlank) ?: owner.name.takeIf { owner.kind == ScheduleKind.TEACHER })
+        ?.let { if (owner.kind == ScheduleKind.TEACHER) it.abbreviatedTeacherName() else it }
 
 @Composable
 private fun LessonSummary(lesson: Lesson, owner: Choice, onParticipantClick: (String, ScheduleKind) -> Unit) {
@@ -303,7 +319,9 @@ private fun LessonSummary(lesson: Lesson, owner: Choice, onParticipantClick: (St
         if (room != null && badge != room && !isNamedSportsHall(room)) {
             Text(room, color = palette.onSurfaceVariant, style = meta)
         }
-        lesson.teacherLabel(owner)?.let {
+        lesson.teacherLabel(owner)?.let { displayName ->
+            val sourceName = teacherName?.takeIf(String::isNotBlank)
+                ?: owner.name.takeIf { owner.kind == ScheduleKind.TEACHER }
             Row(
                 Modifier.padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap),
@@ -311,9 +329,9 @@ private fun LessonSummary(lesson: Lesson, owner: Choice, onParticipantClick: (St
             ) {
                 KemsuLineIcon(KemsuIcon.Profile, Modifier.size(16.dp), palette.onSurfaceVariant)
                 if (owner.kind == ScheduleKind.GROUP) {
-                    ParticipantLinks(it, ScheduleKind.TEACHER, onParticipantClick)
+                    ParticipantLinks(sourceName ?: displayName, ScheduleKind.TEACHER, onParticipantClick)
                 } else {
-                    Text(it, color = palette.onSurfaceVariant, style = meta)
+                    Text(displayName, color = palette.onSurfaceVariant, style = meta)
                 }
             }
         }

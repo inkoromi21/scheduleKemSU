@@ -162,6 +162,11 @@ internal fun String.participantNameKey(): String = Normalizer.normalize(this, No
 internal fun String.participantNames(): List<String> =
     split(participantSeparator).map(String::trim).filter(String::isNotBlank)
 
+internal fun String.abbreviatedTeacherName(): String {
+    val parts = trim().split(scheduleWhitespace).filter(String::isNotBlank)
+    return if (parts.size == 3) "${parts[0]} ${parts[1].first()}. ${parts[2].first()}." else this
+}
+
 internal fun String.teacherInitialsKey(abbreviatedOnly: Boolean = false): String? {
     val parts = participantNameKey().replace(".", " ").trim().split(scheduleWhitespace)
     if (parts.size != 3 || parts.any { it.isBlank() } ||

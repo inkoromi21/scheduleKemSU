@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,11 +53,24 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal enum class ScheduleSearchCategory(val title: String, val catalogs: List<Catalog>) {
-    ALL("Все", listOf(Catalog.TEACHERS, Catalog.GROUPS)),
-    TEACHERS("Преподаватели", listOf(Catalog.TEACHERS)),
-    GROUPS("Группы", listOf(Catalog.GROUPS))
+internal enum class ScheduleSearchCategory(val title: String, val catalog: Catalog) {
+    ALL("Все", Catalog.TEACHERS),
+    TEACHERS("Преподаватели", Catalog.TEACHERS),
+    GROUPS("Группы", Catalog.GROUPS)
 }
+
+private val searchCategories = listOf(ScheduleSearchCategory.TEACHERS, ScheduleSearchCategory.GROUPS)
+private val searchCategorySaver = Saver<MutableState<ScheduleSearchCategory>, Any>(
+    save = { it.value.name },
+    restore = { saved ->
+        val name = when (saved) {
+            is ScheduleSearchCategory -> saved.name
+            is String -> saved
+            else -> ""
+        }
+        mutableStateOf(if (name == ScheduleSearchCategory.GROUPS.name) ScheduleSearchCategory.GROUPS else ScheduleSearchCategory.TEACHERS)
+    }
+)
 
 internal data class DirectoryMatches(
     val catalog: Catalog,
@@ -67,7 +83,7 @@ internal fun directoryMatches(
     category: ScheduleSearchCategory,
     query: String
 ): List<DirectoryMatches> {
-    return category.catalogs.mapNotNull { catalog ->
+    return listOf(category.catalog).mapNotNull { catalog ->
         val entries = directories[catalog].orEmpty().filter { query.isBlank() || it.choice.matchesNameQuery(query) }
         if (entries.isEmpty()) return@mapNotNull null
         if (catalog == Catalog.TEACHERS) {
@@ -94,7 +110,7 @@ internal class DirectoryState(
 @Composable
 internal fun rememberDirectoryState(): DirectoryState {
     val query = rememberSaveable { mutableStateOf("") }
-    val category = rememberSaveable { mutableStateOf(ScheduleSearchCategory.ALL) }
+    val category = rememberSaveable(saver = searchCategorySaver) { mutableStateOf(ScheduleSearchCategory.TEACHERS) }
     val expanded = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val collapsed = rememberSaveable(query.value, category.value) { mutableStateOf(arrayListOf<String>()) }
     val list = rememberLazyListState()
@@ -125,9 +141,9 @@ internal fun ScheduleDirectory(
     }
 
     val offline = state.offline || state.authorization.problem == EiosAuthProblem.OFFLINE
-    val hasEntries = category.catalogs.any { !directories[it].isNullOrEmpty() }
-    val pending = category.catalogs.any { it in state.directoryLoading && directories[it].isNullOrEmpty() }
-    val failed = category.catalogs.any { it in state.directoryErrors }
+    val hasEntries = !directories[category.catalog].isNullOrEmpty()
+    val pending = category.catalog in state.directoryLoading && !hasEntries
+    val failed = category.catalog in state.directoryErrors
     val needsAuth = state.authorization.phase.waitsForUser
     val showSkeleton = pending && !offline && !needsAuth
     val choose: (Choice) -> Unit = {
@@ -150,16 +166,11 @@ internal fun ScheduleDirectory(
                 Modifier.fillMaxWidth().selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)
             ) {
-                for (option in ScheduleSearchCategory.entries) {
-                    val weight = when (option) {
-                        ScheduleSearchCategory.ALL -> 0.65f
-                        ScheduleSearchCategory.TEACHERS -> 1.65f
-                        ScheduleSearchCategory.GROUPS -> 1f
-                    }
+                for (option in searchCategories) {
                     val selected = option == category
                     val palette = MaterialTheme.colorScheme
                     Surface(
-                        Modifier.weight(weight),
+                        Modifier.weight(1f),
                         shape = KemsuShape.Compact,
                         color = if (selected) palette.secondaryContainer else palette.surfaceContainerLow,
                         contentColor = if (selected) palette.onSecondaryContainer else palette.onSurface
@@ -203,15 +214,6 @@ internal fun ScheduleDirectory(
                 }
 
                 for (section in results.orEmpty()) {
-                    if (category == ScheduleSearchCategory.ALL) {
-                        item(key = section.catalog.name) {
-                            Text(
-                                if (section.catalog == Catalog.TEACHERS) "Преподаватели" else "Группы",
-                                Modifier.padding(top = 4.dp).semantics { heading() },
-                                style = KemsuText.DayHeading
-                            )
-                        }
-                    }
                     items(section.flat, key = { "teacher:" + it.choice.id }) { entry ->
                         DirectoryEntry(entry, query, showInstitute = true, onChoose = choose)
                     }
@@ -268,16 +270,14 @@ private fun DirectorySearch(
     search: (String) -> Unit,
     clearFocus: () -> Unit
 ) {
-    val label = when (category) {
-        ScheduleSearchCategory.ALL -> "Группа или фамилия"
-        ScheduleSearchCategory.TEACHERS -> "Фамилия преподавателя"
-        ScheduleSearchCategory.GROUPS -> "Название группы"
-    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
     KemsuTextField(
         query,
         search,
         Modifier.fillMaxWidth(),
-        label = { Text(label) },
+        interactionSource = interactionSource,
+        placeholder = { if (query.isEmpty() && !focused) Text("Группа или фамилия") },
         leadingIcon = { KemsuLineIcon(KemsuIcon.Search) },
         trailingIcon = if (query.isBlank()) null else {
             { KemsuIconButton(KemsuIcon.Close, "Очистить поиск", { search("") }) }

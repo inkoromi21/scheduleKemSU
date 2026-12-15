@@ -30,7 +30,7 @@ internal data class EiosAuthState(
         }
 }
 
-internal class EiosAuthFailure(
+internal open class EiosAuthFailure(
     val problem: EiosAuthProblem,
     message: String = problem.message
 ) : EiosSessionUnavailable(message)

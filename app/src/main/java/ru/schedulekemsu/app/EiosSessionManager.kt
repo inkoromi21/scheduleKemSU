@@ -21,6 +21,16 @@ import kotlin.time.TimeSource
 
 internal open class EiosError(message: String) : Exception(message)
 
+internal class EiosTransientFailure(val retryAfter: String? = null) : EiosAuthFailure(EiosAuthProblem.SERVICE_UNAVAILABLE)
+
+internal class EiosInvalidResponse : EiosError("ЭИОС вернула некорректный ответ.")
+
+internal class EiosConnectionSecurityFailure(cause: Throwable) : EiosError(
+    "Не удалось установить защищённое соединение с ЭИОС."
+) {
+    init { initCause(cause) }
+}
+
 internal open class EiosSessionUnavailable(
     message: String = "Не удалось получить расписание из ЭИОС. Попробуйте позже."
 ) : EiosError(message)
@@ -207,9 +217,14 @@ internal class EiosSessionManager(
         val diagnostic = ProfileDiagnostics.request(path)
         diagnostic?.let { ProfileDiagnostics.log(it.label, "read_start") }
         val body = request {
-            checkNotNull(authorized(path, query)).also { reply ->
-                diagnostic?.let { ProfileDiagnostics.log(it.label, "parsed_body=${reply.body != null}") }
+            val reply = authorized(path, query) ?: throw EiosInvalidResponse()
+            when {
+                reply.isServiceUnavailable() -> throw EiosTransientFailure(reply.retryAfter)
+                reply.status !in 200..299 -> throw EiosError("ЭИОС вернула ошибку расписания (HTTP ${reply.status}).")
             }
+            reply.body?.also {
+                diagnostic?.let { ProfileDiagnostics.log(it.label, "parsed_body=true") }
+            } ?: throw EiosInvalidResponse()
         }
         if (body.flag("success") == false) {
             diagnostic?.let { ProfileDiagnostics.log(it.label, "api_rejected") }
@@ -288,16 +303,14 @@ internal class EiosSessionManager(
             val updated = renew(current, resolveProfile)
             recoveryFailure = null
             return updated
+        } catch (error: EiosTransientFailure) {
+            throw error
         } catch (error: EiosSessionUnavailable) {
             recoveryFailure = RecoveryFailure(current.account, error)
             throw error
         } catch (error: AuthStorageUnavailable) {
             recoveryFailure = RecoveryFailure(current.account, error)
             throw error
-        } catch (_: EiosError) {
-            val unavailable = EiosAuthFailure(EiosAuthProblem.SERVICE_UNAVAILABLE)
-            recoveryFailure = RecoveryFailure(current.account, unavailable)
-            throw unavailable
         }
     }
 
@@ -370,7 +383,10 @@ internal class EiosSessionManager(
             put("refreshToken", refresh)
         })
         if (response.status in setOf(400, 401, 403, 404, 405, 501)) return null
-        if (response.status !in 200..299) throw EiosAuthFailure(EiosAuthProblem.SERVICE_UNAVAILABLE)
+        if (response.status !in 200..299) {
+            if (response.isServiceUnavailable()) throw EiosTransientFailure(response.retryAfter)
+            throw EiosError("ЭИОС не обновила сессию (HTTP ${response.status}).")
+        }
         val body = response.body ?: return null
         if (body.flag("success") == false) return null
         val nextAccess = body.text("accessToken")?.takeIf { it.isNotBlank() && !it.isExpiredJwt() } ?: return null
@@ -515,7 +531,7 @@ internal class EiosSessionManager(
 
 private fun EiosReply.hasExpiredToken() = status == 401 && body?.text("message") == "jwt expired"
 
-private fun EiosReply.isServiceUnavailable() = status == 429 || status in 500..599
+private fun EiosReply.isServiceUnavailable() = status == 408 || status == 429 || status in 500..599
 
 private fun String.isExpiredJwt(): Boolean {
     val payload = split('.', limit = 3).takeIf { it.size == 3 }?.get(1)?.decodeBase64() ?: return false

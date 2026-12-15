@@ -7,17 +7,24 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
+import java.io.IOException
+import java.net.ProtocolException
+import java.security.cert.CertificateException
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.SSLException
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
@@ -99,7 +106,9 @@ internal class ScheduleRepository(
     var session: Session?
         get() = auth.session
         set(value) {
-            if (auth.session?.login != value?.login) {
+            if (auth.session?.let { Triple(it.login, it.role, it.teacherName) } !=
+                value?.let { Triple(it.login, it.role, it.teacherName) }
+            ) {
                 ownGroups = emptyList()
                 resetRequestScope()
             }
@@ -267,20 +276,18 @@ internal class ScheduleRepository(
     ): List<TimeTable> = withContext(ScheduleReadBatch()) {
         restoreSession()
         val previous = session ?: return@withContext emptyList()
-        val groups = if (previous.role != AccountType.TEACHER) scheduleOrNull { catalog(Catalog.OWN) }.orEmpty()
+        val groups = if (previous.role != AccountType.TEACHER) catalog(Catalog.OWN)
             else emptyList()
         val current = session ?: return@withContext emptyList()
         // Legacy sessions may have valid tokens but no saved profile or password.
         val account = if (groups.isNotEmpty()) auth.recognizeStudent(current) else current
-        val own = scheduleOrNull {
-            when (account.role) {
-                AccountType.STUDENT -> groups
-                AccountType.TEACHER -> account.teacherName?.let { name ->
-                    listOfNotNull(catalog(Catalog.TEACHERS).findTeacher(name))
-                }.orEmpty()
-                null -> emptyList()
-            }
-        }.orEmpty()
+        val own = when (account.role) {
+            AccountType.STUDENT -> groups
+            AccountType.TEACHER -> account.teacherName?.let { name ->
+                listOfNotNull(catalog(Catalog.TEACHERS).findTeacher(name))
+            }.orEmpty()
+            null -> emptyList()
+        }
         // A catalog request may have renewed the session and received a different profile.
         val browsed = selected?.takeIf {
             account.role == AccountType.STUDENT && (it.kind == ScheduleKind.GROUP || it.kind == ScheduleKind.TEACHER)
@@ -390,15 +397,7 @@ internal class ScheduleRepository(
         }
     }
 
-    private suspend fun <T> scheduleOrNull(action: suspend () -> T): T? = try {
-        action()
-    } catch (error: EiosSessionUnavailable) {
-        throw error
-    } catch (_: EiosError) {
-        null
-    } catch (_: SerializationException) {
-        null
-    }
+    private suspend fun <T> scheduleOrNull(action: suspend () -> T): T? = action()
 
     private suspend fun read(method: String, query: Map<String, Int> = emptyMap()): JsonObject {
         val batch = currentCoroutineContext()[ScheduleReadBatch]
@@ -425,24 +424,48 @@ internal class ScheduleRepository(
                 }
             }
             try {
-                val recent = startedAt?.let { start ->
+                var result = startedAt?.let { start ->
                     synchronized(recentResponses) {
                         recentResponses[key]?.takeIf { it.at - start >= 0 }?.response
                     }
                 }
-                val result = recent ?: ScheduleResponse(
-                    auth.read("/api/schedule/integration/$method", query), System.currentTimeMillis()
-                ).also {
+                if (result == null) {
+                    for (attempt in 0..MAX_TRANSIENT_RETRIES) {
+                        if (epoch !== requestEpoch) throw EiosSessionUnavailable()
+                        try {
+                            result = ScheduleResponse(
+                                auth.read("/api/schedule/integration/$method", query), System.currentTimeMillis()
+                            )
+                            break
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: EiosInvalidResponse) {
+                            if (attempt == MAX_TRANSIENT_RETRIES) throw error
+                            delay(TRANSIENT_RETRY_DELAYS_MS[attempt])
+                        } catch (error: EiosTransientFailure) {
+                            if (attempt == MAX_TRANSIENT_RETRIES) throw error
+                            delay(retryDelayMillis(attempt, error.retryAfter))
+                        } catch (error: EiosAuthFailure) {
+                            if (error.problem != EiosAuthProblem.SERVICE_UNAVAILABLE || attempt == MAX_TRANSIENT_RETRIES) throw error
+                            delay(TRANSIENT_RETRY_DELAYS_MS[attempt])
+                        } catch (error: EiosError) {
+                            throw error
+                        } catch (error: Exception) {
+                            if (attempt == MAX_TRANSIENT_RETRIES || !error.isTransientTransportFailure()) throw error
+                            delay(TRANSIENT_RETRY_DELAYS_MS[attempt])
+                        }
+                    }
+                    val completed = checkNotNull(result)
                     if (method in sharedScheduleMethods) synchronized(recentResponses) {
                         if (requestEpoch === epoch) {
                             recentResponses.remove(key)
-                            recentResponses[key] = RecentResponse(System.nanoTime(), it)
+                            recentResponses[key] = RecentResponse(System.nanoTime(), completed)
                             if (recentResponses.size > 24) recentResponses.remove(recentResponses.keys.first())
                         }
                     }
                 }
-                response.complete(result)
-                return result
+                response.complete(checkNotNull(result))
+                return checkNotNull(result)
             } catch (error: Throwable) {
                 requests.remove(key, response)
                 response.completeExceptionally(error)
@@ -455,6 +478,43 @@ internal class ScheduleRepository(
 
     private companion object {
         const val DIRECTORY_MAX_AGE = 24 * 60 * 60 * 1000L
+        const val MAX_TRANSIENT_RETRIES = 2
+        const val MAX_RETRY_AFTER_MS = 10_000L
+        val TRANSIENT_RETRY_DELAYS_MS = longArrayOf(350, 900)
+
+        fun Throwable.isTransientTransportFailure(): Boolean {
+            if (this is CancellationException || this is EiosConnectionSecurityFailure || this is EiosInvalidResponse) return false
+            val causes = generateSequence(this) { it.cause }.toList()
+            if (causes.any {
+                    it is CancellationException || it is SSLException || it is CertificateException ||
+                        it is ProtocolException || it is EiosConnectionSecurityFailure
+                }
+            ) return false
+            return causes.any { it is IOException }
+        }
+
+        fun retryDelayMillis(attempt: Int, retryAfter: String?): Long {
+            val fallback = TRANSIENT_RETRY_DELAYS_MS[attempt]
+            val value = retryAfter?.trim()?.takeIf(String::isNotEmpty) ?: return fallback
+            value.toLongOrNull()?.let { seconds ->
+                if (seconds < 0) return fallback
+                val wait = if (seconds > MAX_RETRY_AFTER_MS / 1_000L) MAX_RETRY_AFTER_MS + 1 else seconds * 1_000L
+                return boundedRetryAfter(wait)
+            }
+            val parsed = runCatching { 
+                val formatter = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply {
+                    isLenient = false
+                    timeZone = TimeZone.getTimeZone("GMT")
+                }
+                formatter.parse(value)?.time
+            }.getOrNull() ?: return fallback
+            return boundedRetryAfter(parsed - System.currentTimeMillis())
+        }
+
+        fun boundedRetryAfter(waitMillis: Long): Long =
+            if (waitMillis > MAX_RETRY_AFTER_MS) throw EiosError("ЭИОС запросила слишком долгую паузу перед повтором. Попробуйте позже.")
+            else waitMillis.coerceAtLeast(0L)
+
         val sharedScheduleMethods = setOf(
             "currentDayInfo", "weekList", "getGroupSheduleTable", "prepSheduleTable", "auditorSchedule",
             "facultyList", "groupList", "teacherList", "scheduleAuditorList"

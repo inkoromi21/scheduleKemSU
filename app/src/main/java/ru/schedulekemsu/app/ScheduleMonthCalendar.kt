@@ -105,15 +105,16 @@ private fun MonthDate(
     onClick: () -> Unit, modifier: Modifier
 ) {
     val palette = MaterialTheme.colorScheme
+    val colors = LocalKemsuColors.current
     val container = when {
         selected -> palette.secondaryContainer
-        today -> palette.tertiaryContainer
+        today -> colors.todayContainer
         hasLessons && inMonth -> palette.primaryContainer
         else -> Color.Transparent
     }
     val tint = when {
         selected -> palette.onSecondaryContainer
-        today -> palette.onTertiaryContainer
+        today -> colors.todayContent
         !inMonth -> palette.onSurfaceVariant
         else -> palette.onSurface
     }

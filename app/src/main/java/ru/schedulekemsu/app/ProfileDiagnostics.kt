@@ -54,6 +54,8 @@ internal object ProfileDiagnostics : AbstractCoroutineContextElement(Key) {
         is EiosAuthFailure -> error.problem.name
         is EiosRecoveryCodeRequired -> "recovery_code_required"
         is EiosSessionUnavailable -> "session_unavailable"
+        is EiosTransientFailure -> "transient_eios"
+        is EiosInvalidResponse -> "invalid_response"
         is AuthStorageUnavailable -> "storage_unavailable"
         is EiosError -> "eios_error"
         is SocketTimeoutException -> "timeout"

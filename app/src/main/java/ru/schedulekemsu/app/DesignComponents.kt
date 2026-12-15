@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -96,6 +97,8 @@ internal fun KemsuTextField(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     label: @Composable (() -> Unit)? = null,
+    placeholder: @Composable (() -> Unit)? = null,
+    interactionSource: MutableInteractionSource? = null,
     leadingIcon: @Composable (() -> Unit)? = null,
     trailingIcon: @Composable (() -> Unit)? = null,
     supportingText: @Composable (() -> Unit)? = null,
@@ -113,6 +116,8 @@ internal fun KemsuTextField(
         enabled = enabled,
         textStyle = MaterialTheme.typography.bodyMedium,
         label = label,
+        placeholder = placeholder,
+        interactionSource = interactionSource,
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
         supportingText = supportingText,
@@ -317,14 +322,15 @@ internal fun KemsuDayTile(
     modifier: Modifier = Modifier
 ) {
     val palette = MaterialTheme.colorScheme
+    val colors = LocalKemsuColors.current
     val container = when {
         selected -> palette.secondaryContainer
-        today -> palette.tertiaryContainer
+        today -> colors.todayContainer
         else -> palette.surfaceContainerLow
     }
     val content = when {
         selected -> palette.onSecondaryContainer
-        today -> palette.onTertiaryContainer
+        today -> colors.todayContent
         else -> palette.onSurface
     }
     val selectedOutline = if (selected && today) Modifier.border(2.dp, content, KemsuShape.Compact)

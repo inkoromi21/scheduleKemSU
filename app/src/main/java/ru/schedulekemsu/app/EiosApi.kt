@@ -20,10 +20,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.net.ProtocolException
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal data class EiosReply(val status: Int, val body: JsonObject?)
+internal data class EiosReply(val status: Int, val body: JsonObject?, val retryAfter: String? = null)
 
 internal class EiosApi(
     androidVersion: String,
@@ -47,9 +50,25 @@ internal class EiosApi(
             token: String? = null
         ): EiosReply = try {
             this@EiosApi.send(http, path, query, body, token)
-        } catch (_: IOException) {
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: EiosTransientFailure) {
+            throw error
+        } catch (error: EiosInvalidResponse) {
+            throw error
+        } catch (error: SerializationException) {
+            throw EiosInvalidResponse().also { it.initCause(error) }
+        } catch (error: IOException) {
+            if (generateSequence(error as Throwable?) { it.cause }.any { it is EiosInvalidResponse }) {
+                throw EiosInvalidResponse().also { it.initCause(error) }
+            }
+            if (generateSequence(error as Throwable?) { it.cause }.any {
+                    it is SSLException || it is CertificateException || it is ProtocolException ||
+                        it is javax.net.ssl.SSLHandshakeException || it is javax.net.ssl.SSLPeerUnverifiedException
+                }
+            ) throw EiosConnectionSecurityFailure(error)
             if (isOffline()) throw EiosAuthFailure(EiosAuthProblem.OFFLINE)
-            throw EiosAuthFailure(EiosAuthProblem.SERVICE_UNAVAILABLE)
+            throw EiosTransientFailure().also { it.initCause(error) }
         }
     }
 
@@ -158,7 +177,7 @@ internal class EiosApi(
                     ProfileDiagnostics.log(it.label, "request_error=${ProfileDiagnostics.failure(e)}")
                     ProfileDiagnostics.logTlsFailure(it.label, e)
                 }
-                continuation.resumeWithException(IOException())
+                continuation.resumeWithException(e)
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -188,15 +207,15 @@ internal class EiosApi(
                                 }
                             }
                         } else null
-                        Received(EiosReply(it.code, json), it.header("Location"))
+                        Received(EiosReply(it.code, json, it.header("Retry-After")), it.header("Location"))
                     }
                     continuation.resume(received)
-                } catch (_: IOException) {
+                } catch (error: IOException) {
                     diagnostic?.let { ProfileDiagnostics.log(it.label, "body_read_error") }
-                    continuation.resumeWithException(IOException())
-                } catch (_: SerializationException) {
+                    continuation.resumeWithException(error)
+                } catch (error: SerializationException) {
                     diagnostic?.let { ProfileDiagnostics.log(it.label, "invalid_json") }
-                    continuation.resumeWithException(IOException())
+                    continuation.resumeWithException(EiosInvalidResponse().also { it.initCause(error) })
                 }
             }
         })
