@@ -3,10 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/inkoromi21/scheduleKemSU/releases">
-    <img src="docs/readme/download-v8.png#gh-light-mode-only" alt="Последний релиз — Скачать APK" width="100%">
-<img src="docs/readme/download-dark-v8.png#gh-dark-mode-only" alt="Последний релиз — Скачать APK" width="100%">
-  </a>
+  <a href="https://github.com/inkoromi21/scheduleKemSU/releases#gh-light-mode-only"><img src="docs/readme/download-v8.png#gh-light-mode-only" alt="Последний релиз — Скачать APK" width="100%"></a>
+<a href="https://github.com/inkoromi21/scheduleKemSU/releases#gh-dark-mode-only"><img src="docs/readme/download-dark-v8.png#gh-dark-mode-only" alt="Последний релиз — Скачать APK" width="100%"></a>
 </p>
 
 <p align="center">
