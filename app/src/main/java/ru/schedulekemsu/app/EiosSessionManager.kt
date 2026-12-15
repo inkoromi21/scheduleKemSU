@@ -216,16 +216,14 @@ internal class EiosSessionManager(
     suspend fun read(path: String, query: Map<String, Int>): JsonObject = observeAuthorization {
         val diagnostic = ProfileDiagnostics.request(path)
         diagnostic?.let { ProfileDiagnostics.log(it.label, "read_start") }
-        val body = request {
-            val reply = authorized(path, query) ?: throw EiosInvalidResponse()
-            when {
-                reply.isServiceUnavailable() -> throw EiosTransientFailure(reply.retryAfter)
-                reply.status !in 200..299 -> throw EiosError("ЭИОС вернула ошибку расписания (HTTP ${reply.status}).")
-            }
-            reply.body?.also {
-                diagnostic?.let { ProfileDiagnostics.log(it.label, "parsed_body=true") }
-            } ?: throw EiosInvalidResponse()
+        val reply = authorized(path, query) ?: throw EiosInvalidResponse()
+        when {
+            reply.isServiceUnavailable() -> throw EiosTransientFailure(reply.retryAfter)
+            reply.status !in 200..299 -> throw EiosError("ЭИОС вернула ошибку расписания (HTTP ${reply.status}).")
         }
+        val body = reply.body?.also {
+            diagnostic?.let { ProfileDiagnostics.log(it.label, "parsed_body=true") }
+        } ?: throw EiosInvalidResponse()
         if (body.flag("success") == false) {
             diagnostic?.let { ProfileDiagnostics.log(it.label, "api_rejected") }
             throw EiosError("ЭИОС отклонила запрос расписания.")

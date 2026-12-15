@@ -987,7 +987,6 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                     return@launch
                 }
                 if (cached != null && cached.role != account.role) {
-                    data.saveProfile(account.login, null)
                     cachedProfile = null
                 }
                 val profileCache = cached?.takeIf { it.role == account.role }

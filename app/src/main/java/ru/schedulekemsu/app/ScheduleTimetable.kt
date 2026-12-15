@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -320,7 +321,7 @@ private fun LessonSummary(lesson: Lesson, owner: Choice, onParticipantClick: (St
             Text(room, color = palette.onSurfaceVariant, style = meta)
         }
         lesson.teacherLabel(owner)?.let { displayName ->
-            val sourceName = teacherName?.takeIf(String::isNotBlank)
+            val sourceName = lesson.teacherName?.takeIf(String::isNotBlank)
                 ?: owner.name.takeIf { owner.kind == ScheduleKind.TEACHER }
             Row(
                 Modifier.padding(top = 4.dp),
