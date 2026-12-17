@@ -162,9 +162,13 @@ internal fun String.participantNameKey(): String = Normalizer.normalize(this, No
 internal fun String.participantNames(): List<String> =
     split(participantSeparator).map(String::trim).filter(String::isNotBlank)
 
+private val adjacentInitials = Regex("""(?<!\p{L})(\p{L}\.)\s*(?=\p{L}\.)""")
+
+internal fun String.withSpacedInitials(): String = replace(adjacentInitials, "$1 ")
+
 internal fun String.abbreviatedTeacherName(): String {
     val parts = trim().split(scheduleWhitespace).filter(String::isNotBlank)
-    return if (parts.size == 3) "${parts[0]} ${parts[1].first()}. ${parts[2].first()}." else this
+    return if (parts.size == 3) "${parts[0]} ${parts[1].first()}. ${parts[2].first()}." else withSpacedInitials()
 }
 
 internal fun String.teacherInitialsKey(abbreviatedOnly: Boolean = false): String? {

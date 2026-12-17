@@ -194,7 +194,7 @@ private fun ScheduleSource(choice: Choice, reset: () -> Unit) {
     KemsuCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             KemsuLineIcon(if (group) KemsuIcon.Groups else KemsuIcon.Profile)
-            Text(if (group) "Группа ${choice.name}" else choice.name, Modifier.weight(1f), style = KemsuText.LessonTitle)
+            Text(if (group) "Группа ${choice.name}" else choice.name.withSpacedInitials(), Modifier.weight(1f), style = KemsuText.LessonTitle)
             KemsuIconButton(KemsuIcon.Close, "Вернуться к своему расписанию", reset)
         }
     }

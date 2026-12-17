@@ -362,7 +362,7 @@ private fun ParticipantLinks(label: String, kind: ScheduleKind, open: (String, S
         names.forEachIndexed { index, name ->
             if (index > 0) append(", ")
             withLink(LinkAnnotation.Clickable(name, links) { open(name, kind) }) {
-                append(name)
+                append(if (kind == ScheduleKind.TEACHER) name.withSpacedInitials() else name)
             }
         }
     }

@@ -333,11 +333,14 @@ private fun DirectoryEntry(entry: ScheduleDirectoryEntry, query: String, showIns
         ) {
             KemsuLineIcon(if (choice.kind == ScheduleKind.TEACHER) KemsuIcon.Profile else KemsuIcon.Groups)
             Column(Modifier.weight(1f)) {
-                val match = query.trim().replace('ё', 'е', ignoreCase = true)
-                val start = if (match.isEmpty()) -1 else choice.name.replace('ё', 'е', ignoreCase = true)
+                val teacher = choice.kind == ScheduleKind.TEACHER
+                val displayName = if (teacher) choice.name.withSpacedInitials() else choice.name
+                val match = (if (teacher) query.withSpacedInitials() else query)
+                    .trim().replace('ё', 'е', ignoreCase = true)
+                val start = if (match.isEmpty()) -1 else displayName.replace('ё', 'е', ignoreCase = true)
                     .indexOf(match, ignoreCase = true)
                 Text(buildAnnotatedString {
-                    append(choice.name)
+                    append(displayName)
                     if (start >= 0) addStyle(SpanStyle(background = palette.primaryContainer), start, start + match.length)
                 }, style = KemsuText.LessonTitle)
                 if (details.isNotEmpty()) {

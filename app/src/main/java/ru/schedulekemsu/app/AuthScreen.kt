@@ -43,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -99,6 +100,7 @@ internal fun LoginScreen(state: ScreenState, model: ScheduleViewModel) {
             Spacer(Modifier.height(32.dp))
             Text(
                 title, Modifier.semantics { heading() },
+                color = if (LocalKemsuColors.current == KemsuDarkColors) Color.White else Color.Black,
                 style = MaterialTheme.typography.headlineLarge, textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(24.dp))
