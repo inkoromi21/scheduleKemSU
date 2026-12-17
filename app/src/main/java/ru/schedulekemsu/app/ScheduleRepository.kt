@@ -297,8 +297,12 @@ internal class ScheduleRepository(
         buildList {
             for (choice in (own + listOfNotNull(browsed)).distinctBy(Choice::key)) {
                 if (!isSameProfile(account)) break
-                val table = scheduleOrNull {
-                    load(choice, allowWeekFallback = false, personal = choice.key in accountScheduleKeys)
+                val table = try {
+                    scheduleOrNull {
+                        load(choice, allowWeekFallback = false, personal = choice.key in accountScheduleKeys)
+                    }
+                } catch (_: EiosTransientFailure) {
+                    null
                 }
                 if (!isSameProfile(account)) break
                 if (table != null) {
@@ -352,8 +356,13 @@ internal class ScheduleRepository(
         for (number in missing) {
             beforeRequest()
             if (!isSameProfile(account) || calendar.day != kemerovoDay()) break
-            val table = scheduleOrNull {
-                load(choice, personal = personal, calendar = calendar, semesterWeekId = calendar.weekIds.getValue(number))
+            val table = try {
+                scheduleOrNull {
+                    load(choice, personal = personal, calendar = calendar, semesterWeekId = calendar.weekIds.getValue(number))
+                }
+            } catch (error: EiosHttpFailure) {
+                if (error.status != 404) throw error
+                null
             }
             if (!isSameProfile(account)) throw EiosSessionUnavailable()
             if (table != null) {
@@ -560,7 +569,12 @@ internal class ScheduleRepository(
         val referenceDay = kemerovoDay()
         val response = try {
             read("currentDayInfo")
+        } catch (error: EiosTransientFailure) {
+            if (!allowDayFallback) throw error
+            null
         } catch (error: EiosSessionUnavailable) {
+            throw error
+        } catch (error: EiosConnectionSecurityFailure) {
             throw error
         } catch (error: EiosError) {
             if (!allowDayFallback) throw error

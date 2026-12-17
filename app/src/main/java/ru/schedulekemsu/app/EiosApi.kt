@@ -153,13 +153,13 @@ internal class EiosApi(
 
             val nextUrl = request.url.resolve(response.location) ?: run {
                 diagnostic?.let { ProfileDiagnostics.log(it.label, "invalid_redirect") }
-                throw IOException()
+                throw EiosConnectionSecurityFailure(IOException(), "ЭИОС перенаправила запрос на небезопасный адрес.")
             }
             if (redirects == MAX_REDIRECTS || !nextUrl.isHttps ||
                 (token != null && !nextUrl.hasSameOrigin(url))
             ) {
                 diagnostic?.let { ProfileDiagnostics.log(it.label, "redirect_rejected") }
-                throw IOException()
+                throw EiosConnectionSecurityFailure(IOException(), "ЭИОС перенаправила запрос на небезопасный адрес.")
             }
             request = request.newBuilder().url(nextUrl).get().build()
         }

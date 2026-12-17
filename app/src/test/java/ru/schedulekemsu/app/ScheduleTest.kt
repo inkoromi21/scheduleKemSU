@@ -100,7 +100,8 @@ class ScheduleTest {
         val parsed = roomSchedule(json(roomResponse))
         assertEquals(listOf("Понедельник", "Вторник"), parsed.map { it.name })
         assertEquals(
-            listOf(Lesson(1, "08:30–10:00", Week.ODD, "Информатика", details = "ПИ-251", weeks = 3..8)),
+            listOf(Lesson(1, "08:30–10:00", Week.ODD, "Информатика", details = "ПИ-251", weeks = 3..8,
+                groupName = "ПИ-251")),
             parsed.first().lessons
         )
         assertEquals(
@@ -233,12 +234,21 @@ class ScheduleTest {
                 else it.reply(401, """{"message":"jwt expired"}""")
             }
             fixture.repo.session = Session("tester", "old", refresh, null)
-            assertEquals("Чтобы обновить расписание, один раз выйдите из аккаунта и войдите снова.",
+            assertEquals("Для обновления расписания введите актуальный пароль ЭИОС.",
                 runCatching { fixture.repo.catalog(Catalog.OWN) }.exceptionOrNull()?.message)
-            assertEquals("tester", fixture.repo.session?.login)
-            assertNull(fixture.repo.session?.access)
-            assertNull(fixture.repo.session?.refresh)
+            val retained = checkNotNull(fixture.repo.session)
+            assertEquals("tester", retained.login)
+            assertNull(retained.teacherName)
+            assertNull(retained.password)
+            assertNull(retained.role)
+            assertEquals("old", retained.access)
+            assertEquals(refresh, retained.refresh)
+            assertTrue(retained.passwordRejected)
+            assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, fixture.repo.authorization.value.phase)
             assertEquals(if (refresh == null) 1 else 2, fixture.requests.size)
+            assertEquals(if (refresh == null) listOf("currentGroupList") else listOf("currentGroupList", "/api/refresh-token"),
+                fixture.requests.map { it.route })
+            assertEquals(retained, fixture.savedSessions.single())
         }
     }
 
@@ -439,7 +449,10 @@ class ScheduleTest {
         }
         fixture.repo.session = Session("tester", "access", null, null, accountType = AccountType.STUDENT)
         assertTrue(fixture.repo.refreshSchedules(null).isEmpty())
-        assertEquals(listOf("currentGroupList", "currentDayInfo"), fixture.requests.map { it.route })
+        assertEquals(
+            listOf("currentGroupList") + List(3) { "currentDayInfo" },
+            fixture.requests.map { it.route }
+        )
         online = true
         assertEquals(42, fixture.repo.refreshSchedules(null).single().choice.id)
     }
@@ -467,9 +480,10 @@ class ScheduleTest {
     @Test
     fun foregroundKeepsDisplayedLessonsUntilLifecycleBoundary() {
         val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
-        val saved = TimeTable(choice, json(groupResponse), Week.ODD)
-        val fresh = TimeTable(choice, json(groupResponse.replace("Математика", "Физика")), Week.ODD)
-        val opening = ScreenState(hasSession = true)
+        val saved = TimeTable(choice, json(groupResponse), Week.ODD, personal = true)
+        val fresh = TimeTable(choice, json(groupResponse.replace("Математика", "Физика")), Week.ODD, personal = true)
+        val student = Session("student", "access", null, null, accountType = AccountType.STUDENT)
+        val opening = ScreenState(hasSession = true).withAccount(student)
         assertEquals(fresh, opening.afterSynchronization(listOf(fresh), screenStarted = true).schedule)
 
         val visible = opening.withSavedSchedules(listOf(saved))
@@ -478,7 +492,6 @@ class ScheduleTest {
         assertEquals(fresh, stopped.schedule)
         assertEquals(stopped, visible.withSavedSchedules(listOf(fresh)))
 
-        val student = Session("student", "access", null, null, accountType = AccountType.STUDENT)
         val resolved = visible.afterSynchronization(listOf(fresh), screenStarted = true, session = student)
         assertEquals(AccountType.STUDENT, resolved.accountType)
         assertEquals(saved, resolved.schedule)
@@ -535,6 +548,7 @@ class ScheduleTest {
         val employee = checkNotNull(fixture.repo.login("employee", "password"))
         fixture.repo.session = employee
         val tables = fixture.repo.refreshSchedules(Choice(18, "Петров Пётр Петрович", ScheduleKind.TEACHER))
+            .map { table -> TimeTable(table.snapshot.copy(semesterWeeks = listOf(3, 4)), table.days) }
         val screen = ScreenState(hasSession = true).withAccount(employee).withSavedSchedules(tables)
 
         assertEquals(AccountType.TEACHER, employee.role)
@@ -553,6 +567,7 @@ class ScheduleTest {
         assertEquals("301", lessons.first().room)
         assertEquals(emptyList<Lesson>(), personal.lessonsOn(monday + 1))
         assertEquals(emptyList<Lesson>(), personal.lessonsOn(monday + 7))
+        assertNull(personal.lessonsOn(monday + 14))
 
         val cache = decodeScheduleCache(Json.encodeToString(tables.map(TimeTable::snapshot))).values.toList()
         val reopened = ScreenState(hasSession = true).withAccount(employee).withSavedSchedules(cache)
@@ -692,20 +707,19 @@ class ScheduleTest {
         val group = ScheduleDirectoryEntry(Choice(1, "ПИ-251", ScheduleKind.GROUP), faculty = "Институт цифры")
         val directories = mapOf(Catalog.GROUPS to listOf(group), Catalog.TEACHERS to listOf(teacher, noInstitute))
 
-        val all = directoryMatches(directories, ScheduleSearchCategory.ALL, "")
-        assertEquals(listOf(Catalog.TEACHERS, Catalog.GROUPS), all.map { it.catalog })
-        assertEquals(listOf(teacher, noInstitute), all.first().flat)
-        assertTrue(all.first().institutes.isEmpty())
-        assertEquals(listOf(group), all.last().institutes["Институт цифры"])
-        val mixed = directoryMatches(directories, ScheduleSearchCategory.ALL, "Пи")
-        assertEquals(listOf(Catalog.TEACHERS, Catalog.GROUPS), mixed.map { it.catalog })
-        assertEquals(listOf(teacher), mixed.first().flat)
-        assertEquals(listOf(group), mixed.last().institutes["Институт цифры"])
-        assertEquals(listOf(teacher), directoryMatches(directories, ScheduleSearchCategory.ALL, "пирогова").single().flat)
+        val teachers = directoryMatches(directories, ScheduleSearchCategory.TEACHERS, "")
+        assertEquals(listOf(Catalog.TEACHERS), teachers.map { it.catalog })
+        assertEquals(listOf(teacher, noInstitute), teachers.single().flat)
+        assertTrue(teachers.single().institutes.isEmpty())
+        val matchingTeachers = directoryMatches(directories, ScheduleSearchCategory.TEACHERS, "Пи")
+        assertEquals(listOf(teacher), matchingTeachers.single().flat)
+        assertEquals(listOf(teacher), directoryMatches(directories, ScheduleSearchCategory.TEACHERS, "пирогова").single().flat)
+
         assertTrue(directoryMatches(directories, ScheduleSearchCategory.GROUPS, "пирогова").isEmpty())
-        assertEquals(listOf(teacher), directoryMatches(directories, ScheduleSearchCategory.TEACHERS, "Пи").single().flat)
-        assertEquals(listOf(group), directoryMatches(directories, ScheduleSearchCategory.GROUPS, "пи 251")
-            .single().institutes["Институт цифры"])
+        val groups = directoryMatches(directories, ScheduleSearchCategory.GROUPS, "пи 251")
+        assertEquals(listOf(Catalog.GROUPS), groups.map { it.catalog })
+        assertEquals(listOf(group), groups.single().institutes["Институт цифры"])
+        assertTrue(groups.single().flat.isEmpty())
     }
 
     @Test
@@ -725,6 +739,7 @@ class ScheduleTest {
             when (it.route) {
                 "/api/auth" -> it.reply(303, "", "/confirmed")
                 "/confirmed" -> it.reply(200, """{"accessToken":"access"}""")
+                "/api/security/users" -> it.reply(200, "{}")
                 else -> it.reply(302, "", "https://other.example/schedule")
             }
         }
@@ -732,7 +747,7 @@ class ScheduleTest {
         val redirected = fixture.requests.single { it.route == "/confirmed" }
         assertEquals("GET", redirected.method)
         assertNull(redirected.body)
-        assertEquals("Не удалось подключиться к ЭИОС.",
+        assertEquals("ЭИОС перенаправила запрос на небезопасный адрес.",
             runCatching { fixture.repo.catalog(Catalog.OWN) }.exceptionOrNull()?.message)
         assertEquals(
             listOf("/api/auth", "/confirmed", "/api/security/users", "currentGroupList"),
@@ -748,7 +763,7 @@ class ScheduleTest {
         }
         assertEquals("ЭИОС не подтвердила код входа (HTTP 401).",
             runCatching { fixture.repo.confirm("tester", "012345", "fixture-password") }.exceptionOrNull()?.message)
-        assertEquals("Не удалось подключиться к ЭИОС.",
+        assertEquals("ЭИОС временно недоступна.",
             runCatching { fixture.repo.login("tester", "password") }.exceptionOrNull()?.message)
         assertNull(fixture.repo.session)
     }

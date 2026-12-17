@@ -21,13 +21,15 @@ import kotlin.time.TimeSource
 
 internal open class EiosError(message: String) : Exception(message)
 
+internal class EiosHttpFailure(val status: Int) : EiosError("ЭИОС вернула ошибку расписания (HTTP $status).")
+
 internal class EiosTransientFailure(val retryAfter: String? = null) : EiosAuthFailure(EiosAuthProblem.SERVICE_UNAVAILABLE)
 
 internal class EiosInvalidResponse : EiosError("ЭИОС вернула некорректный ответ.")
 
-internal class EiosConnectionSecurityFailure(cause: Throwable) : EiosError(
-    "Не удалось установить защищённое соединение с ЭИОС."
-) {
+internal class EiosConnectionSecurityFailure(
+    cause: Throwable, message: String = "Не удалось установить защищённое соединение с ЭИОС."
+) : EiosError(message) {
     init { initCause(cause) }
 }
 
@@ -219,6 +221,8 @@ internal class EiosSessionManager(
         val reply = authorized(path, query) ?: throw EiosInvalidResponse()
         when {
             reply.isServiceUnavailable() -> throw EiosTransientFailure(reply.retryAfter)
+            reply.status == 401 -> throw EiosError("ЭИОС не подтвердила данные входа (HTTP 401).")
+            reply.status == 404 -> throw EiosHttpFailure(reply.status)
             reply.status !in 200..299 -> throw EiosError("ЭИОС вернула ошибку расписания (HTTP ${reply.status}).")
         }
         val body = reply.body?.also {
@@ -268,7 +272,7 @@ internal class EiosSessionManager(
 
     private suspend fun sendProtected(source: Active, path: String, query: Map<String, Int>): EiosReply? {
         val access = checkNotNull(source.session.access)
-        return if (path == PROFILE) readProfile(source.transport, access, optional = false)
+        return if (path == PROFILE) readProfile(source.transport, access)
         else source.transport.send(path, query, token = access)
     }
 

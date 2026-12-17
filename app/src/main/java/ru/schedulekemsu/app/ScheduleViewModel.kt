@@ -386,6 +386,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                             onUnavailable = {
                                 unavailable += it.key
                                 markRefreshFailed(it.key)
+                                if (userRequested) throw EiosTransientFailure()
                             }
                         ) { table ->
                             saveSchedules(listOf(table))

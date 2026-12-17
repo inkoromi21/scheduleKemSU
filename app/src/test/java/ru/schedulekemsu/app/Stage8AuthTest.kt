@@ -192,6 +192,38 @@ class Stage8AuthTest {
     }
 
     @Test
+    fun passwordRequiredSessionBlocksProtectedRequestsAndRepeatedRenewal() = runBlocking {
+        val server = Fixture { request ->
+            when (request.url.encodedPath) {
+                "/api/refresh-token" -> request.reply(403, "{}")
+                "/api/auth" -> request.reply(401, """{"message":"invalid password"}""")
+                else -> error("Protected request must not be sent")
+            }
+        }
+        server.manager.session = staleSession()
+        assertTrue(runCatching { server.manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
+        assertTrue(runCatching { server.manager.requestRecoveryCode() }.exceptionOrNull() is EiosAuthFailure)
+
+        val passwordRequired = server.saved.single()
+        assertTrue(passwordRequired.passwordRejected)
+        assertNotNull(passwordRequired.access)
+        assertNotNull(passwordRequired.refresh)
+        val restored = server.newManager().apply { session = passwordRequired }
+        assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, restored.authorization.value.phase)
+
+        repeat(2) {
+            val failure = runCatching { restored.read("/private", emptyMap()) }.exceptionOrNull() as EiosAuthFailure
+            assertEquals(EiosAuthProblem.PASSWORD_REJECTED, failure.problem)
+            assertTrue(runCatching { restored.restoreSession() }.exceptionOrNull() is EiosAuthFailure)
+        }
+
+        assertEquals(listOf("/api/refresh-token", "/api/auth"), server.paths)
+        assertEquals(passwordRequired.access, restored.session?.access)
+        assertEquals(passwordRequired.refresh, restored.session?.refresh)
+        assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, restored.authorization.value.phase)
+    }
+
+    @Test
     fun offlineAndServerFailureDuringFallbackKeepOriginalSession() = runBlocking {
         for (offline in listOf(true, false)) {
             val server = Fixture(offline = offline) { request ->
