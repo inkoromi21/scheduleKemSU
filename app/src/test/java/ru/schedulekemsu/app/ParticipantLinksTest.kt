@@ -8,6 +8,14 @@ class ParticipantLinksTest {
     private val teacher = ScheduleKind.TEACHER
     private val group = ScheduleKind.GROUP
 
+    @Test fun spacesTeacherInitialsAcrossSchedules() {
+        for (name in listOf("Бохан В.К.", "Бохан В. К.", "Бохан В.  К.")) {
+            assertEquals("Бохан В. К.", name.withSpacedInitials())
+            assertEquals("Бохан В. К.", name.abbreviatedTeacherName())
+        }
+        assertEquals("Ли Анна Викторовна", "Ли Анна Викторовна".withSpacedInitials())
+    }
+
     @Test fun resolvesEachTeacherSeparately() {
         val people = listOf(Choice(41, "Семёнов Иван Ильич", teacher), Choice(52, "Ли А. В.", teacher))
         val links = "Семенов И.И.; Ли А.В.".participantNames()

@@ -13,8 +13,8 @@ android {
         applicationId = "ru.schedulekemsu.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 26
-        versionName = "3.0.0"
+        versionCode = 27
+        versionName = "1.0.0"
     }
 
     compileOptions {
