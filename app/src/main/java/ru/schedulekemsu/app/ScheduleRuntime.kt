@@ -14,7 +14,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 internal class ScheduleRuntime private constructor(context: Context) {
     val connectivity = context.getSystemService(ConnectivityManager::class.java)
     val appearance = AppearanceSettings(context.applicationContext)
-    val data = LocalData(context)
+    private val data = LocalData(context)
     val repository = ScheduleRepository(
         EiosApi(
             Build.VERSION.RELEASE,
@@ -23,7 +23,8 @@ internal class ScheduleRuntime private constructor(context: Context) {
             isOffline = { connectivity?.scheduleConnection()?.online == false }
         ),
         local = data,
-        saveSession = data::saveSession
+        saveSession = data::saveSession,
+        restoreStoredSession = ::restoreLocalSession
     )
     private val priority = MutableStateFlow(0)
     private val sessionLock = Mutex()
@@ -33,7 +34,7 @@ internal class ScheduleRuntime private constructor(context: Context) {
         context.getSystemService(JobScheduler::class.java)?.cancel(901)
     }
 
-    suspend fun restoreLocalSession(): Session? = sessionLock.withLock {
+    private suspend fun restoreLocalSession(): Session? = sessionLock.withLock {
         if (!restored) {
             repository.session = data.readSession()
             restored = true

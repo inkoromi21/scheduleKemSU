@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -59,6 +61,29 @@ internal data class UniversityDepartment(val id: Int?, val name: String, val ins
 
 internal data class SemesterDownload(val tables: List<TimeTable>, val complete: Boolean)
 
+internal data class ScheduleSynchronization(
+    val received: Set<Pair<ScheduleKind, Int>>,
+    val unavailable: Set<Pair<ScheduleKind, Int>>,
+    val personal: List<TimeTable>,
+    val completed: Boolean
+)
+
+internal data class LocalAcademicCalendar(
+    val period: AcademicPeriod?,
+    val observedWeeks: Map<Int, ObservedAcademicWeek>
+)
+
+internal data class RestoredLocalData(
+    val session: Session,
+    val selectedSubgroups: Map<Int, Int>,
+    val schedules: List<TimeTable>,
+    val academicPeriod: AcademicPeriod?,
+    val observedWeeks: Map<Int, ObservedAcademicWeek>,
+    val profile: UserProfile?
+)
+
+internal data class ProfileCache(val profile: UserProfile?, val hasLocalData: Boolean)
+
 internal data class ScheduleCalendarData(
     val day: Int,
     val week: Int?,
@@ -79,6 +104,12 @@ private val nameWhitespace = Regex("\\s+")
 internal fun String.matchesTeacher(name: String) =
     trim().replace(nameWhitespace, " ").equals(name.trim().replace(nameWhitespace, " "), ignoreCase = true)
 
+internal fun Session.matchesScheduleAccount(current: Session?): Boolean {
+    current ?: return false
+    return login == current.login && teacherName == current.teacherName &&
+        (role == current.role || (role == null && current.role == AccountType.STUDENT))
+}
+
 private class ScheduleReadBatch : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ScheduleReadBatch>
     val startedAt = System.nanoTime()
@@ -88,7 +119,8 @@ private class ScheduleReadBatch : AbstractCoroutineContextElement(Key) {
 internal class ScheduleRepository(
     private val api: EiosApi,
     private val local: LocalData? = null,
-    saveSession: suspend (Session) -> Unit = {}
+    saveSession: suspend (Session) -> Unit = {},
+    private val restoreStoredSession: suspend () -> Session? = { null }
 ) {
     private val auth = EiosSessionManager(api, saveSession = saveSession)
     val authorization = auth.authorization
@@ -96,6 +128,9 @@ internal class ScheduleRepository(
     @Volatile private var requestEpoch = Any()
     @Volatile private var accountScheduleKeys = emptySet<Pair<ScheduleKind, Int>>()
     private var ownGroups: List<OwnGroup> = emptyList()
+    private var profileCacheLogin: String? = null
+    private var profileCache: UserProfile? = null
+    val profileStudyChanges: Flow<Int> = local?.profileStudyChanges ?: emptyFlow()
     private val directoryLocks = mapOf(Catalog.GROUPS to Mutex(), Catalog.TEACHERS to Mutex())
     private data class RequestKey(val epoch: Any, val method: String, val query: Map<String, Int>)
     private data class ScheduleResponse(val body: JsonObject, val receivedAt: Long)
@@ -106,11 +141,18 @@ internal class ScheduleRepository(
     var session: Session?
         get() = auth.session
         set(value) {
-            if (auth.session?.let { Triple(it.login, it.role, it.teacherName) } !=
+            val previous = auth.session
+            val resolvingStudent = previous != null && previous.role == null && value?.role == AccountType.STUDENT &&
+                previous.matchesScheduleAccount(value)
+            if (previous?.let { Triple(it.login, it.role, it.teacherName) } !=
                 value?.let { Triple(it.login, it.role, it.teacherName) }
             ) {
-                ownGroups = emptyList()
-                resetRequestScope()
+                profileCache = null
+                profileCacheLogin = null
+                if (!resolvingStudent) {
+                    ownGroups = emptyList()
+                    resetRequestScope()
+                }
             }
             auth.session = value
         }
@@ -130,10 +172,28 @@ internal class ScheduleRepository(
 
     suspend fun cancelLogin() = auth.cancelLogin()
 
-    suspend fun logout(clearAccount: suspend () -> Unit) {
-        auth.logout(clearAccount)
-        ownGroups = emptyList()
-        resetRequestScope()
+    suspend fun logout() {
+        try {
+            auth.logout(clearAccount = { local?.clearAccount() ?: Unit })
+        } finally {
+            clearRepositoryCaches()
+        }
+    }
+
+    suspend fun cacheUsage(login: String): CacheUsage? {
+        val account = session?.takeIf { it.login == login } ?: return null
+        val usage = local?.cacheUsage(login) ?: return null
+        return usage.takeIf { isSameProfile(account) }
+    }
+
+    suspend fun clearCachedData(login: String) {
+        val account = session?.takeIf { it.login == login } ?: throw EiosSessionUnavailable()
+        try {
+            local?.clearCachedData(login)
+            if (!isSameProfile(account)) throw EiosSessionUnavailable()
+        } finally {
+            clearRepositoryCaches()
+        }
     }
 
     private fun resetRequestScope() {
@@ -144,33 +204,78 @@ internal class ScheduleRepository(
         }
     }
 
+    suspend fun profileCache(stillCurrent: () -> Boolean = { true }): ProfileCache? {
+        val account = session ?: return null
+        if (!stillCurrent() || !isSameProfile(account)) return null
+        val stored = local?.readProfile(account.login)?.takeIf { it.role == account.role }
+        if (!stillCurrent() || !isSameProfile(account)) return null
+        val hasLocalData = stored != null ||
+            (account.role == AccountType.STUDENT && local?.readOwnGroups(account.login).orEmpty().isNotEmpty())
+        if (!stillCurrent() || !isSameProfile(account)) return null
+        profileCache = stored
+        profileCacheLogin = account.login
+        return ProfileCache(stored, hasLocalData)
+    }
+
+    suspend fun saveProfile(profile: UserProfile, stillCurrent: () -> Boolean = { true }) {
+        val account = session ?: throw EiosSessionUnavailable()
+        if (profile.role != account.role || !stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
+        local?.saveProfile(account.login, profile)
+        if (!stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
+        profileCache = profile
+        profileCacheLogin = account.login
+    }
+
+    fun cachedProfile(): UserProfile? {
+        val account = session ?: return null
+        return profileCache?.takeIf { profileCacheLogin == account.login && it.role == account.role }
+    }
+
+    fun discardCachedProfile() {
+        profileCache = null
+        profileCacheLogin = null
+    }
+
+    suspend fun readProfileStudies(login: String): List<ProfileStudy>? {
+        val account = session?.takeIf { it.login == login && it.role == AccountType.STUDENT } ?: return null
+        val studies = local?.readProfileStudies(login).orEmpty()
+        return studies.takeIf { isSameProfile(account) }
+    }
+
     suspend fun profile(
         previous: UserProfile?,
         refreshOwnGroups: Boolean,
         onPartFinished: (ProfileRequest) -> Unit,
-        onPart: suspend (UserProfile) -> Unit
+        stillCurrent: () -> Boolean = { true },
+        onPart: suspend (updated: UserProfile) -> Unit
     ): UserProfile = withContext(ProfileDiagnostics) {
         val account = session ?: throw EiosSessionUnavailable()
-        var result = previous?.takeIf { it.role == account.role } ?: UserProfile(role = account.role)
+        val resultFromLocal = if (previous == null) profileCache(stillCurrent) else null
+        var result = (previous ?: resultFromLocal?.profile)?.takeIf { it.role == account.role }
+            ?: UserProfile(role = account.role)
         suspend fun publish(updated: UserProfile) {
             currentCoroutineContext().ensureActive()
-            if (session?.login != account.login) throw EiosSessionUnavailable()
+            if (!stillCurrent() || session?.login != account.login || session?.role != account.role || session?.teacherName != account.teacherName)
+                throw EiosSessionUnavailable()
+            saveProfile(updated, stillCurrent)
             result = updated
             onPart(result)
         }
         var incomplete = false
         suspend fun part(request: ProfileRequest, action: suspend () -> Unit) {
             currentCoroutineContext().ensureActive()
-            if (session?.login != account.login) throw EiosSessionUnavailable()
-            try { action() }
-            catch (cancelled: CancellationException) { throw cancelled }
+            if (!stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
+            try {
+                action()
+                if (!stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
+            } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 ProfileDiagnostics.log(request.label, "part_error=${ProfileDiagnostics.failure(error)}")
                 when (error) {
                     is EiosAuthFailure -> {
                         // SERVICE_UNAVAILABLE can mean either a failed resource or failed session recovery.
                         if (error.problem != EiosAuthProblem.SERVICE_UNAVAILABLE ||
-                            authorization.value.phase != EiosAuthPhase.READY || session?.login != account.login
+                            authorization.value.phase != EiosAuthPhase.READY || !stillCurrent() || !isSameProfile(account)
                         ) throw error
                         incomplete = true
                     }
@@ -195,7 +300,11 @@ internal class ScheduleRepository(
                 if (refreshOwnGroups) {
                     catalog(Catalog.OWN)
                 } else {
-                    val groups = ownGroups.ifEmpty { local?.readOwnGroups(account.login).orEmpty() }
+                    val groups = ownGroups.ifEmpty {
+                        val cached = local?.readOwnGroups(account.login).orEmpty()
+                        if (!stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
+                        cached
+                    }
                     if (groups.isEmpty()) catalog(Catalog.OWN)
                     else ProfileDiagnostics.logStudyYears(groups)
                 }
@@ -261,18 +370,124 @@ internal class ScheduleRepository(
         result
     }
 
-    fun discardCachedData() {
+    private fun clearRepositoryCaches() {
         semesterCalendar = null
         ownGroups = emptyList()
+        profileCache = null
+        profileCacheLogin = null
         resetRequestScope()
     }
 
     suspend fun restoreSession() = auth.restoreSession()
 
+    suspend fun restoreLocalData(): RestoredLocalData? {
+        val account = session ?: restoreStoredSession()?.also { session = it } ?: return null
+        if (!isSameProfile(account)) return null
+        val restoredProfile = local?.readProfile(account.login)?.takeIf { it.role == account.role }
+        val restored = RestoredLocalData(
+            session = account,
+            selectedSubgroups = local?.selectedSubgroups(account.login).orEmpty(),
+            schedules = local?.readSchedules(account.login).orEmpty(),
+            academicPeriod = local?.activeAcademicPeriod(),
+            observedWeeks = local?.observedAcademicWeeks().orEmpty(),
+            profile = restoredProfile
+        )
+        if (!isSameProfile(account)) return null
+        profileCache = restoredProfile
+        profileCacheLogin = account.login
+        return restored
+    }
+
+    suspend fun selectedSubgroups(): Map<Int, Int> {
+        val account = session ?: return emptyMap()
+        val selected = local?.selectedSubgroups(account.login).orEmpty()
+        return selected.takeIf { isSameProfile(account) }.orEmpty()
+    }
+
+    suspend fun saveSelectedSubgroup(groupId: Int, subgroupId: Int?): Map<Int, Int> {
+        val account = session ?: throw EiosSessionUnavailable()
+        if (!isSameProfile(account)) throw EiosSessionUnavailable()
+        val selected = local?.setSelectedSubgroup(account.login, groupId, subgroupId).orEmpty()
+        if (!isSameProfile(account)) throw EiosSessionUnavailable()
+        return selected
+    }
+
+    suspend fun scheduleDirectory(kind: ScheduleKind): List<ScheduleDirectoryEntry> {
+        val account = session ?: return emptyList()
+        val entries = local?.scheduleDirectory(kind).orEmpty()
+        return entries.takeIf { isSameProfile(account) }.orEmpty()
+    }
+
+    suspend fun relatedSchedules(name: String, kind: ScheduleKind, known: List<TimeTable>): List<Choice> {
+        val account = session ?: return emptyList()
+        val matches = local?.relatedSchedules(name, kind, known).orEmpty()
+        return matches.takeIf { isSameProfile(account) }.orEmpty()
+    }
+
+    suspend fun mergeLocalSchedules(
+        existing: List<TimeTable>,
+        choices: suspend () -> List<Choice>
+    ): List<TimeTable> {
+        val account = session ?: return existing
+        val personal = local?.readSchedules(account.login).orEmpty()
+        if (!isSameProfile(account)) return existing
+        val currentChoices = choices()
+        val personalKeys = personal.map { it.choice.key }.toSet()
+        val shared = currentChoices.filter { it.key !in personalKeys }.mapNotNull { local?.universitySchedule(it) }
+        if (!isSameProfile(account)) return existing
+        return (personal + shared + existing).distinctBy { it.choice.key }
+    }
+
+    suspend fun refreshLocalSchedules(login: String, existing: List<TimeTable>): List<TimeTable> {
+        val account = session?.takeIf { it.login == login } ?: return existing
+        val tables = local?.readSchedules(login).orEmpty()
+        if (!isSameProfile(account)) return existing
+        return (tables.filter { it.snapshot.personal } + existing + tables).distinctBy { it.choice.key }
+    }
+
+    suspend fun readOpenedSchedule(choice: Choice, existing: List<TimeTable>): TimeTable? {
+        if (existing.any { it.choice.key == choice.key && it.snapshot.personal }) return null
+        val account = session ?: return null
+        val shared = local?.universitySchedule(choice) ?: return null
+        return shared.takeIf { isSameProfile(account) }
+    }
+
+    suspend fun saveSchedules(
+        fresh: List<TimeTable>,
+        stillCurrent: () -> Boolean = { true },
+        canWrite: () -> Boolean = { true }
+    ): List<TimeTable> {
+        if (fresh.isEmpty() || !stillCurrent() || !canWrite()) return emptyList()
+        val account = session ?: return emptyList()
+        if (!stillCurrent() || !canWrite() || !isSameProfile(account)) return emptyList()
+        local?.saveSchedules(account.login, fresh)
+        if (!stillCurrent() || !canWrite() || !isSameProfile(account)) return emptyList()
+        val savedPersonal = if (fresh.any { it.snapshot.personal }) local?.readSchedules(account.login).orEmpty()
+            else emptyList()
+        if (!stillCurrent() || !canWrite() || !isSameProfile(account)) return emptyList()
+        val updated = fresh.distinctBy { it.choice.key }.map { table ->
+            val stored = if (table.snapshot.personal) savedPersonal.firstOrNull { it.choice.key == table.choice.key }
+                else local?.universitySchedule(table.choice)
+            stored ?: table
+        }
+        if (!stillCurrent() || !canWrite() || !isSameProfile(account)) return emptyList()
+        return updated
+    }
+
+    suspend fun readLocalAcademicCalendar(): LocalAcademicCalendar {
+        val account = session
+        val calendar = LocalAcademicCalendar(
+            period = local?.activeAcademicPeriod(),
+            observedWeeks = local?.observedAcademicWeeks().orEmpty()
+        )
+        return if (account == null || isSameProfile(account)) calendar else LocalAcademicCalendar(null, emptyMap())
+    }
+
     suspend fun refreshSchedules(
         selected: Choice?,
         onUnavailable: (Choice) -> Unit = {},
-        onTable: suspend (TimeTable) -> Unit = {}
+        onTable: suspend (TimeTable) -> Unit = {},
+        shouldContinue: () -> Boolean = { true }
     ): List<TimeTable> = withContext(ScheduleReadBatch()) {
         restoreSession()
         val previous = session ?: return@withContext emptyList()
@@ -296,7 +511,7 @@ internal class ScheduleRepository(
         if (ownKeys.isNotEmpty() && isSameProfile(account)) accountScheduleKeys = ownKeys
         buildList {
             for (choice in (own + listOfNotNull(browsed)).distinctBy(Choice::key)) {
-                if (!isSameProfile(account)) break
+                if (!shouldContinue() || !isSameProfile(account)) break
                 val table = try {
                     scheduleOrNull {
                         load(choice, allowWeekFallback = false, personal = choice.key in accountScheduleKeys)
@@ -311,6 +526,89 @@ internal class ScheduleRepository(
                 } else onUnavailable(choice)
             }
         }
+    }
+
+    suspend fun synchronizeSchedules(
+        cached: List<TimeTable>,
+        stillCurrent: () -> Boolean,
+        persist: suspend (List<TimeTable>, () -> Boolean) -> List<TimeTable>,
+        onUnavailable: (Choice) -> Unit = {},
+        onTable: suspend (TimeTable) -> Unit = {},
+        onSemester: suspend (Choice) -> Unit = {}
+    ): ScheduleSynchronization {
+        val received = mutableSetOf<Pair<ScheduleKind, Int>>()
+        val unavailable = mutableSetOf<Pair<ScheduleKind, Int>>()
+        var known = cached
+        var completed = false
+        refreshSchedules(
+            selected = null,
+            shouldContinue = stillCurrent,
+            onUnavailable = { choice ->
+                if (stillCurrent()) {
+                    unavailable += choice.key
+                    onUnavailable(choice)
+                }
+            },
+            onTable = { table ->
+                if (!stillCurrent()) return@refreshSchedules
+                val saved = persist(listOf(table), stillCurrent)
+                val stored = saved.firstOrNull() ?: return@refreshSchedules
+                known = (saved + known).distinctBy { it.choice.key }
+                received += stored.choice.key
+                onTable(stored)
+            }
+        )
+        for (choice in known.filter { it.choice.key in received }.map(TimeTable::choice)) {
+            if (!stillCurrent()) break
+            val cachedTable = known.firstOrNull { it.choice.key == choice.key }
+            val semester = loadMissingSemester(choice, cachedTable)
+            val saved = persist(semester.tables, stillCurrent)
+            known = (saved + known).distinctBy { it.choice.key }
+            if (!semester.complete) unavailable += choice.key
+            onSemester(choice)
+        }
+        completed = stillCurrent()
+        return ScheduleSynchronization(
+            received = received,
+            unavailable = unavailable,
+            personal = known.filter { it.snapshot.personal && it.choice.key in received },
+            completed = completed
+        )
+    }
+
+    suspend fun prefetchRelatedSchedules(
+        choices: List<Choice>,
+        cached: List<TimeTable>,
+        stillCurrent: () -> Boolean,
+        beforeRequest: suspend () -> Unit = {},
+        persist: suspend (List<TimeTable>, () -> Boolean) -> List<TimeTable>,
+        onLoaded: suspend (Choice) -> Unit = {}
+    ) {
+        val account = session ?: return
+        var known = cached
+        for (choice in choices) {
+            if (!stillCurrent() || !isSameProfile(account)) break
+            try {
+                val current = known.firstOrNull { it.choice.key == choice.key } ?: readUniversitySchedule(choice)
+                val semester = loadMissingSemester(choice, current, beforeRequest = beforeRequest)
+                if (!stillCurrent() || !isSameProfile(account)) break
+                val saved = persist(semester.tables, stillCurrent)
+                known = (saved + known).distinctBy { it.choice.key }
+                onLoaded(choice)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: EiosSessionUnavailable) {
+                break
+            } catch (_: Exception) {
+                // Keep the remaining participants independent of a failed timetable.
+            }
+        }
+    }
+
+    suspend fun readUniversitySchedule(choice: Choice): TimeTable? {
+        val account = session ?: return null
+        val table = local?.universitySchedule(choice) ?: return null
+        return table.takeIf { isSameProfile(account) }
     }
 
     private fun isSameProfile(previous: Session): Boolean =
@@ -531,6 +829,7 @@ internal class ScheduleRepository(
     }
 
     suspend fun catalog(catalog: Catalog, faculty: Int? = null): List<Choice> = withContext(Dispatchers.IO) {
+        val requestAccount = session
         val query = if (faculty == null) emptyMap() else mapOf("facultyId" to faculty)
         val items = read(catalog.method, query).objects(catalog.list)
         val entries = items.map { item ->
@@ -540,6 +839,7 @@ internal class ScheduleRepository(
             CatalogEntry(Choice(item.number(catalog.id), name, catalog.kind), item.text("specName"), item.text("learnForm"))
         }
         if (catalog == Catalog.OWN) {
+            if (requestAccount == null || !isSameProfile(requestAccount)) throw EiosSessionUnavailable()
             val updatedGroups = items.map { item ->
                 OwnGroup(item.number("groupId"), item.requiredText("groupName"), item.numberOrNull("facultyId"),
                     item.text("facultyName"), item.numberOrNull("studyYear"), item.numberOrNull("semesterId"))
@@ -551,7 +851,8 @@ internal class ScheduleRepository(
                 }
             }) semesterCalendar = null
             ownGroups = updatedGroups
-            session?.let { local?.saveOwnGroups(it.login, ownGroups) }
+            local?.saveOwnGroups(requestAccount.login, ownGroups)
+            if (!isSameProfile(requestAccount)) throw EiosSessionUnavailable()
         } else {
             local?.saveUniversityCatalog(catalog, faculty, entries)
         }

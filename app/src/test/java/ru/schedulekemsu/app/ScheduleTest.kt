@@ -648,6 +648,42 @@ class ScheduleTest {
     }
 
     @Test
+    fun synchronizationContinuesAndPersistsPersonalScheduleWhenLegacyRoleIsRecognized() = runBlocking {
+        val fixture = Fixture {
+            when (it.route) {
+                "/api/security/users" -> it.reply(503, "{}")
+                "currentGroupList" -> it.reply(200,
+                    """{"currentGroupList":[{"groupId":42,"groupName":"ПИ-251"}]}""")
+                "currentDayInfo" -> it.reply(200, """{"currentDay":{"weekNum":2}}""")
+                "weekList" -> it.reply(200, """{"result":[{"Id":72,"Num":2}]}""")
+                "getGroupSheduleTable?groupId=42&semesterWeekId=72" -> it.reply(200, groupResponse)
+                else -> error("Unexpected route: ${it.route}")
+            }
+        }
+        val legacy = Session("tester", "access", null, null)
+        assertFalse(legacy.matchesScheduleAccount(null))
+        assertFalse(legacy.matchesScheduleAccount(Session("other", "access", null, null)))
+        assertFalse(legacy.matchesScheduleAccount(Session("tester", "access", null, null, accountType = AccountType.TEACHER)))
+        fixture.repo.session = legacy
+        var persisted = emptyList<TimeTable>()
+
+        val result = fixture.repo.synchronizeSchedules(
+            cached = emptyList(),
+            stillCurrent = { legacy.matchesScheduleAccount(fixture.repo.session) },
+            persist = { fresh, stillCurrent ->
+                fixture.repo.saveSchedules(fresh, stillCurrent).also { saved ->
+                    if (saved.isNotEmpty()) persisted = saved
+                }
+            }
+        )
+
+        assertEquals(AccountType.STUDENT, fixture.repo.session?.role)
+        assertEquals(listOf(42), result.personal.map { it.choice.id })
+        assertEquals(listOf(42), persisted.map { it.choice.id })
+        assertTrue(persisted.single().snapshot.personal)
+    }
+
+    @Test
     fun roleKeepsPersonalScheduleSeparateFromBrowsedAndLegacyCaches() {
         val group = TimeTable(Choice(42, "ПИ-251", ScheduleKind.GROUP), json(groupResponse), Week.ODD, personal = true)
         val oldGroup = TimeTable(Choice(43, "ПИ-252", ScheduleKind.GROUP), json(groupResponse), Week.ODD)
@@ -776,9 +812,10 @@ class ScheduleTest {
             requests += request
             respond(request)
         }.build()
-        val repo = ScheduleRepository(EiosApi("15", "3.0.0", "https://example.test/".toHttpUrl(), client)) {
-            savedSessions.add(it)
-        }
+        val repo = ScheduleRepository(
+            EiosApi("15", "3.0.0", "https://example.test/".toHttpUrl(), client),
+            saveSession = { savedSessions.add(it) }
+        )
     }
 
     companion object {
