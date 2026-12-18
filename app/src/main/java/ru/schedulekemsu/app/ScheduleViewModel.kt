@@ -163,9 +163,21 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
     private val repository = runtime.repository
     private val connectivity = runtime.connectivity
     private val screen = MutableStateFlow(ScreenState())
-    val state = combine(screen, repository.authorization, runtime.appearance.theme) { current, authorization, theme ->
+    private val composedState = combine(screen, repository.authorization, runtime.appearance.theme) { current, authorization, theme ->
         current.copy(authorization = authorization, themeMode = theme)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, screen.value)
+    val appState = composedState.map(ScreenState::toAppUiState).distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toAppUiState())
+    val authState = composedState.map(ScreenState::toAuthUiState).distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toAuthUiState())
+    val scheduleState = composedState.map(ScreenState::toScheduleUiState).distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toScheduleUiState())
+    val searchState = composedState.map(ScreenState::toSearchUiState).distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toSearchUiState())
+    val profileState = composedState.map(ScreenState::toProfileUiState).distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toProfileUiState())
+    val cacheSettingsState = composedState.map(ScreenState::toCacheSettingsUiState).distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toCacheSettingsUiState())
     val theme = runtime.appearance.theme
 
     fun setTheme(mode: AppThemeMode) {

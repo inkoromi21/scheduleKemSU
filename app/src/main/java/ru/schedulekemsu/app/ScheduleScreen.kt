@@ -34,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,7 +48,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
+internal fun ScheduleScreen(
+    state: ScheduleUiState,
+    model: ScheduleViewModel
+) {
     val tabState = rememberSaveableStateHolder()
     var searchSession by rememberSaveable { mutableIntStateOf(0) }
     val directory = androidx.compose.runtime.key(searchSession) { rememberDirectoryState() }
@@ -91,7 +95,7 @@ internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
                     contentPadding = PaddingValues(horizontal = KemsuDimensions.ScreenInset, vertical = 16.dp)
                 ) {
                     item(key = page) {
-                        if (showProfileSettings) ProfileSettingsContent(state, model) else ProfileContent(state, model)
+                        ProfileRoute(showProfileSettings, model)
                     }
                 }
             }
@@ -120,7 +124,7 @@ internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
             }
             if (state.showScheduleSearch) {
                 BackHandler(onBack = model::closeScheduleSearch)
-                ScheduleDirectory(state, model, contentModifier, directory) { choice ->
+                SearchRoute(model, contentModifier, directory) { choice ->
                     model.chooseSearchResult(choice, selectedDay)
                 }
             } else {
@@ -143,7 +147,24 @@ internal fun ScheduleScreen(state: ScreenState, model: ScheduleViewModel) {
 }
 
 @Composable
-private fun ScheduleTopBar(state: ScreenState, model: ScheduleViewModel, openProfileSettings: () -> Unit) {
+private fun SearchRoute(
+    model: ScheduleViewModel,
+    modifier: Modifier,
+    directory: DirectoryState,
+    onChoose: (Choice) -> Unit
+) {
+    val state by model.searchState.collectAsStateWithLifecycle()
+    ScheduleDirectory(state, model, modifier, directory, onChoose)
+}
+
+@Composable
+private fun ProfileRoute(showSettings: Boolean, model: ScheduleViewModel) {
+    val state by model.profileState.collectAsStateWithLifecycle()
+    if (showSettings) ProfileSettingsContent(state, model) else ProfileContent(state, model)
+}
+
+@Composable
+private fun ScheduleTopBar(state: ScheduleUiState, model: ScheduleViewModel, openProfileSettings: () -> Unit) {
     val focus = LocalFocusManager.current
     val auth = state.authorization
     val notice = state.message.takeIf { state.section == ScheduleSection.OWN } ?: when (auth.phase) {
@@ -201,7 +222,7 @@ private fun ScheduleSource(choice: Choice, reset: () -> Unit) {
 }
 
 @Composable
-private fun ScheduleTabs(state: ScreenState, model: ScheduleViewModel) {
+private fun ScheduleTabs(state: ScheduleUiState, model: ScheduleViewModel) {
     val focus = LocalFocusManager.current
     KemsuBottomBar {
         for (section in ScheduleSection.entries) {
@@ -227,7 +248,7 @@ private fun ScheduleTabs(state: ScreenState, model: ScheduleViewModel) {
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun ScheduleContent(
-    state: ScreenState,
+    state: ScheduleUiState,
     model: ScheduleViewModel,
     modifier: Modifier,
     selectedDay: Int,
@@ -380,7 +401,7 @@ private fun ScheduleContent(
 }
 
 @Composable
-private fun ScheduleStatus(state: ScreenState) {
+private fun ScheduleStatus(state: ScheduleUiState) {
     val auth = state.authorization
     val key = state.refreshableSchedule?.key
     val refreshing = key in state.manualRefreshes || key in state.dayLoads || state.personalSyncActive

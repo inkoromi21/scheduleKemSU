@@ -67,7 +67,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun LoginScreen(state: ScreenState, model: ScheduleViewModel) {
+internal fun LoginScreen(state: AuthUiState, model: ScheduleViewModel) {
     val colors = MaterialTheme.colorScheme
     val hasLoginForm = state.ready && !state.logoutPending &&
         !state.authStorageUnavailable && state.pendingLogin == null
@@ -263,7 +263,7 @@ private fun AuthNotice(message: String) {
 }
 
 @Composable
-internal fun LoginPasswordDialog(state: ScreenState, submit: (String) -> Unit, close: () -> Unit) {
+internal fun LoginPasswordDialog(state: AuthUiState, submit: (String) -> Unit, close: () -> Unit) {
     var password by remember { mutableStateOf("") }
     val focus = LocalFocusManager.current
     val canSubmit = !state.busy && password.isNotEmpty()
@@ -302,7 +302,7 @@ internal fun LoginPasswordDialog(state: ScreenState, submit: (String) -> Unit, c
 
 @Composable
 internal fun LoginCodeForm(
-    state: ScreenState,
+    state: AuthUiState,
     submit: (String) -> Unit,
     resend: () -> Unit,
     cancel: () -> Unit,

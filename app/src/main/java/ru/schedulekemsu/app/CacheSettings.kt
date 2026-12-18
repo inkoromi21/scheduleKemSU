@@ -22,7 +22,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun CacheSettings(state: ScreenState, model: ScheduleViewModel) {
+internal fun CacheSettings(state: CacheSettingsUiState, model: ScheduleViewModel) {
     var confirmation by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     LaunchedEffect(state.profile, state.saved) { model.loadCacheUsage() }

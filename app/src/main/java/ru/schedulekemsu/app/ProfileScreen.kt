@@ -39,7 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ProfileSettingsContent(state: ScreenState, model: ScheduleViewModel) {
+internal fun ProfileSettingsContent(state: ProfileUiState, model: ScheduleViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap)) {
         ProfileThemeSettings(state, model)
         ProfileLogout(state, model::logout)
@@ -47,7 +47,7 @@ internal fun ProfileSettingsContent(state: ScreenState, model: ScheduleViewModel
 }
 
 @Composable
-internal fun ProfileContent(state: ScreenState, model: ScheduleViewModel) {
+internal fun ProfileContent(state: ProfileUiState, model: ScheduleViewModel) {
     val profile = state.profile
     val photo = profile?.photo
     val bitmap by key(photo) {
@@ -209,7 +209,7 @@ private fun ProfileField(label: String, value: String?) {
 }
 
 @Composable
-private fun ProfileSubgroupSettings(state: ScreenState, model: ScheduleViewModel) {
+private fun ProfileSubgroupSettings(state: ProfileUiState, model: ScheduleViewModel) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ProfileHeading("Моя подгруппа")
         val groups = state.personalSchedules
@@ -241,7 +241,7 @@ private fun ProfileSubgroupSettings(state: ScreenState, model: ScheduleViewModel
 }
 
 @Composable
-private fun ProfileThemeSettings(state: ScreenState, model: ScheduleViewModel) {
+private fun ProfileThemeSettings(state: ProfileUiState, model: ScheduleViewModel) {
     KemsuCard(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         KemsuChoiceMenu(
             label = "Тема оформления",
@@ -260,7 +260,7 @@ private fun ProfileThemeSettings(state: ScreenState, model: ScheduleViewModel) {
 }
 
 @Composable
-private fun ProfileLogout(state: ScreenState, logout: () -> Unit) {
+private fun ProfileLogout(state: ProfileUiState, logout: () -> Unit) {
     var confirmation by rememberSaveable { mutableStateOf(false) }
     val enabled = !state.busy && !state.cacheClearing && !state.logoutPending
     KemsuButton(

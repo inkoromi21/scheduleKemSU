@@ -5,6 +5,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,31 +23,15 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val theme by model.theme.collectAsStateWithLifecycle()
-            val state by model.state.collectAsStateWithLifecycle()
-            val showSchedule = state.hasSession && !state.logoutPending
+            val app by model.appState.collectAsStateWithLifecycle()
+            val showSchedule = app.hasSession && !app.logoutPending
             ScheduleAppTheme(theme, hasHeader = showSchedule) {
                 SideEffect {
-                    if (state.hasSession && !state.preparingSchedule) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    if (app.hasSession && !app.preparingSchedule) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
-                when {
-                    showSchedule -> ScheduleScreen(state, model)
-                    else -> LoginScreen(state, model)
-                }
-                if (resumed && state.hasSession) {
-                    when (state.authorization.phase) {
-                        EiosAuthPhase.CODE_REQUIRED -> if (state.recoveryDialogVisible) {
-                            LoginCodeForm(
-                                state, model::confirmRecovery, model::requestRecoveryCode, model::closeRecoveryDialog,
-                                dialog = true
-                            )
-                        }
-                        EiosAuthPhase.PASSWORD_REQUIRED -> if (state.passwordDialogVisible) {
-                            LoginPasswordDialog(state, model::submitNewPassword, model::closePasswordDialog)
-                        }
-                        else -> Unit
-                    }
-                }
+                if (showSchedule) ScheduleRoute(model)
+                AuthRoute(model, showLogin = !showSchedule, showRecovery = resumed && app.hasSession)
             }
         }
     }
@@ -70,4 +55,31 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         if (!isChangingConfigurations) model.onScreenStopped()
     }
+}
+
+@Composable
+private fun AuthRoute(model: ScheduleViewModel, showLogin: Boolean, showRecovery: Boolean) {
+    if (!showLogin && !showRecovery) return
+    val auth by model.authState.collectAsStateWithLifecycle()
+    if (showLogin) LoginScreen(auth, model)
+    if (showRecovery) {
+        when (auth.authorization.phase) {
+            EiosAuthPhase.CODE_REQUIRED -> if (auth.recoveryDialogVisible) {
+                LoginCodeForm(
+                    auth, model::confirmRecovery, model::requestRecoveryCode, model::closeRecoveryDialog,
+                    dialog = true
+                )
+            }
+            EiosAuthPhase.PASSWORD_REQUIRED -> if (auth.passwordDialogVisible) {
+                LoginPasswordDialog(auth, model::submitNewPassword, model::closePasswordDialog)
+            }
+            else -> Unit
+        }
+    }
+}
+
+@Composable
+private fun ScheduleRoute(model: ScheduleViewModel) {
+    val schedule by model.scheduleState.collectAsStateWithLifecycle()
+    ScheduleScreen(schedule, model)
 }

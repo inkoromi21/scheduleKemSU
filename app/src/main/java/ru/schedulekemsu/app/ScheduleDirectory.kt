@@ -121,7 +121,7 @@ internal fun rememberDirectoryState(): DirectoryState {
 
 @Composable
 internal fun ScheduleDirectory(
-    state: ScreenState,
+    state: SearchUiState,
     model: ScheduleViewModel,
     modifier: Modifier,
     directory: DirectoryState,
