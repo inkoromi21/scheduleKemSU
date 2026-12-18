@@ -3,13 +3,6 @@ package ru.schedulekemsu.app
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Protocol
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
-import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -18,7 +11,7 @@ import org.junit.Test
 import java.io.IOException
 import java.time.Instant
 
-class ScheduleTest {
+internal class ScheduleTest : EiosApiTestSupport() {
     @Test
     fun lessonProgressUsesKemerovoTimeAndTheSelectedDay() {
         val now = Instant.parse("2026-12-04T05:50:00Z").toEpochMilli()
@@ -154,7 +147,7 @@ class ScheduleTest {
         val (login, code) = fixture.requests
         assertEquals(json("""{"login":"tester","password":"fixture-password","lifetime":"5m"}"""), login.json())
         assertEquals(json("""{"login":"tester","code":"012345","lifetime":"5m"}"""), code.json())
-        assertEquals("application/json", login.body?.contentType().toString())
+        assertEquals("application/json", login.header("Content-Type"))
         assertEquals(listOf("POST", "POST"), fixture.requests.take(2).map { it.method })
         assertTrue(fixture.requests.take(2).all { it.header("x-access-token") == null })
         assertTrue(fixture.requests.drop(2).all { it.method == "GET" && it.header("x-access-token") == "access" })
@@ -804,16 +797,15 @@ class ScheduleTest {
         assertNull(fixture.repo.session)
     }
 
-    private class Fixture(respond: (Request) -> Response) {
+    private inner class Fixture(respond: (Request) -> Response) {
         val requests = mutableListOf<Request>()
         val savedSessions = mutableListOf<Session>()
-        private val client = EiosApi.clientBuilder().addInterceptor { chain ->
-            val request = chain.request()
+        private val api = testApi { request ->
             requests += request
             respond(request)
-        }.build()
+        }
         val repo = ScheduleRepository(
-            EiosApi("15", "3.0.0", "https://example.test/".toHttpUrl(), client),
+            api,
             saveSession = { savedSessions.add(it) }
         )
     }
@@ -821,19 +813,11 @@ class ScheduleTest {
     companion object {
         private val Request.route: String
             get() = url.encodedPath.removePrefix("/api/schedule/integration/") +
-                (url.encodedQuery?.let { "?$it" } ?: "")
+                (url.encodedQuery.takeIf { it.isNotEmpty() }?.let { "?$it" } ?: "")
 
-        private fun Request.json() = json(Buffer().apply { checkNotNull(body).writeTo(this) }.readUtf8())
+        private fun Request.json() = json(checkNotNull(body).decodeToString())
         private fun json(source: String) = Json.decodeFromString<JsonObject>(source)
 
-        private fun Request.reply(code: Int, json: String, location: String? = null) = Response.Builder()
-            .request(this)
-            .protocol(Protocol.HTTP_1_1)
-            .code(code)
-            .message("Fixture")
-            .body(json.toResponseBody("application/json".toMediaType()))
-            .apply { location?.let { header("Location", it) } }
-            .build()
 
         private val groupResponse = """
             {"success":true,"result":{

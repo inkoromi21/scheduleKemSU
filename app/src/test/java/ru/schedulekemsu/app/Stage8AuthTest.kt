@@ -2,12 +2,6 @@ package ru.schedulekemsu.app
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Protocol
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
@@ -18,7 +12,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TestTimeSource
 import kotlin.time.TimeSource
 
-class Stage8AuthTest {
+internal class Stage8AuthTest : EiosApiTestSupport() {
     @Test
     fun firstLoginAndRestoredSessionUseSavedCredentials() = runBlocking {
         val server = Fixture { request ->
@@ -269,22 +263,17 @@ class Stage8AuthTest {
         assertTrue(server.saved.isEmpty())
     }
 
-    private class Fixture(
+    private inner class Fixture(
         offline: Boolean = false,
         private val clock: TimeSource = TimeSource.Monotonic,
         reply: (Request) -> Response
     ) {
         val paths = CopyOnWriteArrayList<String>()
         val saved = CopyOnWriteArrayList<Session>()
-        private val api = EiosApi(
-            "15", "test", "https://stage8.example.test/".toHttpUrl(),
-            EiosApi.clientBuilder().addInterceptor { chain ->
-                val request = chain.request()
-                paths += request.url.encodedPath
-                reply(request)
-            }.build(),
-            isOffline = { offline }
-        )
+        private val api = testApi("https://stage8.example.test/", "test", offline) { request ->
+            paths += request.url.encodedPath
+            reply(request)
+        }
         val manager = newManager()
         fun newManager() = EiosSessionManager(api, clock) { saved += it }
     }
@@ -298,9 +287,5 @@ class Stage8AuthTest {
             "fixture-login", "e30.eyJleHAiOjF9.signature", "old-refresh", null, "fixture-password", AccountType.STUDENT
         )
 
-        fun Request.reply(status: Int, body: String) = Response.Builder()
-            .request(this).protocol(Protocol.HTTP_1_1).code(status).message("fixture")
-            .body(body.toResponseBody("application/json".toMediaType()))
-            .build()
     }
 }

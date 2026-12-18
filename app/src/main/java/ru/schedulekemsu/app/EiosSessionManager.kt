@@ -117,33 +117,87 @@ internal class EiosSessionManager(
     @Volatile private var recoveryFailure: RecoveryFailure? = null
     private var challenge: CodeChallenge? = null
 
+    // A token rotation must let concurrent reads finish with their original transport.
+    // Reserve it before dropping the auth mutex, including the gap before send() starts.
+    private val protectedReads = mutableMapOf<EiosApi.SessionTransport, Int>()
+
+    @Synchronized
+    private fun retainRead(source: Active) {
+        protectedReads[source.transport] = (protectedReads[source.transport] ?: 0) + 1
+    }
+
+    @Synchronized
+    private fun releaseRead(transport: EiosApi.SessionTransport) {
+        val remaining = protectedReads.getValue(transport) - 1
+        if (remaining == 0) {
+            protectedReads.remove(transport)
+            releaseIfUnused(transport)
+        } else protectedReads[transport] = remaining
+    }
+
+    @Synchronized
+    private fun releaseIfUnused(transport: EiosApi.SessionTransport) {
+        val current = active
+        if (transport !== current?.transport && transport !== current?.recoveryChallenge?.code?.transport &&
+            transport !== challenge?.transport && transport !in protectedReads
+        ) transport.invalidate()
+    }
+
+    // Called under lock or during initial restore. Never join requests under the auth mutex.
+    @Synchronized
+    private fun replaceState(next: Active?, pending: CodeChallenge? = challenge) {
+        val previous = active
+        val previousCode = challenge
+        active = next
+        challenge = pending
+        if (previous?.account !== next?.account) {
+            // Logout and account replacement still cancel reads, including earlier token generations.
+            protectedReads.keys.toList().forEach { it.invalidate() }
+        }
+        previous?.transport?.let(::releaseIfUnused)
+        previous?.recoveryChallenge?.code?.transport?.let(::releaseIfUnused)
+        previousCode?.transport?.let(::releaseIfUnused)
+    }
+
+    private suspend inline fun <T> withCandidate(
+        transport: EiosApi.SessionTransport, action: (EiosApi.SessionTransport) -> T
+    ): T = try {
+        action(transport)
+    } finally {
+        releaseIfUnused(transport)
+    }
+
     // The caller restores local data before starting network operations.
     var session: Session?
         get() = active?.session
         set(value) {
-            if (value !== active?.session) {
-                active = value?.let { Active(it, api.SessionTransport(it.cookies)) }
+            if (value !== active?.session || (value == null && challenge != null)) {
+                replaceState(value?.let { Active(it, api.SessionTransport(it.cookies)) }, null)
+                recoveryFailure = null
                 publishAuthorization()
             }
         }
 
     suspend fun login(login: String, password: String): Session? = authOperation {
-        val transport = api.SessionTransport()
-        val signedIn = signIn(transport, login, password)
-        if (signedIn == null) {
-            challenge = CodeChallenge(transport, clock.markNow() + 5.minutes)
-            null
-        } else {
-            challenge = null
-            persist(Active(signedIn, transport)).session
+        withCandidate(api.SessionTransport()) { transport ->
+            val signedIn = signIn(transport, login, password)
+            if (signedIn == null) {
+                replaceState(active, CodeChallenge(transport, clock.markNow() + 5.minutes))
+                null
+            } else {
+                replaceState(active, null)
+                persist(Active(signedIn, transport)).session
+            }
         }
     }
 
     suspend fun confirm(login: String, code: String, password: String): Session = authOperation {
-        val transport = challenge?.transport ?: api.SessionTransport()
-        val signedIn = confirmCode(transport, login, code, password)
-        challenge = null
-        persist(Active(signedIn, transport)).session
+        withCandidate(challenge?.transport ?: api.SessionTransport()) { transport ->
+            val signedIn = confirmCode(transport, login, code, password)
+            // Transfer ownership to the candidate until persistence succeeds.
+            challenge = null
+            persist(Active(signedIn, transport)).session
+        }
     }
 
     suspend fun confirmRecovery(code: String): Session = authOperation {
@@ -182,12 +236,11 @@ internal class EiosSessionManager(
         return signedInSession(transport, body, login, password)
     }
 
-    suspend fun cancelLogin() = authOperation { challenge = null }
+    suspend fun cancelLogin() = authOperation { replaceState(active, null) }
 
     suspend fun logout(clearAccount: suspend () -> Unit) = lock.withLock {
         withContext(NonCancellable) {
-            active = null
-            challenge = null
+            replaceState(null, null)
             recoveryFailure = null
             publishAuthorization()
             clearAccount()
@@ -242,10 +295,12 @@ internal class EiosSessionManager(
         val profile = path == PROFILE
         val (first, renewedBeforeRequest) = lock.withLock {
             val current = sameAccount(startedWith)
-            if (current.needsRenewal) {
+            val selected = if (current.needsRenewal) {
                 diagnostic?.let { ProfileDiagnostics.log(it.label, "renew_before_request") }
                 recover(current, seenFailure, resolveProfile = !profile) to true
             } else current to false
+            retainRead(selected.first)
+            selected
         }
 
         val reply = sendProtected(first, path, query)
@@ -258,8 +313,11 @@ internal class EiosSessionManager(
             if (current.transport !== first.transport && current.rejected && current.session.access != null) {
                 throw EiosAuthFailure(EiosAuthProblem.SESSION_EXPIRED)
             }
-            if (current.needsRenewal) recover(current, seenFailure, resolveProfile = !profile)
-            else current
+            val selected = if (current.needsRenewal) {
+                recover(current, seenFailure, resolveProfile = !profile)
+            } else current
+            retainRead(selected)
+            selected
         }
         diagnostic?.let { ProfileDiagnostics.log(it.label, "retry_after_expiration") }
         val retried = sendProtected(retry, path, query)
@@ -270,10 +328,12 @@ internal class EiosSessionManager(
         return acceptReply(retry, retried, profile)
     }
 
-    private suspend fun sendProtected(source: Active, path: String, query: Map<String, Int>): EiosReply? {
+    private suspend fun sendProtected(source: Active, path: String, query: Map<String, Int>): EiosReply? = try {
         val access = checkNotNull(source.session.access)
-        return if (path == PROFILE) readProfile(source.transport, access)
+        if (path == PROFILE) readProfile(source.transport, access)
         else source.transport.send(path, query, token = access)
+    } finally {
+        releaseRead(source.transport)
     }
 
     private suspend fun acceptReply(source: Active, reply: EiosReply?, profile: Boolean): EiosReply? = lock.withLock {
@@ -318,14 +378,15 @@ internal class EiosSessionManager(
 
     private suspend fun renew(current: Active, resolveProfile: Boolean): Active {
         val previous = current.session
-        val refreshTransport = api.SessionTransport(current.transport.snapshotCookies())
-        val refreshed = refresh(refreshTransport, previous)
-        if (refreshed != null) {
-            val updated = persist(current.copy(session = refreshed, transport = refreshTransport, rejected = false))
-            if (!resolveProfile || refreshed.role != null) return updated
-            val profile = readProfile(refreshTransport, checkNotNull(refreshed.access))
-            val session = refreshed.withProfile(profileBody(profile)).withCookies(refreshTransport.snapshotCookies())
-            return if (session === refreshed) updated else persist(updated.copy(session = session))
+        withCandidate(api.SessionTransport(current.transport.snapshotCookies())) { refreshTransport ->
+            val refreshed = refresh(refreshTransport, previous)
+            if (refreshed != null) {
+                val updated = persist(current.copy(session = refreshed, transport = refreshTransport, rejected = false))
+                if (!resolveProfile || refreshed.role != null) return updated
+                val profile = readProfile(refreshTransport, checkNotNull(refreshed.access))
+                val session = refreshed.withProfile(profileBody(profile)).withCookies(refreshTransport.snapshotCookies())
+                return if (session === refreshed) updated else persist(updated.copy(session = session))
+            }
         }
 
         if (previous.password == null) {
@@ -337,27 +398,26 @@ internal class EiosSessionManager(
         throw EiosRecoveryCodeRequired()
     }
 
-    private suspend fun signInAgain(current: Active, password: String, resolveProfile: Boolean): Active? {
-        val authTransport = api.SessionTransport()
-        val signedIn = try {
-            signIn(authTransport, current.session.login, password, resolveProfile)
-        } catch (error: EiosAuthFailure) {
-            if (error.problem == EiosAuthProblem.PASSWORD_REJECTED) requireNewPassword(current)
-            throw error
+    private suspend fun signInAgain(current: Active, password: String, resolveProfile: Boolean): Active? =
+        withCandidate(api.SessionTransport()) { authTransport ->
+            val signedIn = try {
+                signIn(authTransport, current.session.login, password, resolveProfile)
+            } catch (error: EiosAuthFailure) {
+                if (error.problem == EiosAuthProblem.PASSWORD_REJECTED) requireNewPassword(current)
+                throw error
+            }
+            if (signedIn == null) {
+                val code = CodeChallenge(authTransport, clock.markNow() + 5.minutes)
+                replaceState(current.copy(recoveryRequired = false, recoveryChallenge = RecoveryChallenge(code, password)))
+                null
+            } else completeRecovery(current, authTransport, signedIn)
         }
-        if (signedIn == null) {
-            val code = CodeChallenge(authTransport, clock.markNow() + 5.minutes)
-            active = current.copy(recoveryRequired = false, recoveryChallenge = RecoveryChallenge(code, password))
-            return null
-        }
-        return completeRecovery(current, authTransport, signedIn)
-    }
 
     private suspend fun requireNewPassword(current: Active) {
         val updated = current.copy(
             session = current.session.withPasswordRejected(), recoveryRequired = false, recoveryChallenge = null
         )
-        active = updated
+        replaceState(updated)
         if (!current.session.passwordRejected) persist(updated)
     }
 
@@ -373,7 +433,7 @@ internal class EiosSessionManager(
 
     private suspend fun persist(updated: Active): Active = withContext(NonCancellable) {
         saveSession(updated.session)
-        active = updated
+        replaceState(updated)
         updated
     }
 
