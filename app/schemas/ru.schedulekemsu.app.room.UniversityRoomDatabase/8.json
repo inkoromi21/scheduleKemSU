@@ -1,0 +1,1199 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 8,
+    "identityHash": "b58c876a4960ac74acf484e645699262",
+    "entities": [
+      {
+        "tableName": "institute",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `name` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "department",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`local_id` INTEGER NOT NULL, `eios_id` INTEGER, `name` TEXT NOT NULL, `institute_id` INTEGER, PRIMARY KEY(`local_id`), FOREIGN KEY(`institute_id`) REFERENCES `institute`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        "fields": [
+          {
+            "fieldPath": "localId",
+            "columnName": "local_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eiosId",
+            "columnName": "eios_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "instituteId",
+            "columnName": "institute_id",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "local_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_department_eios_id",
+            "unique": true,
+            "columnNames": [
+              "eios_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_department_eios_id` ON `${TABLE_NAME}` (`eios_id`)"
+          },
+          {
+            "name": "index_department_institute_id",
+            "unique": false,
+            "columnNames": [
+              "institute_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_department_institute_id` ON `${TABLE_NAME}` (`institute_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "institute",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "institute_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "program",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`local_id` INTEGER NOT NULL, `eios_id` INTEGER, `name` TEXT NOT NULL, `institute_id` INTEGER, PRIMARY KEY(`local_id`), FOREIGN KEY(`institute_id`) REFERENCES `institute`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        "fields": [
+          {
+            "fieldPath": "localId",
+            "columnName": "local_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eiosId",
+            "columnName": "eios_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "instituteId",
+            "columnName": "institute_id",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "local_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_program_eios_id",
+            "unique": true,
+            "columnNames": [
+              "eios_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_program_eios_id` ON `${TABLE_NAME}` (`eios_id`)"
+          },
+          {
+            "name": "program_name",
+            "unique": false,
+            "columnNames": [
+              "institute_id",
+              "name"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `program_name` ON `${TABLE_NAME}` (`institute_id`, `name`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "institute",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "institute_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "entity",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`kind` TEXT NOT NULL, `id` INTEGER NOT NULL, `name` TEXT NOT NULL, `name_key` TEXT NOT NULL, PRIMARY KEY(`kind`, `id`))",
+        "fields": [
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nameKey",
+            "columnName": "name_key",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "kind",
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "entity_name",
+            "unique": false,
+            "columnNames": [
+              "kind",
+              "name_key"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `entity_name` ON `${TABLE_NAME}` (`kind`, `name_key`)"
+          }
+        ]
+      },
+      {
+        "tableName": "study_group",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `kind` TEXT NOT NULL DEFAULT 'GROUP', `institute_id` INTEGER, `program_id` INTEGER, `course` INTEGER, `study_form` TEXT, PRIMARY KEY(`id`), FOREIGN KEY(`institute_id`) REFERENCES `institute`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION , FOREIGN KEY(`program_id`) REFERENCES `program`(`local_id`) ON UPDATE NO ACTION ON DELETE NO ACTION , FOREIGN KEY(`kind`, `id`) REFERENCES `entity`(`kind`, `id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'GROUP'"
+          },
+          {
+            "fieldPath": "instituteId",
+            "columnName": "institute_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "programId",
+            "columnName": "program_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "course",
+            "columnName": "course",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "studyForm",
+            "columnName": "study_form",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_study_group_institute_id",
+            "unique": false,
+            "columnNames": [
+              "institute_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_study_group_institute_id` ON `${TABLE_NAME}` (`institute_id`)"
+          },
+          {
+            "name": "index_study_group_program_id",
+            "unique": false,
+            "columnNames": [
+              "program_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_study_group_program_id` ON `${TABLE_NAME}` (`program_id`)"
+          },
+          {
+            "name": "index_study_group_kind_id",
+            "unique": false,
+            "columnNames": [
+              "kind",
+              "id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_study_group_kind_id` ON `${TABLE_NAME}` (`kind`, `id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "institute",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "institute_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "program",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "program_id"
+            ],
+            "referencedColumns": [
+              "local_id"
+            ]
+          },
+          {
+            "table": "entity",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "kind",
+              "id"
+            ],
+            "referencedColumns": [
+              "kind",
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "teacher",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `kind` TEXT NOT NULL DEFAULT 'TEACHER', `department_id` INTEGER, PRIMARY KEY(`id`), FOREIGN KEY(`department_id`) REFERENCES `department`(`local_id`) ON UPDATE NO ACTION ON DELETE NO ACTION , FOREIGN KEY(`kind`, `id`) REFERENCES `entity`(`kind`, `id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'TEACHER'"
+          },
+          {
+            "fieldPath": "departmentId",
+            "columnName": "department_id",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_teacher_department_id",
+            "unique": false,
+            "columnNames": [
+              "department_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_teacher_department_id` ON `${TABLE_NAME}` (`department_id`)"
+          },
+          {
+            "name": "index_teacher_kind_id",
+            "unique": false,
+            "columnNames": [
+              "kind",
+              "id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_teacher_kind_id` ON `${TABLE_NAME}` (`kind`, `id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "department",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "department_id"
+            ],
+            "referencedColumns": [
+              "local_id"
+            ]
+          },
+          {
+            "table": "entity",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "kind",
+              "id"
+            ],
+            "referencedColumns": [
+              "kind",
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "subgroup",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`local_id` INTEGER NOT NULL, `group_id` INTEGER NOT NULL, `eios_id` INTEGER, `name` TEXT, PRIMARY KEY(`local_id`), FOREIGN KEY(`group_id`) REFERENCES `study_group`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        "fields": [
+          {
+            "fieldPath": "localId",
+            "columnName": "local_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "groupId",
+            "columnName": "group_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eiosId",
+            "columnName": "eios_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "local_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_subgroup_group_id_eios_id",
+            "unique": true,
+            "columnNames": [
+              "group_id",
+              "eios_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_subgroup_group_id_eios_id` ON `${TABLE_NAME}` (`group_id`, `eios_id`)"
+          },
+          {
+            "name": "index_subgroup_group_id_local_id",
+            "unique": true,
+            "columnNames": [
+              "group_id",
+              "local_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_subgroup_group_id_local_id` ON `${TABLE_NAME}` (`group_id`, `local_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "study_group",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "group_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "academic_period",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`key` TEXT NOT NULL, `semester_id` INTEGER, `first_day` INTEGER, `last_day` INTEGER, PRIMARY KEY(`key`))",
+        "fields": [
+          {
+            "fieldPath": "key",
+            "columnName": "key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "semesterId",
+            "columnName": "semester_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "firstDay",
+            "columnName": "first_day",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastDay",
+            "columnName": "last_day",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "key"
+          ]
+        }
+      },
+      {
+        "tableName": "academic_week",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`period_key` TEXT NOT NULL, `number` INTEGER NOT NULL, `eios_id` INTEGER, PRIMARY KEY(`period_key`, `number`), FOREIGN KEY(`period_key`) REFERENCES `academic_period`(`key`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        "fields": [
+          {
+            "fieldPath": "periodKey",
+            "columnName": "period_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "number",
+            "columnName": "number",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eiosId",
+            "columnName": "eios_id",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "period_key",
+            "number"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_academic_week_period_key_eios_id",
+            "unique": true,
+            "columnNames": [
+              "period_key",
+              "eios_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_academic_week_period_key_eios_id` ON `${TABLE_NAME}` (`period_key`, `eios_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "academic_period",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "period_key"
+            ],
+            "referencedColumns": [
+              "key"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "observed_academic_week",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`day` INTEGER NOT NULL, `number` INTEGER, `parity` TEXT, PRIMARY KEY(`day`))",
+        "fields": [
+          {
+            "fieldPath": "day",
+            "columnName": "day",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "number",
+            "columnName": "number",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "parity",
+            "columnName": "parity",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "day"
+          ]
+        }
+      },
+      {
+        "tableName": "observed_academic_period",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `period_key` TEXT NOT NULL, `observed_day` INTEGER NOT NULL, `first_day` INTEGER NOT NULL, `last_day` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "periodKey",
+            "columnName": "period_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "observedDay",
+            "columnName": "observed_day",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "firstDay",
+            "columnName": "first_day",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastDay",
+            "columnName": "last_day",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "schedule",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `kind` TEXT NOT NULL, `owner_id` INTEGER NOT NULL, `period_key` TEXT NOT NULL, `slice` TEXT NOT NULL, `parity` TEXT, `anchor_day` INTEGER, `anchor_week` INTEGER, `source_week_id` INTEGER, `received_at` INTEGER NOT NULL, `saved_at` TEXT NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`period_key`) REFERENCES `academic_period`(`key`) ON UPDATE NO ACTION ON DELETE NO ACTION , FOREIGN KEY(`kind`, `owner_id`) REFERENCES `entity`(`kind`, `id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ownerId",
+            "columnName": "owner_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "periodKey",
+            "columnName": "period_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "slice",
+            "columnName": "slice",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "parity",
+            "columnName": "parity",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "anchorDay",
+            "columnName": "anchor_day",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "anchorWeek",
+            "columnName": "anchor_week",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "sourceWeekId",
+            "columnName": "source_week_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "receivedAt",
+            "columnName": "received_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "savedAt",
+            "columnName": "saved_at",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_schedule_kind_owner_id_period_key_slice",
+            "unique": true,
+            "columnNames": [
+              "kind",
+              "owner_id",
+              "period_key",
+              "slice"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_schedule_kind_owner_id_period_key_slice` ON `${TABLE_NAME}` (`kind`, `owner_id`, `period_key`, `slice`)"
+          },
+          {
+            "name": "index_schedule_period_key",
+            "unique": false,
+            "columnNames": [
+              "period_key"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_schedule_period_key` ON `${TABLE_NAME}` (`period_key`)"
+          },
+          {
+            "name": "schedule_received",
+            "unique": false,
+            "columnNames": [
+              "kind",
+              "owner_id",
+              "received_at"
+            ],
+            "orders": [
+              "ASC",
+              "ASC",
+              "DESC"
+            ],
+            "createSql": "CREATE INDEX IF NOT EXISTS `schedule_received` ON `${TABLE_NAME}` (`kind` ASC, `owner_id` ASC, `received_at` DESC)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "academic_period",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "period_key"
+            ],
+            "referencedColumns": [
+              "key"
+            ]
+          },
+          {
+            "table": "entity",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "kind",
+              "owner_id"
+            ],
+            "referencedColumns": [
+              "kind",
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "schedule_day",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`schedule_id` INTEGER NOT NULL, `weekday` INTEGER NOT NULL, `name` TEXT NOT NULL, PRIMARY KEY(`schedule_id`, `weekday`), FOREIGN KEY(`schedule_id`) REFERENCES `schedule`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "scheduleId",
+            "columnName": "schedule_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "weekday",
+            "columnName": "weekday",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "schedule_id",
+            "weekday"
+          ]
+        },
+        "foreignKeys": [
+          {
+            "table": "schedule",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "schedule_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "lesson",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `merge_key` TEXT, `number` INTEGER NOT NULL, `time` TEXT NOT NULL, `parity` TEXT NOT NULL, `subject` TEXT NOT NULL, `room` TEXT, `lesson_type` TEXT, `first_week` INTEGER, `last_week` INTEGER, `group_id` INTEGER, `teacher_id` INTEGER, `subgroup_id` INTEGER, PRIMARY KEY(`id`), FOREIGN KEY(`group_id`) REFERENCES `study_group`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION , FOREIGN KEY(`teacher_id`) REFERENCES `teacher`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION , FOREIGN KEY(`group_id`, `subgroup_id`) REFERENCES `subgroup`(`group_id`, `local_id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mergeKey",
+            "columnName": "merge_key",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "number",
+            "columnName": "number",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "time",
+            "columnName": "time",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "parity",
+            "columnName": "parity",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "subject",
+            "columnName": "subject",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "room",
+            "columnName": "room",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lessonType",
+            "columnName": "lesson_type",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "firstWeek",
+            "columnName": "first_week",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastWeek",
+            "columnName": "last_week",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "groupId",
+            "columnName": "group_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "teacherId",
+            "columnName": "teacher_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "subgroupId",
+            "columnName": "subgroup_id",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_lesson_merge_key",
+            "unique": true,
+            "columnNames": [
+              "merge_key"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_lesson_merge_key` ON `${TABLE_NAME}` (`merge_key`)"
+          },
+          {
+            "name": "index_lesson_group_id_subgroup_id",
+            "unique": false,
+            "columnNames": [
+              "group_id",
+              "subgroup_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_lesson_group_id_subgroup_id` ON `${TABLE_NAME}` (`group_id`, `subgroup_id`)"
+          },
+          {
+            "name": "index_lesson_teacher_id",
+            "unique": false,
+            "columnNames": [
+              "teacher_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_lesson_teacher_id` ON `${TABLE_NAME}` (`teacher_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "study_group",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "group_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "teacher",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "teacher_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "subgroup",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "group_id",
+              "subgroup_id"
+            ],
+            "referencedColumns": [
+              "group_id",
+              "local_id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "schedule_lesson",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`schedule_id` INTEGER NOT NULL, `weekday` INTEGER NOT NULL, `position` INTEGER NOT NULL, `lesson_id` INTEGER NOT NULL, `details` TEXT NOT NULL, `teacher_name` TEXT, `group_name` TEXT, `period_type` TEXT, `audience` TEXT, PRIMARY KEY(`schedule_id`, `weekday`, `position`), FOREIGN KEY(`lesson_id`) REFERENCES `lesson`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION , FOREIGN KEY(`schedule_id`, `weekday`) REFERENCES `schedule_day`(`schedule_id`, `weekday`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "scheduleId",
+            "columnName": "schedule_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "weekday",
+            "columnName": "weekday",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "position",
+            "columnName": "position",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lessonId",
+            "columnName": "lesson_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "details",
+            "columnName": "details",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "teacherName",
+            "columnName": "teacher_name",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "groupName",
+            "columnName": "group_name",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "periodType",
+            "columnName": "period_type",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "audience",
+            "columnName": "audience",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "schedule_id",
+            "weekday",
+            "position"
+          ]
+        },
+        "indices": [
+          {
+            "name": "schedule_lesson_entry",
+            "unique": false,
+            "columnNames": [
+              "lesson_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `schedule_lesson_entry` ON `${TABLE_NAME}` (`lesson_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "lesson",
+            "onDelete": "NO ACTION",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "lesson_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "schedule_day",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "schedule_id",
+              "weekday"
+            ],
+            "referencedColumns": [
+              "schedule_id",
+              "weekday"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "directory_refresh",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`catalog` TEXT NOT NULL, `completed_at` INTEGER NOT NULL, PRIMARY KEY(`catalog`))",
+        "fields": [
+          {
+            "fieldPath": "catalog",
+            "columnName": "catalog",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completedAt",
+            "columnName": "completed_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "catalog"
+          ]
+        }
+      },
+      {
+        "tableName": "university_schedule_failure",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`kind` TEXT NOT NULL, `owner_id` INTEGER NOT NULL, `period_key` TEXT NOT NULL, `slice` TEXT NOT NULL, PRIMARY KEY(`kind`, `owner_id`, `period_key`, `slice`))",
+        "fields": [
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ownerId",
+            "columnName": "owner_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "periodKey",
+            "columnName": "period_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "slice",
+            "columnName": "slice",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "kind",
+            "owner_id",
+            "period_key",
+            "slice"
+          ]
+        }
+      },
+      {
+        "tableName": "university_sync_progress",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`period_key` TEXT NOT NULL, `task` TEXT NOT NULL, `result` TEXT, PRIMARY KEY(`period_key`, `task`))",
+        "fields": [
+          {
+            "fieldPath": "periodKey",
+            "columnName": "period_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "task",
+            "columnName": "task",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "result",
+            "columnName": "result",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "period_key",
+            "task"
+          ]
+        }
+      },
+      {
+        "tableName": "university_sync_state",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `last_completed_at` INTEGER, `run_key` TEXT, `period_key` TEXT, `started_at` INTEGER, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastCompletedAt",
+            "columnName": "last_completed_at",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "runKey",
+            "columnName": "run_key",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "periodKey",
+            "columnName": "period_key",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "startedAt",
+            "columnName": "started_at",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b58c876a4960ac74acf484e645699262')"
+    ]
+  }
+}

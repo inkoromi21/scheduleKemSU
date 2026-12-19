@@ -1,6 +1,7 @@
 package ru.schedulekemsu.app
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -94,8 +95,12 @@ internal class LocalDataTest : StorageFixture() {
         val fresh = accountStore()
         assertEquals("Личный вариант", fresh.readSchedules(first).single().days.first().lessons.first().subject)
         assertEquals("Общий вариант", fresh.universitySchedule(group)!!.days.first().lessons.first().subject)
-        assertEquals("0", database().readableDatabase.scalar("SELECT count(*) FROM lesson WHERE subject='Личный вариант'"))
         assertTrue(runCatching { fresh.readSchedules(second) }.exceptionOrNull() is AuthStorageUnavailable)
+        closeStores()
+        val path = context.getDatabasePath(UNIVERSITY_SCHEDULE_DB).path
+        SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            assertEquals("0", db.scalar("SELECT count(*) FROM lesson WHERE subject='Личный вариант'"))
+        }
     }
 
     @Test fun logoutAndReloginRetainOnlyPerLoginChoicesAndSharedData(): Unit = runBlocking {
@@ -478,7 +483,9 @@ internal class LocalDataTest : StorageFixture() {
         login(store)
         database().writableDatabase.execSQL("DROP TABLE observed_academic_period")
         closeStores()
-        val restored = restoreOffline()
+        // This fixture deliberately removes a v7 table. Only the v7 helper can read the remaining
+        // weeks without migrating an incomplete schema. Room refusal is covered in RoomIntegrationTest.
+        val restored = restoreOffline(accountStore { UniversityScheduleDb(context) })
         assertNull(restored.academicPeriod)
         assertEquals(Week.EVEN, restored.observedWeeks[MONDAY + 7]!!.parity)
         assertEquals("6", database().readableDatabase.scalar("SELECT count(*) FROM schedule"))

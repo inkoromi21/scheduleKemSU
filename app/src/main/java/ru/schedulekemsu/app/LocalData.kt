@@ -23,6 +23,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.decodeFromJsonElement
 import okio.ByteString.Companion.encodeUtf8
+import ru.schedulekemsu.app.room.RoomUniversityStorage
+import ru.schedulekemsu.app.room.UniversityRoomDatabase
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
@@ -62,9 +64,13 @@ private class AccountGeneration(val login: String?) : AbstractCoroutineContextEl
     companion object Key : CoroutineContext.Key<AccountGeneration>
 }
 
+private class CacheGeneration : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<CacheGeneration>
+}
+
 internal class LocalData(
     private val context: Context,
-    universityFactory: () -> UniversityStorage = { UniversityScheduleDb(context.applicationContext) }
+    universityFactory: () -> UniversityStorage = { RoomUniversityStorage(UniversityRoomDatabase.openApplication(context)) }
 ) : Closeable {
     private val sessionFile by lazy { File(context.noBackupFilesDir, "eios-session.bin") }
     private val pendingFile by lazy { File(context.noBackupFilesDir, "eios-session.tmp") }
@@ -73,13 +79,42 @@ internal class LocalData(
     private val pendingScheduleFile by lazy { File(context.noBackupFilesDir, "account-schedules.tmp") }
     private val sharedStore = lazy(universityFactory)
     private val university by sharedStore
-    override fun close() {
-        if (sharedStore.isInitialized()) university.close()
+    private var closed = false
+
+    // The runtime owns this handle for the process lifetime. Explicit teardown runs on a worker.
+    override fun close() = synchronized(LOCK) {
+        if (!closed) {
+            closed = true
+            if (sharedStore.isInitialized()) university.close()
+        }
+    }
+
+    // One lock order for personal files, Room transactions, cleanup and close. No suspensions
+    // under the lock. A cancelled worker already inside Room must finish before cleanup proceeds.
+    private suspend fun <T> storageIO(action: () -> T): T = withContext(Dispatchers.IO) {
+        val caller = currentCoroutineContext()
+        synchronized(LOCK) {
+            caller.ensureActive()
+            check(!closed) { "Local storage closed" }
+            action()
+        }
+    }
+
+    private suspend fun <T> sharedWrite(started: CoroutineContext = accountContext, action: () -> T): T {
+        val caller = currentCoroutineContext()
+        val account = caller[AccountGeneration] ?: started[AccountGeneration]
+        val cache = caller[CacheGeneration] ?: started[CacheGeneration]
+        return storageIO {
+            if (account !== activeGeneration || cache !== cacheGeneration) {
+                throw CancellationException("Obsolete storage operation")
+            }
+            action()
+        }
     }
 
     @Volatile private var generation = activeGeneration
     // Capture when starting account work, before waiting for a response or a writer lock.
-    val accountContext: CoroutineContext get() = generation
+    val accountContext: CoroutineContext get() = generation + cacheGeneration
 
     private fun bindAccount(login: String?, newSession: Boolean = false) {
         if (newSession || login == null || activeGeneration.login != login) {
@@ -89,12 +124,22 @@ internal class LocalData(
     }
 
     private suspend fun <T> accountStorage(
-        login: String, started: AccountGeneration = generation, action: () -> T
+        login: String, started: CoroutineContext = accountContext, action: () -> T
+    ): T = accountIO(login, started) { privateData(action) }
+
+    // Keep Room failures distinct from failures of the encrypted container.
+    private suspend fun <T> accountIO(
+        login: String, started: CoroutineContext = accountContext, action: () -> T
     ): T {
-        val expected = currentCoroutineContext()[AccountGeneration] ?: started
-        return authStorage {
-            check(expected === activeGeneration && expected.login == login)
-            check(!logoutMarker.exists() && sessionFile.exists())
+        val caller = currentCoroutineContext()
+        val expected = caller[AccountGeneration] ?: checkNotNull(started[AccountGeneration])
+        val cache = caller[CacheGeneration] ?: started[CacheGeneration]
+        return storageIO {
+            privateData {
+                check(expected === activeGeneration && expected.login == login)
+                if (cache !== cacheGeneration) throw CancellationException("Obsolete cache operation")
+                check(!logoutMarker.exists() && sessionFile.exists())
+            }
             action()
         }
     }
@@ -151,8 +196,8 @@ internal class LocalData(
         }
     }
 
-    suspend fun cacheUsage(login: String): CacheUsage = accountStorage(login) {
-        val account = migrateScheduleCache(login)
+    suspend fun cacheUsage(login: String): CacheUsage = accountIO(login) {
+        val account = privateData { migrateScheduleCache(login) }
         val shared = university.cacheSizeBytes()
         val temporary = context.cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         val photos = account.profile?.photo?.let { Base64.decode(it, Base64.NO_WRAP).size.toLong() } ?: 0L
@@ -161,15 +206,20 @@ internal class LocalData(
 
     // Called after timetable downloads and other cache writers have stopped.
     suspend fun clearCachedData(login: String) {
-        accountStorage(login) {
-            val account = migrateScheduleCache(login)
-            writeAccountSchedules(account.copy(tables = emptyList(), groups = emptyList(),
-                groupSemesterChanges = emptyMap(), profile = null))
-        }
-        withContext(Dispatchers.IO) {
-            university.clearCachedData()
-            // Delete disposable files only; never touch filesDir, noBackupFilesDir or preferences wholesale.
-            context.cacheDir.listFiles().orEmpty().forEach { file -> check(file.deleteRecursively()) }
+        accountIO(login) {
+            val account = privateData { migrateScheduleCache(login) }
+            try {
+                university.clearCachedData()
+                privateData {
+                    writeAccountSchedules(account.copy(tables = emptyList(), groups = emptyList(),
+                        groupSemesterChanges = emptyMap(), profile = null))
+                }
+                // Only disposable files. Never remove preferences or noBackupFilesDir wholesale.
+                context.cacheDir.listFiles().orEmpty().forEach { file -> check(file.deleteRecursively()) }
+            } finally {
+                // Invalidate writers started before OR during cleanup, even after a partial failure.
+                cacheGeneration = CacheGeneration()
+            }
         }
     }
 
@@ -201,7 +251,7 @@ internal class LocalData(
             }
         }.groupBy { it.choice.key }.values.mapNotNull { it.currentPeriodTable() }
     }.let { tables ->
-        withContext(Dispatchers.IO) {
+        storageIO {
             tables.map { table ->
                 if (!table.snapshot.personal || table.choice.kind != ScheduleKind.GROUP) return@map table
                 optionalSharedRead("subgroup_observations", table) {
@@ -212,7 +262,7 @@ internal class LocalData(
     }
 
     suspend fun saveSchedules(login: String, tables: List<TimeTable>) {
-        val started = generation
+        val started = accountContext
         val (personal, shared) = tables.partition { it.snapshot.personal }
         if (personal.isNotEmpty()) accountStorage(login, started) {
             val account = migrateScheduleCache(login)
@@ -220,7 +270,10 @@ internal class LocalData(
                 tables = mergeSchedules(account.tables, personal.map(TimeTable::snapshotForPersonalCache))
             ))
         }
-        if (shared.isNotEmpty()) withContext(Dispatchers.IO) { university.saveSchedules(shared) }
+        if (shared.isNotEmpty()) sharedWrite(started) {
+            check(started[AccountGeneration]?.login == login)
+            university.saveSchedules(shared)
+        }
     }
 
     suspend fun readOwnGroups(login: String): List<OwnGroup> = accountStorage(login) {
@@ -229,7 +282,7 @@ internal class LocalData(
 
     suspend fun readProfileStudies(login: String): List<ProfileStudy> {
         val groups = readOwnGroups(login)
-        return withContext(Dispatchers.IO) {
+        return storageIO {
             groups.map { group ->
                 val institute = group.instituteName?.trim()?.takeIf(String::isNotEmpty)
                     ?: optionalSharedRead("institute", null) { university.instituteName(group.id, group.instituteId) }
@@ -299,15 +352,15 @@ internal class LocalData(
 
     suspend fun saveUniversityCatalog(
         catalog: Catalog, faculty: Int?, entries: List<CatalogEntry>
-    ) = withContext(Dispatchers.IO) {
+    ) = sharedWrite {
         university.saveCatalog(catalog, faculty, entries)
         if (catalog == Catalog.FACULTIES || catalog == Catalog.GROUPS) profileStudyRevision.update { it + 1 }
     }
 
     suspend fun universityChoices(catalog: Catalog, query: String = "", faculty: Int? = null) =
-        withContext(Dispatchers.IO) { university.choices(catalog, query, faculty) }
+        storageIO { university.choices(catalog, query, faculty) }
 
-    suspend fun universitySchedule(choice: Choice) = withContext(Dispatchers.IO) { university.schedule(choice) }
+    suspend fun universitySchedule(choice: Choice) = storageIO { university.schedule(choice) }
 
     // Only optional enrichment of private data may degrade. Never report a failed write as success.
     private inline fun <T> optionalSharedRead(operation: String, fallback: T, read: () -> T): T =
@@ -320,39 +373,39 @@ internal class LocalData(
             fallback
         }
 
-    suspend fun cachedCalendar(): LocalAcademicCalendar = withContext(Dispatchers.IO) {
+    suspend fun cachedCalendar(): LocalAcademicCalendar = storageIO {
         LocalAcademicCalendar(
             optionalSharedRead("academic_period", null) { university.activePeriod() },
             optionalSharedRead("academic_weeks", emptyMap()) { university.observedWeeks() }
         )
     }
 
-    suspend fun activeAcademicPeriod() = withContext(Dispatchers.IO) { university.activePeriod() }
+    suspend fun activeAcademicPeriod() = storageIO { university.activePeriod() }
 
     suspend fun observeAcademicPeriod(period: AcademicPeriod) =
-        withContext(Dispatchers.IO) { university.observePeriod(period) }
+        sharedWrite { university.observePeriod(period) }
 
-    suspend fun observedAcademicWeeks() = withContext(Dispatchers.IO) { university.observedWeeks() }
+    suspend fun observedAcademicWeeks() = storageIO { university.observedWeeks() }
 
     suspend fun saveObservedAcademicWeek(week: ObservedAcademicWeek) =
-        withContext(Dispatchers.IO) { university.saveObservedWeek(week) }
+        sharedWrite { university.saveObservedWeek(week) }
 
     suspend fun scheduleDirectory(kind: ScheduleKind) =
-        withContext(Dispatchers.IO) { university.directory(kind) }
+        storageIO { university.directory(kind) }
 
     suspend fun directoryUpdatedAt(catalog: Catalog) =
-        withContext(Dispatchers.IO) { university.directoryUpdatedAt(catalog) }
+        storageIO { university.directoryUpdatedAt(catalog) }
 
     suspend fun markDirectoryUpdated(catalog: Catalog, completedAt: Long) =
-        withContext(Dispatchers.IO) { university.markDirectoryUpdated(catalog, completedAt) }
+        sharedWrite { university.markDirectoryUpdated(catalog, completedAt) }
 
     suspend fun relatedSchedules(name: String, kind: ScheduleKind, known: List<TimeTable>): List<Choice> =
-        withContext(Dispatchers.IO) {
+        storageIO {
             val directory = university.directory(kind).map(ScheduleDirectoryEntry::choice)
             participantMatches(name, kind, directory + known.map(TimeTable::choice))
         }
 
-    suspend fun universityLessonsOn(choice: Choice, day: Int): List<Lesson>? = withContext(Dispatchers.IO) {
+    suspend fun universityLessonsOn(choice: Choice, day: Int): List<Lesson>? = storageIO {
         university.schedule(choice, weekdayIndex(day) + 1)?.lessonsOn(day, university.activePeriod())
     }
 
@@ -551,19 +604,17 @@ internal class LocalData(
         }
     }
 
-    private suspend fun <T> authStorage(action: () -> T): T = withContext(Dispatchers.IO) {
-        val caller = currentCoroutineContext()
-        synchronized(LOCK) {
-            caller.ensureActive()
-            try {
-                action()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: AuthSessionLost) {
-                throw error
-            } catch (_: Exception) {
-                throw AuthStorageUnavailable()
-            }
+    private suspend fun <T> authStorage(action: () -> T): T = storageIO { privateData(action) }
+
+    private fun <T> privateData(action: () -> T): T {
+        return try {
+            action()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: AuthSessionLost) {
+            throw error
+        } catch (_: Exception) {
+            throw AuthStorageUnavailable()
         }
     }
 
@@ -572,6 +623,7 @@ internal class LocalData(
     private companion object {
         val LOCK = Any()
         @Volatile var activeGeneration = AccountGeneration(null)
+        @Volatile var cacheGeneration = CacheGeneration()
         const val FORMAT_VERSION: Byte = 1
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

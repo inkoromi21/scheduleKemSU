@@ -1144,7 +1144,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             return it.job
         }
         val work = NetworkWork(priority)
-        val job = viewModelScope.launch(work, start = CoroutineStart.LAZY) {
+        val job = viewModelScope.launch(work + runtime.accountStorageContext, start = CoroutineStart.LAZY) {
             suspend fun publishLocal() {
                 val entries = repository.scheduleDirectory(kind)
                 screen.update {
