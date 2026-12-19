@@ -17,7 +17,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
     fun firstLoginAndRestoredSessionUseSavedCredentials() = runBlocking {
         val server = Fixture { request ->
             when (request.url.encodedPath) {
-                "/api/auth" -> request.reply(200, TOKENS)
+                EiosApi.loginPath -> request.reply(200, TOKENS)
                 "/api/security/users" -> request.reply(200, PROFILE)
                 "/private" -> {
                     assertEquals("stage8-access", request.header("x-access-token"))
@@ -33,7 +33,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         restored.session = session
         restored.restoreSession()
         restored.read("/private", emptyMap())
-        assertEquals(listOf("/api/auth", "/api/security/users", "/private"), server.paths)
+        assertEquals(listOf(EiosApi.loginPath, "/api/security/users", "/private"), server.paths)
         assertEquals(EiosAuthPhase.READY, restored.authorization.value.phase)
     }
 
@@ -44,7 +44,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
                 when (request.url.encodedPath) {
                     "/api/refresh-token" -> if (refreshAccepted) request.reply(200, TOKENS)
                         else request.reply(403, "{}")
-                    "/api/auth" -> request.reply(200, TOKENS)
+                    EiosApi.loginPath -> request.reply(200, TOKENS)
                     "/api/security/users" -> request.reply(200, PROFILE)
                     "/private" -> request.reply(200, "{}")
                     else -> error("Unexpected route")
@@ -60,7 +60,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
             }
             server.manager.read("/private", emptyMap())
             assertEquals("/api/refresh-token", server.paths.first())
-            assertEquals(if (refreshAccepted) 0 else 1, server.paths.count { it == "/api/auth" })
+            assertEquals(if (refreshAccepted) 0 else 1, server.paths.count { it == EiosApi.loginPath })
             assertEquals("stage8-access", server.saved.last().access)
             assertEquals(EiosAuthPhase.READY, server.manager.authorization.value.phase)
         }
@@ -75,7 +75,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         ))
         val server = Fixture { request ->
             when (request.url.encodedPath) {
-                "/api/auth" -> request.reply(200, CODE_REQUIRED)
+                EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
                 "/api/auth-by-code" -> responses.removeFirst().let { (status, body) -> request.reply(status, body) }
                 "/api/security/users" -> request.reply(200, PROFILE)
                 else -> error("Unexpected route")
@@ -102,7 +102,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         val server = Fixture { request ->
             when (request.url.encodedPath) {
                 "/api/refresh-token" -> request.reply(403, "{}")
-                "/api/auth" -> request.reply(200, CODE_REQUIRED)
+                EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
                 "/api/auth-by-code" -> request.reply(200, TOKENS)
                 "/api/security/users" -> request.reply(200, PROFILE)
                 "/private" -> request.reply(200, "{}")
@@ -118,7 +118,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         assertEquals(0L, server.manager.authorization.value.resendSecondsRemaining)
         assertNull(server.manager.requestRecoveryCode())
         assertEquals(EiosAuthPhase.CODE_REQUIRED, server.manager.authorization.value.phase)
-        assertEquals(listOf("/api/refresh-token", "/api/auth"), server.paths)
+        assertEquals(listOf("/api/refresh-token", EiosApi.loginPath), server.paths)
         assertSame(saved, server.manager.session)
         assertTrue(server.saved.isEmpty())
         server.manager.confirmRecovery("123456")
@@ -133,7 +133,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         val server = Fixture(clock = clock) { request ->
             when (request.url.encodedPath) {
                 "/api/refresh-token" -> request.reply(403, "{}")
-                "/api/auth" -> request.reply(200, CODE_REQUIRED)
+                EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
                 else -> error("Unexpected route")
             }
         }
@@ -145,11 +145,11 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         clock += 4.minutes
         assertEquals(60L, manager.authorization.value.resendSecondsRemaining)
         assertNull(manager.requestRecoveryCode())
-        assertEquals(1, server.paths.count { it == "/api/auth" })
+        assertEquals(1, server.paths.count { it == EiosApi.loginPath })
         clock += 1.minutes
         assertEquals(0L, manager.authorization.value.resendSecondsRemaining)
         assertNull(manager.requestRecoveryCode())
-        assertEquals(2, server.paths.count { it == "/api/auth" })
+        assertEquals(2, server.paths.count { it == EiosApi.loginPath })
         assertEquals(300L, manager.authorization.value.resendSecondsRemaining)
     }
 
@@ -159,7 +159,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         val server = Fixture { request ->
             when (request.url.encodedPath) {
                 "/api/refresh-token" -> request.reply(403, "{}")
-                "/api/auth" -> if (first) request.reply(401, """{"message":"invalid password"}""")
+                EiosApi.loginPath -> if (first) request.reply(401, """{"message":"invalid password"}""")
                     else request.reply(200, CODE_REQUIRED)
                 "/api/auth-by-code" -> request.reply(200, TOKENS)
                 "/api/security/users" -> request.reply(200, PROFILE)
@@ -176,7 +176,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         restored.session = persisted
         assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, restored.authorization.value.phase)
         repeat(2) { assertTrue(runCatching { restored.restoreSession() }.exceptionOrNull() is EiosAuthFailure) }
-        assertEquals(listOf("/api/refresh-token", "/api/auth"), server.paths)
+        assertEquals(listOf("/api/refresh-token", EiosApi.loginPath), server.paths)
         first = false
         assertNull(restored.replacePassword("replacement-password"))
         val renewed = restored.confirmRecovery("123456")
@@ -190,7 +190,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         val server = Fixture { request ->
             when (request.url.encodedPath) {
                 "/api/refresh-token" -> request.reply(403, "{}")
-                "/api/auth" -> request.reply(401, """{"message":"invalid password"}""")
+                EiosApi.loginPath -> request.reply(401, """{"message":"invalid password"}""")
                 else -> error("Protected request must not be sent")
             }
         }
@@ -211,7 +211,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
             assertTrue(runCatching { restored.restoreSession() }.exceptionOrNull() is EiosAuthFailure)
         }
 
-        assertEquals(listOf("/api/refresh-token", "/api/auth"), server.paths)
+        assertEquals(listOf("/api/refresh-token", EiosApi.loginPath), server.paths)
         assertEquals(passwordRequired.access, restored.session?.access)
         assertEquals(passwordRequired.refresh, restored.session?.refresh)
         assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, restored.authorization.value.phase)

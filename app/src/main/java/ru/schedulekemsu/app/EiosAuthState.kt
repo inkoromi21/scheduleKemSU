@@ -32,5 +32,6 @@ internal data class EiosAuthState(
 
 internal open class EiosAuthFailure(
     val problem: EiosAuthProblem,
-    message: String = problem.message
-) : EiosSessionUnavailable(message)
+    message: String = problem.message,
+    http: NetworkHttpInfo? = null
+) : EiosSessionUnavailable(message, http)

@@ -59,7 +59,7 @@ internal class EiosPhotoTest {
             assertEquals("https://api-next.kemsu.ru/photo?id=42", request.url.toString())
             assertEquals(listOf("test-token"), request.headers.getAll("x-access-token"))
             assertNull(request.headers[HttpHeaders.Cookie])
-            assertEquals("Android 15 / Dart 3.10.8 / Build version 3.0.0 / kemsuMobile",
+            assertEquals("KemsuSchedule/3.0.0 (Android 15)",
                 request.headers[HttpHeaders.UserAgent])
             respond(bytes, headers = headersOf(HttpHeaders.ContentType, "IMAGE/PNG; charset=binary"))
         }

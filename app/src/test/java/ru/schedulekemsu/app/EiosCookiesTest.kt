@@ -187,7 +187,7 @@ internal class EiosCookiesTest : EiosApiTestSupport() {
         var attempts = 0
         val api = testApi {
             when (it.url.encodedPath) {
-                "/api/auth" -> it.reply(200, """{"twoFactorAuthEnabled":true}""",
+                EiosApi.loginPath -> it.reply(200, """{"twoFactorAuthEnabled":true}""",
                     setCookies = listOf("sid=challenge; Path=/"))
                 "/api/auth-by-code" -> {
                     assertEquals("sid=challenge", it.header("Cookie"))

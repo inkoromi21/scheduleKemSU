@@ -99,6 +99,12 @@ internal fun TimeTable.lessonsOn(day: Int, activePeriod: AcademicPeriod? = null)
     tableOn(day, activePeriod)?.dayInPeriod(day)?.lessons
 
 internal fun TimeTable.tableOn(day: Int, activePeriod: AcademicPeriod?): TimeTable? {
+    // A personal browser response covers one explicit week and has no university period ID.
+    (listOf(this) + previousPeriods).firstOrNull {
+        (it.snapshot.personal || it.snapshot.kind == ScheduleKind.GROUP) &&
+            it.snapshot.storedPeriodKey == "browser:${mondayOf(day)}" &&
+            it.snapshot.coversDate(day)
+    }?.let { return it }
     val relevant = if (activePeriod != null && day >= activePeriod.firstDay) {
         if (day > activePeriod.lastDay) return null
         (listOf(this) + previousPeriods).filter { it.snapshot.periodKey == activePeriod.key }
@@ -140,7 +146,7 @@ internal fun ScheduleDayData.agendaSlotTimes(day: Int, occupiedSlots: Set<Int>):
     if (occupiedSlots.isEmpty()) return emptyMap()
     val result = snapshot.body["result"] as? JsonObject
     val rawSlots: List<JsonElement>? = when (snapshot.kind) {
-        ScheduleKind.GROUP -> result?.get("CoupleList") as? JsonArray
+        ScheduleKind.GROUP -> (result?.get("CoupleList") ?: snapshot.body["coupleList"]) as? JsonArray
         ScheduleKind.ROOM -> snapshot.body["coupleList"] as? JsonArray
         ScheduleKind.TEACHER -> {
             val days = result?.get("prepScheduleTable") as? JsonArray

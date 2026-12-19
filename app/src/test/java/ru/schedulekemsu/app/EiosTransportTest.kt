@@ -86,7 +86,7 @@ internal class EiosTransportTest : EiosApiTestSupport() {
     }
 
     @Test
-    fun repositoryLimitsTransientResponsesToThreeAttemptsAndHonorsLongPauses() = runBlocking {
+    fun onlySafeTimeoutsRepeatAndLongPausesPreserveHeaders() = runBlocking {
         for (status in listOf(408, 429, 500, 503, 599)) {
             var count = 0
             val repo = ScheduleRepository(testApi {
@@ -96,7 +96,7 @@ internal class EiosTransportTest : EiosApiTestSupport() {
             repo.session = session
             val error = runCatching { repo.catalog(Catalog.FACULTIES) }.exceptionOrNull()
             assertEquals("0", (error as EiosTransientFailure).retryAfter)
-            assertEquals("HTTP $status", 3, count)
+            assertEquals("HTTP $status", if (status == 408) 2 else 1, count)
         }
         for (pause in listOf("11", "Thu, 01 Jan 2099 00:00:00 GMT")) {
             var count = 0
@@ -106,7 +106,7 @@ internal class EiosTransportTest : EiosApiTestSupport() {
             })
             repo.session = session
             val error = runCatching { repo.catalog(Catalog.FACULTIES) }.exceptionOrNull()
-            assertEquals("ЭИОС запросила слишком долгую паузу перед повтором. Попробуйте позже.", error?.message)
+            assertEquals(pause, (error as EiosTransientFailure).retryAfter)
             assertEquals(1, count)
         }
     }
@@ -143,7 +143,7 @@ internal class EiosTransportTest : EiosApiTestSupport() {
             throw SocketTimeoutException()
         }.SessionTransport()
         assertTrue(runCatching { transport.send("/data") }.exceptionOrNull() is EiosTransientFailure)
-        assertEquals(2, count)
+        assertEquals(3, count) // one TLS failure and two timed-out GETs
     }
 
     @Test

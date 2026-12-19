@@ -344,8 +344,9 @@ internal fun List<TimeTable>.currentPeriodTable(): TimeTable? {
 }
 
 private fun parseSchedule(kind: ScheduleKind, body: JsonObject) = when (kind) {
-    ScheduleKind.GROUP -> groupSchedule(body)
-    ScheduleKind.TEACHER -> teacherSchedule(body)
+    ScheduleKind.GROUP -> if ("table" in body) browserGroupSchedule(body) else groupSchedule(body)
+    ScheduleKind.TEACHER -> if ("table" in body)
+        browserTeacherSchedule(body) else teacherSchedule(body)
     ScheduleKind.ROOM -> roomSchedule(body)
 }
 
@@ -490,18 +491,111 @@ internal fun teacherSchedule(body: JsonObject): List<ScheduleDay> {
     }
 }
 
-internal fun roomSchedule(body: JsonObject): List<ScheduleDay> {
+internal fun browserGroupSchedule(body: JsonObject): List<ScheduleDay> {
+    if (body.flag("success") != true ||
+        body.requiredText("groupName").isBlank()) invalid("shedule")
+
+    body.objects("weekTypeList")
+    val days = body.objects("weekDayList")
+    val periods = body.objects("coupleList")
+    val table = body["table"] as? JsonArray ?: invalid("table")
+
+    if (days.isEmpty() || periods.isEmpty() ||
+        table.size != periods.size) invalid("table")
+
+    val aliases = mapOf(
+        "discName" to "DiscName",
+        "prepName" to "PrepName",
+        "auditoryName" to "AuditoryName",
+        "startWeekNum" to "minWeekNum",
+        "endWeekNum" to "maxWeekNum"
+    )
+
+    val normalized = JsonArray(table.map { row ->
+        if (row !is JsonArray || row.size != days.size) invalid("table")
+
+        JsonArray(row.map { cell ->
+            if (cell !is JsonObject ||
+                roomBuckets.keys.none { it in cell }) invalid("table")
+
+            val mapped = cell.toMutableMap()
+
+            for (bucket in roomBuckets.keys) {
+                val entries = cell.optionalList(bucket).map { lesson ->
+                    val fields = lesson.toMutableMap()
+
+                    for ((target, source) in aliases) {
+                        lesson[source]?.let { fields[target] = it }
+                    }
+
+                    val item = JsonObject(fields)
+                    if (item.text("discName").isNullOrBlank()) invalid(bucket)
+                    item
+                }
+
+                if (bucket in cell) {
+                    mapped[bucket] = JsonArray(entries)
+                }
+            }
+
+            JsonObject(mapped)
+        })
+    })
+
+    return matrixSchedule(
+        JsonObject(body + ("table" to normalized)),
+        ScheduleKind.GROUP
+    )
+}
+
+internal fun browserTeacherSchedule(body: JsonObject): List<ScheduleDay> {
+    if (body.flag("success") != true) invalid("teacherSchedule")
+
+    val days = body.objects("weekDayList")
+    val periods = body.objects("coupleList")
+    val table = body["table"] as? JsonArray ?: invalid("table")
+
+    if (days.isEmpty() || periods.isEmpty() ||
+        table.size != periods.size) invalid("table")
+
+    for (row in table) {
+        if (row !is JsonArray || row.size != days.size) invalid("table")
+        for (cell in row) {
+            if (cell !is JsonObject ||
+                roomBuckets.keys.none { it in cell }) invalid("table")
+
+            for (bucket in roomBuckets.keys) {
+                if (cell.optionalList(bucket).any {
+                    it.text("discName").isNullOrBlank()
+                }) invalid(bucket)
+            }
+        }
+    }
+
+    return matrixSchedule(body, ScheduleKind.TEACHER)
+}
+
+internal fun roomSchedule(body: JsonObject) = matrixSchedule(body, ScheduleKind.ROOM)
+
+private fun matrixSchedule(body: JsonObject, kind: ScheduleKind): List<ScheduleDay> {
     val days = body.optionalList("weekDayList")
     val periods = body.optionalList("coupleList")
     val table = body["table"] as? JsonArray ?: invalid("table")
-    val fields = listOf("discName", "groupName", "lessonType", "prepName")
+    val fields = when (kind) {
+        ScheduleKind.GROUP ->
+            listOf("discName", "lessonType", "prepName", "auditoryName", "periodTypeName")
+        ScheduleKind.TEACHER ->
+            listOf("discName", "groupName", "lessonType", "auditoryName")
+        else ->
+            listOf("discName", "groupName", "lessonType", "prepName")
+    }
     val dayOrder = days.indices.sortedBy { days[it].number("DayNum") }
     val periodOrder = periods.indices.sortedBy { periods[it].number("Num") }
     return dayOrder.map { dayIndex ->
         val entries = periodOrder.flatMap { periodIndex ->
             val row = table[periodIndex] as? JsonArray ?: invalid("table")
             val slot = row[dayIndex] as? JsonObject ?: invalid("table")
-            lessons(periods[periodIndex], slot, roomBuckets, fields, "startWeekNum", "endWeekNum", ScheduleKind.ROOM)
+            lessons(periods[periodIndex], slot, roomBuckets, fields, "startWeekNum", "endWeekNum", kind)
         }
         val day = days[dayIndex]
         ScheduleDay(day.requiredText("DayName"), entries, day.number("DayNum"))

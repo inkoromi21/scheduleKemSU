@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -19,14 +18,8 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
-import java.io.IOException
-import java.net.ProtocolException
-import java.security.cert.CertificateException
-import java.text.SimpleDateFormat
-import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
-import javax.net.ssl.SSLException
+import kotlin.time.TimeSource
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
@@ -117,12 +110,14 @@ private class ScheduleReadBatch : AbstractCoroutineContextElement(Key) {
 }
 
 internal class ScheduleRepository(
-    private val api: EiosApi,
+    api: EiosApi,
     private val local: LocalData? = null,
     saveSession: suspend (Session) -> Unit = {},
+    authClock: TimeSource = TimeSource.Monotonic,
     private val restoreStoredSession: suspend () -> Session? = { null }
 ) {
-    private val auth = EiosSessionManager(api, saveSession = saveSession)
+    private val browser = api.browser
+    private val auth = EiosSessionManager(api, authClock, saveSession)
     val authorization = auth.authorization
     @Volatile private var semesterCalendar: ScheduleCalendarData? = null
     @Volatile private var requestEpoch = Any()
@@ -287,17 +282,26 @@ internal class ScheduleRepository(
                 onPartFinished(request)
             }
         }
+        var area: JsonObject? = null
         part(ProfileRequest.IDENTITY) {
-            val identity = auth.read(ProfileRequest.IDENTITY.path, emptyMap())
-            val name = listOf("lastName", "firstName", "middleName")
-                .mapNotNull { identity.text(it)?.trim()?.takeIf(String::isNotEmpty) }.joinToString(" ")
+            val response = auth.read(if (browser) EiosApi.WEB_PROFILE else ProfileRequest.IDENTITY.path, emptyMap())
+            if (browser) area = response
+            val identity = response["userInfo"] as? JsonObject ?: response
+            val name = listOf(
+                "lastName" to "LAST_NAME",
+                "firstName" to "FIRST_NAME",
+                "middleName" to "MIDDLE_NAME"
+            ).mapNotNull { (mobile, web) ->
+                (identity.text(mobile) ?: identity.text(web))
+                    ?.trim()?.takeIf(String::isNotEmpty)
+            }.joinToString(" ")
             ProfileDiagnostics.log("identity", "name_present=${name.isNotEmpty()} role_field_present=${identity.containsKey("userType")}")
             if (name.isEmpty()) incomplete = true
             publish(result.copy(role = session?.role, name = name.ifEmpty { result.name.orEmpty() }.ifBlank { null }))
         }
         when (result.role) {
             AccountType.STUDENT -> part(ProfileRequest.OWN_GROUPS) {
-                if (refreshOwnGroups) {
+                if (refreshOwnGroups && !browser) {
                     catalog(Catalog.OWN)
                 } else {
                     val groups = ownGroups.ifEmpty {
@@ -305,12 +309,13 @@ internal class ScheduleRepository(
                         if (!stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
                         cached
                     }
-                    if (groups.isEmpty()) catalog(Catalog.OWN)
+                    if (groups.isEmpty() && !browser) catalog(Catalog.OWN)
                     else ProfileDiagnostics.logStudyYears(groups)
                 }
             }
             AccountType.TEACHER -> part(ProfileRequest.EMPLOYEE_INFO) {
-                val response = auth.read(ProfileRequest.EMPLOYEE_INFO.path, emptyMap())
+                val response = if (browser) area ?: throw EiosInvalidResponse()
+                    else auth.read(ProfileRequest.EMPLOYEE_INFO.path, emptyMap())
                 if (BuildConfig.DEBUG) {
                     ProfileDiagnostics.log("employee_info", "emp_list=${ProfileDiagnostics.shape(response["empList"])}")
                 }
@@ -332,10 +337,35 @@ internal class ScheduleRepository(
             }
         }
         part(ProfileRequest.USER_INFO) {
-            val info = auth.read(ProfileRequest.USER_INFO.path, emptyMap())
+            val info = if (browser) area ?: throw EiosInvalidResponse()
+                else auth.read(ProfileRequest.USER_INFO.path, emptyMap())
             val userInfo = info["userInfo"] as? JsonObject
-            val photoField = userInfo?.get("PHOTO_URL")
-            val rawUrl = userInfo?.text("PHOTO_URL")
+            val photoMetadata = if (browser) {
+                auth.read("/api/security/users/photo", emptyMap())
+            } else null
+
+            if (photoMetadata != null &&
+                photoMetadata.flag("success") != true) {
+                throw EiosInvalidResponse()
+            }
+
+            val photoField = if (browser) {
+                photoMetadata?.get("photoPath")
+            } else userInfo?.get("PHOTO_URL")
+
+            val rawUrl = if (browser) {
+                photoMetadata?.text("photoPath")?.let { path ->
+                    val clean = path.trim()
+                    if (clean.isBlank()) "" else {
+                        if (!clean.matches(
+                            Regex("private/user-photos/[A-Za-z0-9._-]+")
+                        ) || clean.substringAfterLast('/') in setOf(".", "..")) {
+                            throw EiosInvalidResponse()
+                        }
+                        "/api/storage/$clean"
+                    }
+                }
+            } else userInfo?.text("PHOTO_URL")
             val url = rawUrl?.trim()?.takeIf(String::isNotEmpty)
             if (BuildConfig.DEBUG) {
                 ProfileDiagnostics.log("user_info", "user_info=${ProfileDiagnostics.shape(info["userInfo"])} " +
@@ -352,8 +382,8 @@ internal class ScheduleRepository(
             } else {
                 val current = session?.takeIf { it.login == account.login }
                 if (authorization.value.phase != EiosAuthPhase.READY) throw EiosSessionUnavailable()
-                val bytes = api.photo(url, current?.access ?: throw EiosSessionUnavailable(),
-                    sameOriginOnly = result.role != AccountType.TEACHER)
+                val bytes = auth.photo(current ?: throw EiosSessionUnavailable(), url,
+                    sameOriginOnly = browser || result.role != AccountType.TEACHER)
                 withContext(Dispatchers.Default) {
                     val bitmap = decodeProfileBitmap(bytes) ?: throw java.io.IOException()
                     bitmap.recycle()
@@ -491,6 +521,16 @@ internal class ScheduleRepository(
     ): List<TimeTable> = withContext(ScheduleReadBatch()) {
         restoreSession()
         val previous = session ?: return@withContext emptyList()
+        if (browser) {
+            if (!shouldContinue()) return@withContext emptyList()
+            if (previous.role == AccountType.TEACHER) throw unconfirmedSchedule()
+            val table = browserSchedule(previous)
+            if (!shouldContinue() || !isSameProfile(previous)) return@withContext emptyList()
+            if (previous.role == null) auth.recognizeStudent(previous)
+            accountScheduleKeys = setOf(table.choice.key)
+            onTable(table)
+            return@withContext listOf(table)
+        }
         val groups = if (previous.role != AccountType.TEACHER) catalog(Catalog.OWN)
             else emptyList()
         val current = session ?: return@withContext emptyList()
@@ -516,6 +556,8 @@ internal class ScheduleRepository(
                     scheduleOrNull {
                         load(choice, allowWeekFallback = false, personal = choice.key in accountScheduleKeys)
                     }
+                } catch (error: EiosRefreshFailure) {
+                    throw error
                 } catch (_: EiosTransientFailure) {
                     null
                 }
@@ -558,10 +600,12 @@ internal class ScheduleRepository(
                 onTable(stored)
             }
         )
-        for (choice in known.filter { it.choice.key in received }.map(TimeTable::choice)) {
+        for (choice in known.filter { !browser && it.choice.key in received }.map(TimeTable::choice)) {
             if (!stillCurrent()) break
             val cachedTable = known.firstOrNull { it.choice.key == choice.key }
-            val semester = loadMissingSemester(choice, cachedTable)
+            val semester = withContext(NetworkWork(NetworkPriority.SYNC, NetworkOperation.PERSONAL_SCHEDULE)) {
+                loadMissingSemester(choice, cachedTable)
+            }
             val saved = persist(semester.tables, stillCurrent)
             known = (saved + known).distinctBy { it.choice.key }
             if (!semester.complete) unavailable += choice.key
@@ -580,7 +624,6 @@ internal class ScheduleRepository(
         choices: List<Choice>,
         cached: List<TimeTable>,
         stillCurrent: () -> Boolean,
-        beforeRequest: suspend () -> Unit = {},
         persist: suspend (List<TimeTable>, () -> Boolean) -> List<TimeTable>,
         onLoaded: suspend (Choice) -> Unit = {}
     ) {
@@ -590,7 +633,7 @@ internal class ScheduleRepository(
             if (!stillCurrent() || !isSameProfile(account)) break
             try {
                 val current = known.firstOrNull { it.choice.key == choice.key } ?: readUniversitySchedule(choice)
-                val semester = loadMissingSemester(choice, current, beforeRequest = beforeRequest)
+                val semester = loadMissingSemester(choice, current)
                 if (!stillCurrent() || !isSameProfile(account)) break
                 val saved = persist(semester.tables, stillCurrent)
                 known = (saved + known).distinctBy { it.choice.key }
@@ -623,11 +666,10 @@ internal class ScheduleRepository(
         choice: Choice,
         cached: TimeTable?,
         preferredDay: Int? = null,
-        beforeRequest: suspend () -> Unit = {},
         onFirstTable: suspend (TimeTable) -> Unit = {}
     ): SemesterDownload = withContext(ScheduleReadBatch()) {
-        beforeRequest()
         val account = session ?: throw EiosSessionUnavailable()
+        if (browser) return@withContext SemesterDownload(emptyList(), false)
         val calendar = universityCalendar()
         val matching = (listOfNotNull(cached) + cached?.previousPeriods.orEmpty()).firstOrNull {
             it.snapshot.periodKey == calendar.periodKey
@@ -635,7 +677,6 @@ internal class ScheduleRepository(
         val personal = cached?.snapshot?.personal == true || choice.key in accountScheduleKeys
         if (choice.kind != ScheduleKind.GROUP) {
             if (matching != null) return@withContext SemesterDownload(emptyList(), true)
-            beforeRequest()
             val table = load(choice, personal = personal, calendar = calendar)
             if (!isSameProfile(account)) throw EiosSessionUnavailable()
             onFirstTable(table)
@@ -652,7 +693,6 @@ internal class ScheduleRepository(
         }
         val tables = mutableListOf<TimeTable>()
         for (number in missing) {
-            beforeRequest()
             if (!isSameProfile(account) || calendar.day != kemerovoDay()) break
             val table = try {
                 scheduleOrNull {
@@ -675,8 +715,20 @@ internal class ScheduleRepository(
         val lock = directoryLocks[catalog] ?: return false
         return lock.withLock {
             val savedAt = local?.directoryUpdatedAt(catalog)
-            if (savedAt != null && System.currentTimeMillis() - savedAt in 0 until DIRECTORY_MAX_AGE)
+            if (savedAt != null &&
+                System.currentTimeMillis() - savedAt in 0 until DIRECTORY_MAX_AGE) {
+                if (BuildConfig.DEBUG) {
+                    val count = catalog.kind?.let {
+                        local?.scheduleDirectory(it)?.size
+                    } ?: 0
+
+                    android.util.Log.d(
+                        "KemsuCheck",
+                        "CATALOG_CACHED $catalog count=$count"
+                    )
+                }
                 return@withLock false
+            }
             when (catalog) {
                 Catalog.TEACHERS -> catalog(Catalog.TEACHERS)
                 Catalog.GROUPS -> {
@@ -700,6 +752,17 @@ internal class ScheduleRepository(
                 else -> return@withLock false
             }
             local?.markDirectoryUpdated(catalog, System.currentTimeMillis())
+
+            if (BuildConfig.DEBUG) {
+                val count = catalog.kind?.let {
+                    local?.scheduleDirectory(it)?.size
+                } ?: 0
+
+                android.util.Log.d(
+                    "KemsuCheck",
+                    "CATALOG_COMPLETE $catalog count=$count"
+                )
+            }
             true
         }
     }
@@ -716,6 +779,21 @@ internal class ScheduleRepository(
     }
 
     private suspend fun requestOnce(method: String, query: Map<String, Int>, startedAt: Long?): ScheduleResponse {
+        // Never try mobile directory or week endpoints as a fallback for a browser session.
+        if (browser) {
+            val supported = when (method) {
+                "shedule" -> query.isEmpty()
+                "groupSchedule" -> query.keys == setOf("groupId") &&
+                    (query["groupId"] ?: 0) > 0
+                "prepScheduleById" -> query.keys == setOf("prepId") &&
+                    (query["prepId"] ?: 0) > 0
+                "facultyList", "teacherList2" -> query.isEmpty()
+                "groupList" -> query.keys == setOf("facultyId") &&
+                    (query["facultyId"] ?: 0) > 0
+                else -> false
+            }
+            if (!supported) throw unconfirmedSchedule()
+        }
         val epoch = requestEpoch
         val key = RequestKey(epoch, method, query)
         while (true) {
@@ -737,31 +815,10 @@ internal class ScheduleRepository(
                     }
                 }
                 if (result == null) {
-                    for (attempt in 0..MAX_TRANSIENT_RETRIES) {
-                        if (epoch !== requestEpoch) throw EiosSessionUnavailable()
-                        try {
-                            result = ScheduleResponse(
-                                auth.read("/api/schedule/integration/$method", query), System.currentTimeMillis()
-                            )
-                            break
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: EiosInvalidResponse) {
-                            if (attempt == MAX_TRANSIENT_RETRIES) throw error
-                            delay(TRANSIENT_RETRY_DELAYS_MS[attempt])
-                        } catch (error: EiosTransientFailure) {
-                            if (attempt == MAX_TRANSIENT_RETRIES) throw error
-                            delay(retryDelayMillis(attempt, error.retryAfter))
-                        } catch (error: EiosAuthFailure) {
-                            if (error.problem != EiosAuthProblem.SERVICE_UNAVAILABLE || attempt == MAX_TRANSIENT_RETRIES) throw error
-                            delay(TRANSIENT_RETRY_DELAYS_MS[attempt])
-                        } catch (error: EiosError) {
-                            throw error
-                        } catch (error: Exception) {
-                            if (attempt == MAX_TRANSIENT_RETRIES || !error.isTransientTransportFailure()) throw error
-                            delay(TRANSIENT_RETRY_DELAYS_MS[attempt])
-                        }
-                    }
+                    if (epoch !== requestEpoch) throw EiosSessionUnavailable()
+                    result = ScheduleResponse(
+                        auth.read("/api/schedule/integration/$method", query), System.currentTimeMillis()
+                    )
                     val completed = checkNotNull(result)
                     if (method in sharedScheduleMethods) synchronized(recentResponses) {
                         if (requestEpoch === epoch) {
@@ -785,45 +842,8 @@ internal class ScheduleRepository(
 
     private companion object {
         const val DIRECTORY_MAX_AGE = 24 * 60 * 60 * 1000L
-        const val MAX_TRANSIENT_RETRIES = 2
-        const val MAX_RETRY_AFTER_MS = 10_000L
-        val TRANSIENT_RETRY_DELAYS_MS = longArrayOf(350, 900)
-
-        fun Throwable.isTransientTransportFailure(): Boolean {
-            if (this is CancellationException || this is EiosConnectionSecurityFailure || this is EiosInvalidResponse) return false
-            val causes = generateSequence(this) { it.cause }.toList()
-            if (causes.any {
-                    it is CancellationException || it is SSLException || it is CertificateException ||
-                        it is ProtocolException || it is EiosConnectionSecurityFailure
-                }
-            ) return false
-            return causes.any { it is IOException }
-        }
-
-        fun retryDelayMillis(attempt: Int, retryAfter: String?): Long {
-            val fallback = TRANSIENT_RETRY_DELAYS_MS[attempt]
-            val value = retryAfter?.trim()?.takeIf(String::isNotEmpty) ?: return fallback
-            value.toLongOrNull()?.let { seconds ->
-                if (seconds < 0) return fallback
-                val wait = if (seconds > MAX_RETRY_AFTER_MS / 1_000L) MAX_RETRY_AFTER_MS + 1 else seconds * 1_000L
-                return boundedRetryAfter(wait)
-            }
-            val parsed = runCatching { 
-                val formatter = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply {
-                    isLenient = false
-                    timeZone = TimeZone.getTimeZone("GMT")
-                }
-                formatter.parse(value)?.time
-            }.getOrNull() ?: return fallback
-            return boundedRetryAfter(parsed - System.currentTimeMillis())
-        }
-
-        fun boundedRetryAfter(waitMillis: Long): Long =
-            if (waitMillis > MAX_RETRY_AFTER_MS) throw EiosError("ЭИОС запросила слишком долгую паузу перед повтором. Попробуйте позже.")
-            else waitMillis.coerceAtLeast(0L)
-
         val sharedScheduleMethods = setOf(
-            "currentDayInfo", "weekList", "getGroupSheduleTable", "prepSheduleTable", "auditorSchedule",
+            "shedule", "groupSchedule", "prepScheduleById", "teacherList2", "currentDayInfo", "weekList", "getGroupSheduleTable", "prepSheduleTable", "auditorSchedule",
             "facultyList", "groupList", "teacherList", "scheduleAuditorList"
         )
     }
@@ -831,7 +851,18 @@ internal class ScheduleRepository(
     suspend fun catalog(catalog: Catalog, faculty: Int? = null): List<Choice> = withContext(Dispatchers.IO) {
         val requestAccount = session
         val query = if (faculty == null) emptyMap() else mapOf("facultyId" to faculty)
-        val items = read(catalog.method, query).objects(catalog.list)
+        val method = if (browser && catalog == Catalog.TEACHERS)
+            "teacherList2" else catalog.method
+        val items = read(method, query).objects(catalog.list)
+
+        if (BuildConfig.DEBUG && browser) {
+            runCatching {
+                android.util.Log.d(
+                    "KemsuCheck",
+                    "CATALOG $method count=${items.size}"
+                )
+            }
+        }
         val entries = items.map { item ->
             val label = item.requiredText(catalog.label)
             val building = if (catalog == Catalog.ROOMS) item.text("auditoryBuild") else null
@@ -870,6 +901,8 @@ internal class ScheduleRepository(
         val referenceDay = kemerovoDay()
         val response = try {
             read("currentDayInfo")
+        } catch (error: EiosRefreshFailure) {
+            throw error
         } catch (error: EiosTransientFailure) {
             if (!allowDayFallback) throw error
             null
@@ -909,6 +942,79 @@ internal class ScheduleRepository(
         return calendar.copy(period = saved?.takeIf { it.key == calendar.periodKey }).also { semesterCalendar = it }
     }
 
+    private fun unconfirmedSchedule() = EiosError("Это расписание пока недоступно через ЭИОС.")
+
+    private suspend fun browserSchedule(
+        account: Session,
+        expected: Choice? = null,
+        personal: Boolean = true
+    ): TimeTable {
+        val today = kemerovoDay()
+        val startedAt = currentCoroutineContext()[ScheduleReadBatch]?.startedAt
+        val response = if (personal) {
+            requestOnce("shedule", emptyMap(), startedAt)
+        } else {
+            val choice = expected ?: throw unconfirmedSchedule()
+            if (choice.id <= 0) throw unconfirmedSchedule()
+            when (choice.kind) {
+                ScheduleKind.GROUP ->
+                    requestOnce("groupSchedule", mapOf("groupId" to choice.id), startedAt)
+                ScheduleKind.TEACHER ->
+                    requestOnce("prepScheduleById", mapOf("prepId" to choice.id), startedAt)
+                else -> throw unconfirmedSchedule()
+            }
+        }
+        val name = if (personal) {
+            response.body.requiredText("groupName").trim()
+        } else {
+            checkNotNull(expected).name.trim()
+        }
+        if (expected != null && expected.name.trim() != name) throw unconfirmedSchedule()
+        val group = local?.readOwnGroups(account.login)?.singleOrNull { it.name.trim() == name }
+        // The envelope provides a name only. Negative keys stay in the account cache, never in URLs.
+        val id = group?.id ?: expected?.id ?: (name.hashCode() or Int.MIN_VALUE)
+        val observations = local?.observedAcademicWeeks().orEmpty()
+        val week = confirmedWeekForPanel(mondayOf(today), today, local?.activeAcademicPeriod(), observations)
+        if (!isSameProfile(account) || today != kemerovoDay()) throw EiosSessionUnavailable()
+        if ("table" !in response.body) throw EiosInvalidResponse()
+        val normalizedBody = JsonObject(
+            response.body + ("groupName" to kotlinx.serialization.json.JsonPrimitive(name))
+        )
+        val target = if (personal) Choice(id, name, ScheduleKind.GROUP)
+            else checkNotNull(expected)
+
+        val table = try {
+            TimeTable(target, normalizedBody, week?.parity,
+                personal = personal, referenceDay = today,
+                referenceWeek = week?.number, receivedAt = response.receivedAt)
+        } catch (error: Exception) {
+            if (BuildConfig.DEBUG) {
+                runCatching {
+                    android.util.Log.d(
+                        "KemsuCheck",
+                        "SCHEDULE_PARSE_ERROR kind=${target.kind} " +
+                            "error=${error.javaClass.simpleName}"
+                    )
+                }
+            }
+            throw error
+        }
+
+        if (BuildConfig.DEBUG) {
+            runCatching {
+                android.util.Log.d(
+                    "KemsuCheck",
+                    "SCHEDULE_PARSED kind=${target.kind} " +
+                        "personal=$personal days=${table.days.size} " +
+                        "lessons=${table.days.sumOf { it.lessons.size }} " +
+                        "weekKnown=${week != null}"
+                )
+            }
+        }
+        return TimeTable(table.snapshot.copy(semesterId = group?.semesterId, firstDay = mondayOf(today), lastDay = mondayOf(today) + 6,
+            storedPeriodKey = "browser:${mondayOf(today)}"), table.days)
+    }
+
     suspend fun load(
         choice: Choice,
         allowWeekFallback: Boolean = true,
@@ -917,6 +1023,13 @@ internal class ScheduleRepository(
         semesterWeekId: Int? = null,
         selectedDay: Int? = null
     ): TimeTable {
+        if (browser) {
+            if (choice.kind !in setOf(ScheduleKind.GROUP, ScheduleKind.TEACHER) ||
+                (personal && choice.kind != ScheduleKind.GROUP) ||
+                semesterWeekId != null ||
+                (selectedDay != null && mondayOf(selectedDay) != mondayOf(kemerovoDay()))) throw unconfirmedSchedule()
+            return browserSchedule(session ?: throw EiosSessionUnavailable(), choice, personal)
+        }
         val kind = checkNotNull(choice.kind)
         val dates = calendar ?: readCalendar(
             needsWeeks = kind == ScheduleKind.GROUP || local != null,

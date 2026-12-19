@@ -34,7 +34,8 @@ internal data class Response(
     val setCookies: List<String> = emptyList(),
     val contentType: String = "application/json",
     val retryAfter: String? = null,
-    val channel: ByteReadChannel? = null
+    val channel: ByteReadChannel? = null,
+    val date: String? = null
 )
 
 internal abstract class EiosApiTestSupport {
@@ -44,6 +45,8 @@ internal abstract class EiosApiTestSupport {
         origin: String = "https://example.test/",
         version: String = "3.0.0",
         offline: Boolean = false,
+        browser: Boolean = false,
+        coordinator: NetworkCoordinator = NetworkCoordinator(),
         responder: suspend (Request) -> Response
     ): EiosApi {
         val base = origin.toHttpUrl()
@@ -59,6 +62,7 @@ internal abstract class EiosApiTestSupport {
                     val response = responder(Request(data.url, data.method.value, requestHeaders, body))
                     val responseHeaders = headers {
                         append(HttpHeaders.ContentType, response.contentType)
+                        response.date?.let { append(HttpHeaders.Date, it) }
                         response.retryAfter?.let { append(HttpHeaders.RetryAfter, it) }
                         response.location?.let { append(HttpHeaders.Location, it) }
                         response.setCookies.forEach { append(HttpHeaders.SetCookie, it) }
@@ -69,7 +73,8 @@ internal abstract class EiosApiTestSupport {
                 }
             }
         }
-        return EiosApi("15", version, base, client) { offline }.also { apis += it }
+        return EiosApi("15", version, base, client, photoLog = {}, coordinator = coordinator, browser = browser) { offline }
+            .also { apis += it }
     }
 
     @After

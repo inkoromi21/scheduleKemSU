@@ -25,7 +25,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
@@ -37,36 +36,55 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Cookie
 import okhttp3.HttpUrl
-import okhttp3.Protocol
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.ProtocolException
 import java.security.cert.CertificateException
-import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
-internal data class EiosReply(val status: Int, val body: JsonObject?, val retryAfter: String? = null)
+internal class EiosReply(val http: NetworkHttpInfo, val body: JsonObject?) {
+    val status get() = http.status
+    val retryAfter get() = http.retryAfter
+}
+
+private fun HttpResponse.httpInfo() = NetworkHttpInfo(
+    status.value, headers[HttpHeaders.RetryAfter], headers[HttpHeaders.Date]
+)
 
 internal class EiosApi(
     androidVersion: String,
     version: String,
     private val baseUrl: HttpUrl,
-    private val client: HttpClient = clientBuilder(),
+    client: HttpClient? = null,
     private val photoLog: (String) -> Unit = { ProfileDiagnostics.log("photo_download", it) },
+    private val coordinator: NetworkCoordinator = NetworkCoordinator(),
+    systemUserAgent: (() -> String?)? = null,
+    val browser: Boolean = false,
     private val isOffline: () -> Boolean = { false }
 ) {
-    // This is the legacy protocol header used by the reference build.
-    private val userAgent = "Android $androidVersion / Dart 3.10.8 / Build version $version / kemsuMobile"
+    fun paused() = coordinator.paused()
+
+    private val identity = EiosClientIdentity(androidVersion, version, systemUserAgent)
+    private val client = client ?: clientBuilder(identity)
     private val lifecycleLock = Any()
     private var closed = false
     private val closeCompleted = CompletableDeferred<Unit>()
     private val transports = mutableSetOf<SessionTransport>()
     private val activePhotos = mutableSetOf<Job>()
 
+    // Checked under lifecycleLock both at registration and after admission to the network.
+    private class TransportLifetime : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<TransportLifetime>
+        var closed = false
+        @Volatile var denied: NetworkHttpInfo? = null
+    }
+
     inner class SessionTransport(saved: List<String> = emptyList()) {
         private val cookies = EiosCookies(baseUrl, saved)
         private val requests = mutableSetOf<Job>()
-        private var transportClosed = false
+        private val lifetime = TransportLifetime()
         private val idle = CompletableDeferred<Unit>()
 
         init {
@@ -76,12 +94,17 @@ internal class EiosApi(
             }
         }
 
+        val denial get() = lifetime.denied
+        val missingBrowserAccess get() = browser && cookie(OWN_SCHEDULE, "accessToken") == null
+        fun cookie(path: String, name: String) = cookies.loadForRequest(checkNotNull(baseUrl.resolve(path)))
+            .firstOrNull { it.name == name }?.value?.takeIf { it.isNotBlank() }
+
         fun snapshotCookies() = cookies.snapshot()
 
         internal fun invalidate() {
             val activeRequests = synchronized(lifecycleLock) {
-                if (transportClosed) return
-                transportClosed = true
+                if (lifetime.closed) return
+                lifetime.closed = true
                 requests.toList()
             }
             if (activeRequests.isEmpty()) release() else activeRequests.forEach { it.cancel() }
@@ -98,17 +121,17 @@ internal class EiosApi(
             idle.await()
         }
 
-        private suspend fun <T> withRequest(block: suspend () -> T): T = coroutineScope {
+        private suspend fun <T> withRequest(block: suspend () -> T): T = withContext(lifetime) {
             // Cancellation belongs to this request, never to the caller's entire job.
             val job = checkNotNull(coroutineContext[Job])
             synchronized(lifecycleLock) {
-                if (transportClosed || closed) throw CancellationException("Session transport is closed")
+                if (lifetime.closed || closed) throw CancellationException("Session transport is closed")
                 requests += job
             }
             job.invokeOnCompletion {
                 val drained = synchronized(lifecycleLock) {
                     requests -= job
-                    transportClosed && requests.isEmpty()
+                    lifetime.closed && requests.isEmpty()
                 }
                 if (drained) release()
             }
@@ -116,26 +139,31 @@ internal class EiosApi(
             block()
         }
 
+        suspend fun photo(url: String, token: String, sameOriginOnly: Boolean): ByteArray =
+            withRequest { this@EiosApi.photo(url, token, sameOriginOnly, cookies.snapshot()) }
+
         suspend fun send(
             path: String,
             query: Map<String, Int> = emptyMap(),
             body: JsonObject? = null,
-            token: String? = null
+            token: String? = null,
+            allowRetry: Boolean = true
         ): EiosReply = try {
-            withRequest { this@EiosApi.send(cookies, path, query, body, token) }
+            withRequest { this@EiosApi.send(cookies, path, query, body, token, allowRetry) }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: EiosConnectionSecurityFailure) {
+        } catch (error: EiosSessionUnavailable) {
             throw error
-        } catch (error: EiosTransientFailure) {
+        } catch (error: EiosConnectionSecurityFailure) {
             throw error
         } catch (error: EiosInvalidResponse) {
             throw error
         } catch (error: SerializationException) {
             throw EiosInvalidResponse().also { it.initCause(error) }
         } catch (error: Exception) {
-            if (generateSequence(error as Throwable?) { it.cause }.any { it is EiosInvalidResponse }) {
-                throw EiosInvalidResponse().also { it.initCause(error) }
+            val invalid = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<EiosInvalidResponse>().firstOrNull()
+            if (invalid != null) {
+                throw EiosInvalidResponse(invalid.http).also { it.initCause(error) }
             }
             if (generateSequence(error as Throwable?) { it.cause }.any {
                     it is SSLException || it is CertificateException || it is ProtocolException ||
@@ -149,7 +177,7 @@ internal class EiosApi(
     }
 
     // Only university HTTPS origins may receive the access token. Never follow image redirects.
-    suspend fun photo(url: String, token: String, sameOriginOnly: Boolean): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun photo(url: String, token: String, sameOriginOnly: Boolean, saved: List<String> = emptyList()): ByteArray = withContext(Dispatchers.IO) {
         val job = coroutineContext.job
         synchronized(lifecycleLock) {
             if (closed) throw CancellationException("EiosApi is closed")
@@ -160,7 +188,7 @@ internal class EiosApi(
         photoLog("start")
         val target = baseUrl.resolve(url) ?: run {
             photoLog("invalid_address")
-            throw IOException()
+            throw InvalidPhoto()
         }
         val allowed = target.isHttps && if (sameOriginOnly) target.hasSameOrigin(baseUrl)
             else target.host in setOf("api.kemsu.ru", "api-next.kemsu.ru")
@@ -169,34 +197,56 @@ internal class EiosApi(
         val address = target.newBuilder().removeAllQueryParameters("accessToken").build()
         try {
             // The block overload streams the response and cancels unread content on exit.
-            client.prepareGet(address.toString()) {
+            val request = client.prepareGet(address.toString()) {
                 headers {
-                    append("x-access-token", token)
-                    append(HttpHeaders.UserAgent, userAgent)
-                }
-            }.execute { response ->
-                photoLog("http=${response.status.value}")
-                if (!response.status.isSuccess()) throw IOException()
-                val mime = try {
-                    response.contentType()
-                } catch (_: BadContentTypeFormatException) {
-                    null
-                }
-                if (mime?.match(ContentType.Image.Any) != true) {
-                    photoLog("non_image_content_type")
-                    throw IOException()
-                }
-                if ((response.contentLength() ?: 0) > MAX_PHOTO_BYTES) photoTooLarge()
-                val input = response.body<ByteReadChannel?>() ?: run {
-                    photoLog("missing_body")
-                    throw IOException()
-                }
-                try {
-                    readPhoto(input)
-                } finally {
-                    input.cancel()
+                    append(HttpHeaders.Accept, "image/*")
+                    append(HttpHeaders.AcceptLanguage, "ru")
+                    if (browser) {
+                        val matched = EiosCookies(baseUrl, saved).loadForRequest(address)
+                        if (matched.isNotEmpty()) append(HttpHeaders.Cookie, matched.joinToString("; ") { "${it.name}=${it.value}" })
+                    } else append("x-access-token", token)
+                    identity.applyTo(this)
+                    if (BuildConfig.DEBUG &&
+                            browser &&
+                            address.isHttps &&
+                            address.host == "api-next.kemsu.ru" &&
+                            address.port == 443
+                        ) {
+                            this[HttpHeaders.UserAgent] = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"
+                            this["Origin"] = "https://eios.kemsu.ru"
+                            this["Referer"] = "https://eios.kemsu.ru/"
+                        }
                 }
             }
+            val destination = if (address.host == baseUrl.host) NetworkTarget.API else NetworkTarget.PHOTO_HOST
+            coordinated(NetworkOperation.PHOTO, destination, safeGet = true) { received ->
+                request.execute { response ->
+                    received(response.httpInfo())
+                    photoLog("http=${response.status.value}")
+                    if (!response.status.isSuccess()) throw PhotoHttpFailure(response.httpInfo())
+                    val mime = try {
+                        response.contentType()
+                    } catch (_: BadContentTypeFormatException) {
+                        null
+                    }
+                    if (mime?.match(ContentType.Image.Any) != true) {
+                        photoLog("non_image_content_type")
+                        throw InvalidPhoto()
+                    }
+                    if ((response.contentLength() ?: 0) > MAX_PHOTO_BYTES) photoTooLarge()
+                    val input = response.body<ByteReadChannel?>() ?: run {
+                        photoLog("missing_body")
+                        throw InvalidPhoto()
+                    }
+                    try {
+                        readPhoto(input)
+                    } finally {
+                        input.cancel()
+                    }
+                }
+            }
+        } catch (paused: NetworkPaused) {
+            throw IOException(paused)
         } catch (error: IOException) {
             currentCoroutineContext().ensureActive()
             photoLog("error=${ProfileDiagnostics.failure(error)}")
@@ -223,7 +273,44 @@ internal class EiosApi(
 
     private fun photoTooLarge(): Nothing {
         photoLog("size_limit")
-        throw IOException()
+        throw InvalidPhoto()
+    }
+
+    private suspend fun <T> coordinated(
+        operation: NetworkOperation,
+        target: NetworkTarget,
+        safeGet: Boolean,
+        block: suspend ((NetworkHttpInfo) -> Unit) -> T
+    ): T = coordinator.exchange(operation, target, safeGet) { received ->
+        val lifetime = currentCoroutineContext()[TransportLifetime]
+        synchronized(lifecycleLock) {
+            if (closed) throw CancellationException("EiosApi is closed")
+            // Cancelling an active request can wake a waiter before invalidate() reaches its Job.
+            if (lifetime?.closed == true) throw CancellationException("Session transport is closed")
+        }
+        lifetime?.denied?.let { throw EiosSessionUnavailable("ЭИОС отказала в доступе.", it) }
+        block { http ->
+            if (browser && http.status == 403 && lifetime != null &&
+                operation != NetworkOperation.TWO_FACTOR && operation != NetworkOperation.LOGIN
+            ) lifetime.denied = http
+            received(http)
+        }
+    }
+
+    private fun operation(path: String, work: NetworkWork?): NetworkOperation = when (path.substringAfterLast('/')) {
+        "auth" -> NetworkOperation.LOGIN
+        "auth-by-code" -> NetworkOperation.TWO_FACTOR
+        "refresh-token" -> NetworkOperation.TOKEN_REFRESH
+        "shedule" -> NetworkOperation.PERSONAL_SCHEDULE
+        "person-area-user-info", "users", "empInfo", "userInfo" -> NetworkOperation.PROFILE
+        "currentDayInfo", "weekList" -> NetworkOperation.CALENDAR
+        Catalog.OWN.method -> NetworkOperation.OWN_GROUPS
+        Catalog.GROUPS.method, Catalog.TEACHERS.method, Catalog.FACULTIES.method, Catalog.ROOMS.method ->
+            NetworkOperation.DIRECTORY
+        "getGroupSheduleTable" -> work?.schedule ?: NetworkOperation.GROUP_SCHEDULE
+        "prepSheduleTable" -> work?.schedule ?: NetworkOperation.TEACHER_SCHEDULE
+        "auditorSchedule" -> NetworkOperation.ROOM_SCHEDULE
+        else -> NetworkOperation.OTHER
     }
 
     private suspend fun send(
@@ -231,22 +318,29 @@ internal class EiosApi(
         path: String,
         query: Map<String, Int>,
         body: JsonObject?,
-        token: String?
+        token: String?,
+        allowRetry: Boolean
     ): EiosReply {
         val url = checkNotNull(baseUrl.resolve(path)).newBuilder().apply {
             query.forEach { (name, value) -> addQueryParameter(name, value.toString()) }
+            if (browser && path == "/api/schedule/integration/teacherList2" &&
+                query.isEmpty()) {
+                addQueryParameter("prepFio", "")
+            }
         }.build()
-        if (token != null && (!url.isHttps || !url.hasSameOrigin(baseUrl))) {
+        if (((browser && body != null) || token != null) && (!url.isHttps || !url.hasSameOrigin(baseUrl))) {
             throw EiosConnectionSecurityFailure(IOException())
         }
+        val operation = operation(path, currentCoroutineContext()[NetworkWork])
         val diagnostic = ProfileDiagnostics.request(path)
         var method = if (body == null) HttpMethod.Get else HttpMethod.Post
         var requestUrl = url
         var requestBody = body?.toString()
 
         repeat(MAX_REDIRECTS + 1) { redirects ->
-            val response = execute(cookies, requestUrl, method, requestBody, token, diagnostic)
-            if (response.location == null ||
+            val response = execute(cookies, requestUrl, method, requestBody, token, diagnostic, operation,
+                safeGet = allowRetry && body == null && redirects == 0)
+            if (browser || response.location == null ||
                 response.reply.status !in if (method == HttpMethod.Post) POST_REDIRECTS else GET_REDIRECTS
             ) {
                 return response.reply
@@ -275,40 +369,153 @@ internal class EiosApi(
         method: HttpMethod,
         body: String?,
         token: String?,
-        diagnostic: ProfileRequest?
+        diagnostic: ProfileRequest?,
+        operation: NetworkOperation,
+        safeGet: Boolean
     ): Received {
-        val cookieHeader = cookies.loadForRequest(url).takeIf { it.isNotEmpty() }
-            ?.joinToString("; ") { it.toString().substringBefore(';') }
-        var receivedHeaders = false
+        var receivedHttp: NetworkHttpInfo? = null
         try {
-            return client.prepareRequest(url.toString()) {
-                this.method = method
-                headers {
-                    append(HttpHeaders.UserAgent, userAgent)
-                    token?.let { append("x-access-token", it) }
-                    cookieHeader?.let { append(HttpHeaders.Cookie, it) }
+            val response = coordinated(operation, NetworkTarget.API, safeGet) { received ->
+                val cookieHeader = cookies.loadForRequest(url).takeIf { it.isNotEmpty() }
+                    ?.joinToString("; ") { it.toString().substringBefore(';') }
+                client.prepareRequest(url.toString()) {
+                    this.method = method
+                    headers {
+                        identity.applyTo(this)
+                        if (BuildConfig.DEBUG &&
+                            browser &&
+                            url.isHttps &&
+                            url.host == "api-next.kemsu.ru" &&
+                            url.port == 443
+                        ) {
+                            this[HttpHeaders.UserAgent] = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"
+                            this["Origin"] = "https://eios.kemsu.ru"
+                            this["Referer"] = "https://eios.kemsu.ru/"
+                        }
+                        if (!browser) token?.let { append("x-access-token", it) }
+                        append(HttpHeaders.Accept, "application/json, text/plain, */*")
+                        append(HttpHeaders.AcceptLanguage, "ru")
+                        cookieHeader?.let { append(HttpHeaders.Cookie, it) }
+                    }
+                    if (body != null) {
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }
+                }.execute { response ->
+                    val http = response.httpInfo()
+                    receivedHttp = http
+                    received(http)
+                    cookies.saveFromResponse(url, response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
+                    RawResponse(http, response.readJsonText(diagnostic), response.headers[HttpHeaders.Location])
                 }
-                if (body != null) {
-                    contentType(ContentType.Application.Json)
-                    setBody(body)
-                }
-            }.execute { response ->
-                receivedHeaders = true
-                cookies.saveFromResponse(url, response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
-                val json = response.readJson(diagnostic)
-                Received(
-                    EiosReply(response.status.value, json, response.headers[HttpHeaders.RetryAfter]),
-                    response.headers[HttpHeaders.Location]
-                )
             }
+            val json = response.text?.let { parseJson(it, diagnostic) }
+
+            if (BuildConfig.DEBUG &&
+                url.encodedPath == "/api/security/auth/refresh-token"
+            ) {
+                val message = (
+                    json?.text("message") ?: json?.text("error") ?: ""
+                ).lowercase()
+
+                val reason = when {
+                    message.contains("истек") ||
+                        message.contains("expired") -> "expired"
+                    message.contains("cookie") -> "cookie"
+                    message.contains("токен") ||
+                        message.contains("token") -> "token"
+                    message.contains("параметр") ||
+                        message.contains("required") -> "parameter"
+                    message.contains("сесс") ||
+                        message.contains("session") -> "session"
+                    message.contains("доступ") -> "access"
+                    message.isBlank() -> "empty"
+                    else -> "unknown"
+                }
+
+                runCatching {
+                    android.util.Log.d(
+                        "KemsuCheck",
+                        "REFRESH reason=$reason " +
+                            "success=${json?.flag("success")} " +
+                            "fields=${json?.keys?.sorted()}"
+                    )
+                }
+            }
+
+
+            if (BuildConfig.DEBUG && url.encodedPath in setOf(
+                    "/api/schedule/integration/shedule",
+                    "/api/person-area-user-info"
+                )) {
+                val fields = linkedSetOf<String>()
+
+                fun scan(
+                    path: String,
+                    value: kotlinx.serialization.json.JsonElement?,
+                    depth: Int
+                ) {
+                    if (depth > 10 || fields.size >= 150) return
+
+                    when (value) {
+                        is kotlinx.serialization.json.JsonObject -> {
+                            fields.add("$path: object")
+                            value.forEach { (key, item) ->
+                                if (key.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,63}"))) {
+                                    scan("$path.$key", item, depth + 1)
+                                }
+                            }
+                        }
+                        is kotlinx.serialization.json.JsonArray -> {
+                            fields.add("$path: array")
+                            value.take(50).forEach {
+                                scan("$path[]", it, depth + 1)
+                            }
+                        }
+                        null, kotlinx.serialization.json.JsonNull ->
+                            fields.add("$path: null")
+                        is kotlinx.serialization.json.JsonPrimitive ->
+                            fields.add("$path: primitive")
+                    }
+                }
+
+                scan("root", json, 0)
+
+                val success = (
+                    json?.get("success")
+                        as? kotlinx.serialization.json.JsonPrimitive
+                    )?.content
+
+                android.util.Log.d(
+                    "KemsuJsonShape",
+                    "ROUTE ${url.encodedPath} success=" +
+                        when (success) {
+                            "true" -> "true"
+                            "false" -> "false"
+                            else -> "unknown"
+                        }
+                )
+
+                fields.forEach {
+                    android.util.Log.d("KemsuJsonShape", it)
+                }
+            }
+
+            if (browser && method == HttpMethod.Get) {
+                val message = json?.text("message")?.trim()
+                if ((response.http.status == 401 && message != "jwt expired") ||
+                    (json?.flag("success") == false && message.equals("Нет доступа", ignoreCase = true))
+                ) currentCoroutineContext()[TransportLifetime]?.denied = response.http
+            }
+            return Received(EiosReply(response.http, json), response.location)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: SerializationException) {
             diagnostic?.let { ProfileDiagnostics.log(it.label, "invalid_json") }
-            throw EiosInvalidResponse().also { it.initCause(error) }
+            throw EiosInvalidResponse(receivedHttp).also { it.initCause(error) }
         } catch (error: Exception) {
             diagnostic?.let {
-                val event = if (receivedHeaders && error is IOException) "body_read_error"
+                val event = if (receivedHttp != null && error is IOException) "body_read_error"
                     else "request_error=${ProfileDiagnostics.failure(error)}"
                 ProfileDiagnostics.log(it.label, event)
                 if (error is IOException) ProfileDiagnostics.logTlsFailure(it.label, error)
@@ -317,7 +524,9 @@ internal class EiosApi(
         }
     }
 
-    private suspend fun HttpResponse.readJson(diagnostic: ProfileRequest?): JsonObject? {
+    private data class RawResponse(val http: NetworkHttpInfo, val text: String?, val location: String?)
+
+    private suspend fun HttpResponse.readJsonText(diagnostic: ProfileRequest?): String? {
         val type = try {
             contentType()
         } catch (_: BadContentTypeFormatException) {
@@ -330,7 +539,11 @@ internal class EiosApi(
         diagnostic?.let { ProfileDiagnostics.log(it.label, "http=${status.value} json_content_type=$isJson") }
         // Preserve the status and headers without buffering an unrelated error page.
         if (!isJson) return null
-        val raw = bodyAsText().removePrefix("\uFEFF")
+        return bodyAsText()
+    }
+
+    private fun parseJson(text: String, diagnostic: ProfileRequest?): JsonObject? {
+        val raw = text.removePrefix("\uFEFF")
         if (raw.isEmpty()) {
             diagnostic?.let { ProfileDiagnostics.log(it.label, "empty_json_body") }
             return null
@@ -372,24 +585,21 @@ internal class EiosApi(
     }
 
     companion object {
+        const val loginPath = "/api/auth"
+        const val WEB_AUTH = "/api/security/auth/"
+        const val WEB_PROFILE = "/api/person-area-user-info"
+        const val OWN_SCHEDULE = "/api/schedule/integration/shedule"
+
         private val TEXT_JSON = ContentType("text", "json")
         private const val MAX_PHOTO_BYTES = 5_000_000
         private const val MAX_REDIRECTS = 5
         private val GET_REDIRECTS = setOf(301, 302, 303, 307, 308)
         private val POST_REDIRECTS = setOf(303)
 
-        fun clientBuilder(): HttpClient = HttpClient(OkHttp) {
+        private fun clientBuilder(identity: EiosClientIdentity): HttpClient = HttpClient(OkHttp) {
             configureEiosHttp()
             engine {
-                config {
-                    protocols(listOf(Protocol.HTTP_1_1))
-                    connectTimeout(15, TimeUnit.SECONDS)
-                    readTimeout(20, TimeUnit.SECONDS)
-                    writeTimeout(0, TimeUnit.SECONDS)
-                    retryOnConnectionFailure(false)
-                    followRedirects(false)
-                    followSslRedirects(false)
-                }
+                config { configureEiosTransport(identity) }
             }
         }
     }
