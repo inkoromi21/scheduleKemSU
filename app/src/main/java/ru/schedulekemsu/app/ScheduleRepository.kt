@@ -414,12 +414,13 @@ internal class ScheduleRepository(
         val account = session ?: restoreStoredSession()?.also { session = it } ?: return null
         if (!isSameProfile(account)) return null
         val restoredProfile = local?.readProfile(account.login)?.takeIf { it.role == account.role }
+        val calendar = local?.cachedCalendar()
         val restored = RestoredLocalData(
             session = account,
             selectedSubgroups = local?.selectedSubgroups(account.login).orEmpty(),
             schedules = local?.readSchedules(account.login).orEmpty(),
-            academicPeriod = local?.activeAcademicPeriod(),
-            observedWeeks = local?.observedAcademicWeeks().orEmpty(),
+            academicPeriod = calendar?.period,
+            observedWeeks = calendar?.observedWeeks.orEmpty(),
             profile = restoredProfile
         )
         if (!isSameProfile(account)) return null
@@ -506,10 +507,7 @@ internal class ScheduleRepository(
 
     suspend fun readLocalAcademicCalendar(): LocalAcademicCalendar {
         val account = session
-        val calendar = LocalAcademicCalendar(
-            period = local?.activeAcademicPeriod(),
-            observedWeeks = local?.observedAcademicWeeks().orEmpty()
-        )
+        val calendar = local?.cachedCalendar() ?: LocalAcademicCalendar(null, emptyMap())
         return if (account == null || isSameProfile(account)) calendar else LocalAcademicCalendar(null, emptyMap())
     }
 

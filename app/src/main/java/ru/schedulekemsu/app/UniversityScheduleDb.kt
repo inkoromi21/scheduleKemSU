@@ -2,18 +2,31 @@ package ru.schedulekemsu.app
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import java.io.File
 import java.util.Locale
 
 internal const val UNIVERSITY_SCHEDULE_DB = "university-schedules.db"
 
-internal class UniversityScheduleDb(context: Context) :
-    SQLiteOpenHelper(context, UNIVERSITY_SCHEDULE_DB, null, 7) {
+// Android's default corruption handler deletes the database, including offline history.
+private val preserveCorruptDatabase = DatabaseErrorHandler {
+    Log.e("KemsuStorage", "university_database_corrupt")
+}
 
-    fun clearCachedData() {
+internal class UniversityScheduleDb(private val context: Context) :
+    SQLiteOpenHelper(context, UNIVERSITY_SCHEDULE_DB, null, 7, preserveCorruptDatabase), UniversityStorage {
+
+    override fun cacheSizeBytes(): Long {
+        val database = context.getDatabasePath(UNIVERSITY_SCHEDULE_DB)
+        return listOf("", "-wal", "-shm", "-journal").sumOf { suffix -> File(database.path + suffix).length() }
+    }
+
+    override fun clearCachedData() {
         val db = writableDatabase
         db.inTransaction {
             // Child tables first; keep foreign-key enforcement active throughout cleanup.
@@ -148,10 +161,10 @@ internal class UniversityScheduleDb(context: Context) :
         db.execSQL("CREATE TABLE directory_refresh (catalog TEXT PRIMARY KEY, completed_at INTEGER NOT NULL)")
     }
 
-    fun directoryUpdatedAt(catalog: Catalog): Long? =
+    override fun directoryUpdatedAt(catalog: Catalog): Long? =
         readableDatabase.id("SELECT completed_at FROM directory_refresh WHERE catalog = ?", catalog.name)
 
-    fun markDirectoryUpdated(catalog: Catalog, completedAt: Long) {
+    override fun markDirectoryUpdated(catalog: Catalog, completedAt: Long) {
         check(writableDatabase.insertWithOnConflict(
             "directory_refresh", null, values("catalog" to catalog.name, "completed_at" to completedAt),
             SQLiteDatabase.CONFLICT_REPLACE
@@ -167,12 +180,12 @@ internal class UniversityScheduleDb(context: Context) :
         """.trimIndent())
     }
 
-    fun saveObservedWeek(week: ObservedAcademicWeek) {
+    override fun saveObservedWeek(week: ObservedAcademicWeek) {
         val row = values("day" to week.day, "number" to week.number, "parity" to week.parity?.name)
         check(writableDatabase.insertWithOnConflict("observed_academic_week", null, row, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
     }
 
-    fun observedWeeks(): Map<Int, ObservedAcademicWeek> =
+    override fun observedWeeks(): Map<Int, ObservedAcademicWeek> =
         readableDatabase.rawQuery("SELECT day, number, parity FROM observed_academic_week", null).use { cursor ->
             buildMap {
                 while (cursor.moveToNext()) {
@@ -197,7 +210,7 @@ internal class UniversityScheduleDb(context: Context) :
         """.trimIndent())
     }
 
-    fun activePeriod(): AcademicPeriod? = readableDatabase.observedPeriod()
+    override fun activePeriod(): AcademicPeriod? = readableDatabase.observedPeriod()
 
     private fun SQLiteDatabase.observedPeriod(): AcademicPeriod? = rawQuery("""
         SELECT period_key, first_day, last_day, observed_day FROM observed_academic_period WHERE id = 1
@@ -205,7 +218,7 @@ internal class UniversityScheduleDb(context: Context) :
         if (it.moveToFirst()) AcademicPeriod(it.getString(0), it.getInt(1), it.getInt(2), it.getInt(3)) else null
     }
 
-    fun observePeriod(period: AcademicPeriod): AcademicPeriod = writableDatabase.inTransaction {
+    override fun observePeriod(period: AcademicPeriod): AcademicPeriod = writableDatabase.inTransaction {
         val previous = observedPeriod()
         if (previous != null && period.observedDay < previous.observedDay) return@inTransaction previous
         val firstDay = when {
@@ -246,7 +259,7 @@ internal class UniversityScheduleDb(context: Context) :
         db.execSQL("INSERT INTO university_sync_state(id) VALUES (1)")
     }
 
-    fun instituteName(groupId: Int, instituteId: Int?): String? =
+    override fun instituteName(groupId: Int, instituteId: Int?): String? =
         readableDatabase.rawQuery("""
             SELECT COALESCE(
                 (SELECT NULLIF(TRIM(name), '') FROM institute WHERE id = ?),
@@ -257,7 +270,7 @@ internal class UniversityScheduleDb(context: Context) :
             if (cursor.moveToFirst()) cursor.getString(0) else null
         }
 
-    fun saveCatalog(catalog: Catalog, faculty: Int?, entries: List<CatalogEntry>) {
+    override fun saveCatalog(catalog: Catalog, faculty: Int?, entries: List<CatalogEntry>) {
         require(catalog != Catalog.OWN)
         writableDatabase.inTransaction {
             for (entry in entries) {
@@ -325,7 +338,7 @@ internal class UniversityScheduleDb(context: Context) :
         return existing
     }
 
-    fun choices(catalog: Catalog, query: String = "", faculty: Int? = null): List<Choice> {
+    override fun choices(catalog: Catalog, query: String, faculty: Int?): List<Choice> {
         require(catalog != Catalog.OWN)
         val kind = catalog.kind
         val sql = when {
@@ -347,7 +360,7 @@ internal class UniversityScheduleDb(context: Context) :
         }
     }
 
-    fun directory(kind: ScheduleKind): List<ScheduleDirectoryEntry> {
+    override fun directory(kind: ScheduleKind): List<ScheduleDirectoryEntry> {
         require(kind == ScheduleKind.GROUP || kind == ScheduleKind.TEACHER)
         return readableDatabase.rawQuery("""
             SELECT e.id, e.name, i.name, p.name, g.study_form, d.name, g.course
@@ -372,7 +385,7 @@ internal class UniversityScheduleDb(context: Context) :
         }
     }
 
-    fun saveSchedules(tables: List<TimeTable>) {
+    override fun saveSchedules(tables: List<TimeTable>) {
         require(tables.none { it.snapshot.personal })
         if (tables.isEmpty()) return
         writableDatabase.inTransaction {
@@ -461,7 +474,7 @@ internal class UniversityScheduleDb(context: Context) :
         delete("university_schedule_failure", where, key)
     }
 
-    fun schedule(choice: Choice, weekday: Int? = null): TimeTable? {
+    override fun schedule(choice: Choice, weekday: Int?): TimeTable? {
         val kind = requireNotNull(choice.kind)
         val db = readableDatabase
         return db.inTransaction {

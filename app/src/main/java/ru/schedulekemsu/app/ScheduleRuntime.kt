@@ -12,6 +12,7 @@ internal class ScheduleRuntime private constructor(context: Context) {
     val connectivity = context.getSystemService(ConnectivityManager::class.java)
     val appearance = AppearanceSettings(context.applicationContext)
     private val data = LocalData(context)
+    val accountStorageContext get() = data.accountContext
     val network = NetworkCoordinator(NetworkPolicy(), SystemNetworkClock, PreferencesLimitStore(context))
     val repository = ScheduleRepository(
         EiosApi(
