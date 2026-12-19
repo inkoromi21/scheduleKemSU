@@ -32,15 +32,19 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.NavDestination.Companion.hasRoute
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,14 +54,22 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun ScheduleScreen(
     state: ScheduleUiState,
-    model: ScheduleViewModel
+    model: ScheduleViewModel,
+    navController: NavHostController
 ) {
     val tabState = rememberSaveableStateHolder()
+    val search by model.searchState.collectAsStateWithLifecycle()
     var searchSession by rememberSaveable { mutableIntStateOf(0) }
-    val directory = androidx.compose.runtime.key(searchSession) { rememberDirectoryState() }
-    var profileSettingsOpen by rememberSaveable(state.section) { mutableStateOf(false) }
-    val showProfileSettings = state.section == ScheduleSection.PROFILE && profileSettingsOpen
-    val closeProfileSettings = { profileSettingsOpen = false }
+    val directory = key(searchSession) { rememberDirectoryState(search.query, search.category) }
+    val entry by navController.currentBackStackEntryAsState()
+    val isSettings = entry?.destination?.hasRoute<SettingsRoute>() == true
+    val isProfile = entry?.destination?.hasRoute<ProfileRoute>() == true || isSettings
+    LaunchedEffect(isProfile, state.section, state.hasSession, state.logoutPending) {
+        if (state.hasSession && !state.logoutPending) {
+            val routeSection = if (isProfile) ScheduleSection.PROFILE else ScheduleSection.OWN
+            if (state.section != routeSection) model.syncSectionFromNavigation(routeSection)
+        }
+    }
     var savedVisitIds by rememberSaveable { mutableStateOf(longArrayOf()) }
     LaunchedEffect(state.scheduleVisit, state.scheduleHistory) {
         val activeIds = (state.scheduleHistory.mapNotNull { it.visit?.id } + listOfNotNull(state.scheduleVisit?.id)).toSet()
@@ -70,101 +82,123 @@ internal fun ScheduleScreen(
         Modifier.imePadding(),
         topBar = {
             when {
-                showProfileSettings -> KemsuTopBar("Настройки", leading = {
-                    KemsuIconButton(KemsuIcon.Back, "К профилю", closeProfileSettings, onHeader = true)
+                isSettings -> KemsuTopBar("Настройки", leading = {
+                    KemsuIconButton(KemsuIcon.Back, "К профилю", { navController.popBackStack() }, onHeader = true)
                 })
-                state.showScheduleSearch -> KemsuTopBar("Поиск расписания", leading = {
+                state.showScheduleSearch && !isProfile -> KemsuTopBar("Поиск расписания", leading = {
                     KemsuIconButton(KemsuIcon.Back, "К расписанию", model::closeScheduleSearch, onHeader = true)
                 })
-                else -> ScheduleTopBar(state, model) { profileSettingsOpen = true }
+                else -> ScheduleTopBar(
+                    state, model,
+                    openProfileSettings = {
+                        if (!isProfile) navController.navigate(ProfileRoute)
+                        else navController.navigate(SettingsRoute)
+                    },
+                    onSearch = { model.openScheduleSearch() }
+                )
             }
         },
-        bottomBar = { if (!showProfileSettings) ScheduleTabs(state, model) }
+        bottomBar = { if (!isSettings) ScheduleTabs(state, navController, isProfile) }
     ) { padding ->
         val contentModifier = Modifier.padding(padding).consumeWindowInsets(padding)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-        if (state.section == ScheduleSection.PROFILE) {
-            BackHandler {
-                if (showProfileSettings) closeProfileSettings() else model.selectSection(ScheduleSection.OWN)
-            }
-            val page = if (showProfileSettings) "profile-settings" else ScheduleSection.PROFILE.name
-            tabState.SaveableStateProvider(page) {
-                LazyColumn(
-                    contentModifier.fillMaxSize(),
-                    state = rememberLazyListState(),
-                    contentPadding = PaddingValues(horizontal = KemsuDimensions.ScreenInset, vertical = 16.dp)
-                ) {
-                    item(key = page) {
-                        ProfileRoute(showProfileSettings, model)
-                    }
-                }
-            }
-            return@Scaffold
-        }
-        val contentKey = state.scheduleVisit?.id ?: ScheduleSection.OWN.name
-        tabState.SaveableStateProvider(contentKey) {
-            var selectedDay by rememberSaveable {
-                mutableIntStateOf(state.scheduleVisit?.selectedDay ?: kemerovoDay())
-            }
-            var firstDay by rememberSaveable {
-                mutableIntStateOf(mondayOf(selectedDay) - SCHEDULE_DAYS_BEFORE_ANCHOR)
-            }
-            val daysState = rememberLazyListState(initialFirstVisibleItemIndex = SCHEDULE_DAYS_BEFORE_ANCHOR)
-            val listState = rememberLazyListState()
-            val scope = rememberCoroutineScope()
-            val today = kemerovoDay()
-            val refreshToday = {
-                selectedDay = today
-                firstDay = mondayOf(today) - SCHEDULE_DAYS_BEFORE_ANCHOR
-                scope.launch {
-                    daysState.scrollToItem(SCHEDULE_DAYS_BEFORE_ANCHOR)
-                    listState.scrollToItem(0)
-                }
-                model.refreshVisibleSchedule(today, missingDay = false)
-            }
-            if (state.showScheduleSearch) {
-                BackHandler(onBack = model::closeScheduleSearch)
-                SearchRoute(model, contentModifier, directory) { choice ->
-                    model.chooseSearchResult(choice, selectedDay)
-                }
-            } else {
-                ScheduleContent(
-                    state, model, contentModifier,
-                    selectedDay = selectedDay,
-                    onDaySelected = { selectedDay = it },
-                    daysState = daysState,
-                    listState = listState,
-                    firstDay = firstDay,
-                    onManualRefresh = refreshToday,
+        ScheduleNavHost(
+            navController = navController,
+            own = {
+                if (!isProfile) ScheduleOwnContent(
+                    state, search, model, contentModifier, tabState, directory, isActive = true,
                     onReturnToOwn = {
                         searchSession++
                         model.returnToOwnSchedule()
                     }
                 )
+            },
+            profile = {
+                if (entry?.destination?.hasRoute<ProfileRoute>() == true) {
+                    ProfilePage(contentModifier, model, settings = false)
+                }
+            },
+            settings = { ProfilePage(contentModifier, model, settings = true) }
+        )
+    }
+}
+
+@Composable
+private fun ScheduleOwnContent(
+    state: ScheduleUiState,
+    searchState: SearchUiState,
+    model: ScheduleViewModel,
+    modifier: Modifier,
+    tabState: androidx.compose.runtime.saveable.SaveableStateHolder,
+    directory: DirectoryState,
+    isActive: Boolean,
+    onReturnToOwn: () -> Unit
+) {
+        val contentKey = state.scheduleVisit?.id ?: ScheduleSection.OWN.name
+        tabState.SaveableStateProvider(contentKey) {
+        val visitId = state.scheduleVisit?.id
+        var selectedDay by rememberSaveable(visitId) {
+            mutableIntStateOf(state.scheduleVisit?.selectedDay ?: kemerovoDay())
+        }
+        var firstDay by rememberSaveable {
+            mutableIntStateOf(mondayOf(selectedDay) - SCHEDULE_DAYS_BEFORE_ANCHOR)
+        }
+        val daysState = rememberLazyListState(initialFirstVisibleItemIndex = SCHEDULE_DAYS_BEFORE_ANCHOR)
+        val listState = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        val today = kemerovoDay()
+        val refreshToday = {
+            selectedDay = today
+            firstDay = mondayOf(today) - SCHEDULE_DAYS_BEFORE_ANCHOR
+            scope.launch {
+                daysState.scrollToItem(SCHEDULE_DAYS_BEFORE_ANCHOR)
+                listState.scrollToItem(0)
             }
+            model.refreshVisibleSchedule(today, missingDay = false)
+        }
+        if (state.showScheduleSearch) {
+            BackHandler(enabled = isActive, onBack = model::closeScheduleSearch)
+            ScheduleDirectory(searchState, model, modifier, directory) { choice -> model.chooseSearchResult(choice, selectedDay) }
+        } else {
+            ScheduleContent(
+                state, model, modifier,
+                selectedDay = selectedDay,
+                onDaySelected = { day ->
+                    selectedDay = day
+                    visitId?.let { model.updateScheduleVisitDay(it, day) }
+                },
+                daysState = daysState,
+                listState = listState,
+                firstDay = firstDay,
+                onManualRefresh = refreshToday,
+                onReturnToOwn = onReturnToOwn,
+                isActive = isActive
+            )
         }
     }
 }
 
 @Composable
-private fun SearchRoute(
-    model: ScheduleViewModel,
-    modifier: Modifier,
-    directory: DirectoryState,
-    onChoose: (Choice) -> Unit
-) {
-    val state by model.searchState.collectAsStateWithLifecycle()
-    ScheduleDirectory(state, model, modifier, directory, onChoose)
-}
-
-@Composable
-private fun ProfileRoute(showSettings: Boolean, model: ScheduleViewModel) {
+private fun ProfilePage(modifier: Modifier, model: ScheduleViewModel, settings: Boolean) {
     val state by model.profileState.collectAsStateWithLifecycle()
-    if (showSettings) ProfileSettingsContent(state, model) else ProfileContent(state, model)
+    LazyColumn(
+        modifier.fillMaxSize(),
+        state = rememberLazyListState(),
+        contentPadding = PaddingValues(horizontal = KemsuDimensions.ScreenInset, vertical = 16.dp)
+    ) {
+        item(key = if (settings) "profile-settings" else "profile") {
+            if (settings) ProfileSettingsContent(state, model) else ProfileContent(state, model)
+        }
+    }
 }
 
 @Composable
-private fun ScheduleTopBar(state: ScheduleUiState, model: ScheduleViewModel, openProfileSettings: () -> Unit) {
+private fun ScheduleTopBar(
+    state: ScheduleUiState,
+    model: ScheduleViewModel,
+    openProfileSettings: () -> Unit,
+    onSearch: (() -> Unit)? = null
+) {
     val focus = LocalFocusManager.current
     val auth = state.authorization
     val notice = state.message.takeIf { state.section == ScheduleSection.OWN } ?: when (auth.phase) {
@@ -190,7 +224,7 @@ private fun ScheduleTopBar(state: ScheduleUiState, model: ScheduleViewModel, ope
         KemsuTopBar(title = state.section.title, leading = back, action = {
             when (state.section) {
                 ScheduleSection.OWN ->
-                    KemsuIconButton(KemsuIcon.Search, "Поиск расписания", model::openScheduleSearch, onHeader = true)
+                    KemsuIconButton(KemsuIcon.Search, "Поиск расписания", onSearch ?: model::openScheduleSearch, onHeader = true)
                 ScheduleSection.PROFILE ->
                     KemsuIconButton(KemsuIcon.Settings, "Настройки", openProfileSettings, onHeader = true)
             }
@@ -222,7 +256,11 @@ private fun ScheduleSource(choice: Choice, reset: () -> Unit) {
 }
 
 @Composable
-private fun ScheduleTabs(state: ScheduleUiState, model: ScheduleViewModel) {
+private fun ScheduleTabs(
+    state: ScheduleUiState,
+    navController: NavHostController,
+    isProfile: Boolean
+) {
     val focus = LocalFocusManager.current
     KemsuBottomBar {
         for (section in ScheduleSection.entries) {
@@ -233,11 +271,11 @@ private fun ScheduleTabs(state: ScheduleUiState, model: ScheduleViewModel) {
             KemsuBottomTab(
                 title = section.title,
                 icon = icon,
-                selected = state.section == section,
+                selected = if (section == ScheduleSection.PROFILE) isProfile else !isProfile,
                 enabled = state.hasSession && !state.logoutPending,
                 onClick = {
                     focus.clearFocus()
-                    model.selectSection(section)
+                    navigateScheduleTab(navController, section, isProfile)
                 },
                 modifier = Modifier.weight(1f).fillMaxHeight()
             )
@@ -257,7 +295,8 @@ private fun ScheduleContent(
     listState: LazyListState,
     firstDay: Int,
     onManualRefresh: () -> Unit,
-    onReturnToOwn: () -> Unit
+    onReturnToOwn: () -> Unit,
+    isActive: Boolean
 ) {
     val opened = state.openedSchedule
     val schedule = state.visibleSchedule
@@ -286,7 +325,7 @@ private fun ScheduleContent(
         }
     }
     val focus = LocalFocusManager.current
-    BackHandler(enabled = opened != null) {
+    BackHandler(enabled = isActive && opened != null) {
         focus.clearFocus()
         model.closeSchedule()
     }

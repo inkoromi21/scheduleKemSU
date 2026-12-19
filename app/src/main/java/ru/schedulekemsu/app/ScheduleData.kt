@@ -215,7 +215,13 @@ internal fun participantMatches(name: String, kind: ScheduleKind, choices: List<
     val initials = if (kind == ScheduleKind.TEACHER) key.teacherInitialsKey(abbreviatedOnly = true) else null
     return choices.asSequence().filter { it.kind == kind && it.id > 0 }
         .distinctBy(Choice::id)
-        .filter { if (initials != null) it.name.teacherInitialsKey() == initials else it.name.participantNameKey() == key }
+        .filter {
+            when {
+                initials != null -> it.name.teacherInitialsKey() == initials
+                kind == ScheduleKind.GROUP -> it.name.groupSearchKey() == name.groupSearchKey()
+                else -> it.name.participantNameKey() == key
+            }
+        }
         .toList()
 }
 

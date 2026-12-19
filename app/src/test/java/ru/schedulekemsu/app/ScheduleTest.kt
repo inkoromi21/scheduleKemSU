@@ -737,6 +737,88 @@ internal class ScheduleTest : EiosApiTestSupport() {
     }
 
     @Test
+    fun navigationSectionChangesPreserveCurrentScheduleVisitAndSelection() {
+        val table = TimeTable(
+            ScheduleSnapshot(
+                id = 42,
+                name = "ПИ-251",
+                kind = ScheduleKind.GROUP,
+                week = Week.ODD,
+                body = json(groupResponse),
+                savedAt = ""
+            ),
+            emptyList()
+        )
+        val visit = ScheduleVisit(id = 7, selectedDay = 20_796)
+        val state = ScreenState(
+            hasSession = true,
+            schedule = table,
+            openedSchedule = table.choice,
+            scheduleVisit = visit,
+            scheduleHistory = listOf(PreviousSchedule(null, table, null))
+        )
+
+        val profile = state.withNavigationSection(ScheduleSection.PROFILE)
+        val settingsBack = profile.withNavigationSection(ScheduleSection.PROFILE)
+        val schedule = settingsBack.withNavigationSection(ScheduleSection.OWN)
+
+        for (current in listOf(profile, settingsBack, schedule)) {
+            assertEquals(table, current.schedule)
+            assertEquals(table.choice, current.openedSchedule)
+            assertEquals(visit, current.scheduleVisit)
+            assertEquals(state.scheduleHistory, current.scheduleHistory)
+        }
+        assertEquals(ScheduleSection.OWN, schedule.section)
+    }
+
+    @Test
+    fun selectedDayAndVisitIdentitySurviveScheduleReturn() {
+        val source = ScheduleVisit(id = 3, selectedDay = 20_796)
+        val detail = ScheduleVisit(id = 4, selectedDay = 20_803)
+        val sourceState = ScreenState(scheduleVisit = source)
+        val selectedSource = sourceState.withScheduleVisitDay(source.id, 20_810)
+        val detailState = selectedSource.copy(
+            scheduleVisit = detail,
+            scheduleHistory = listOf(PreviousSchedule(null, null, selectedSource.scheduleVisit))
+        )
+
+        val returned = detailState.withRestoredSchedule(detailState.scheduleHistory.last(), emptyList())
+
+        assertEquals(source.id, returned.scheduleVisit?.id)
+        assertEquals(20_810, returned.scheduleVisit?.selectedDay)
+        assertEquals(detail.id, detailState.withScheduleVisitDay(source.id, 20_817).scheduleVisit?.id)
+    }
+
+    @Test
+    fun searchQueryAndCategorySurviveVisibilityAndScheduleNavigationChanges() {
+        val initial = ScreenState(hasSession = true)
+            .withScheduleSearchQuery("ПИ-251")
+            .withScheduleSearchCategory(ScheduleSearchCategory.GROUPS)
+            .withScheduleSearchVisibility(true)
+        val closed = initial.withScheduleSearchVisibility(false)
+        val selected = closed.copy(
+            openedSchedule = Choice(42, "ПИ-251", ScheduleKind.GROUP),
+            scheduleVisit = ScheduleVisit(7, 20_796),
+            scheduleSearchVisible = false
+        )
+        val profile = selected.withNavigationSection(ScheduleSection.PROFILE)
+        val returned = profile.withNavigationSection(ScheduleSection.OWN)
+            .withScheduleSearchVisibility(true)
+
+        for (state in listOf(initial, closed, selected, profile, returned)) {
+            val search = state.toSearchUiState()
+            assertEquals("ПИ-251", search.query)
+            assertEquals(ScheduleSearchCategory.GROUPS, search.category)
+        }
+        assertEquals(42, returned.openedSchedule?.id)
+        assertEquals(7L, returned.scheduleVisit?.id)
+
+        val reset = returned.resetScheduleSearchState()
+        assertEquals("", reset.scheduleSearchQuery)
+        assertEquals(ScheduleSearchCategory.TEACHERS, reset.scheduleSearchCategory)
+    }
+
+    @Test
     fun directorySearchListsTeachersFirstAndGroupsOnlyStudyGroupsByInstitute() {
         val teacher = ScheduleDirectoryEntry(Choice(1, "Пирогова Мария", ScheduleKind.TEACHER), faculty = "Институт цифры")
         val noInstitute = ScheduleDirectoryEntry(Choice(2, "Зотов Артём", ScheduleKind.TEACHER))

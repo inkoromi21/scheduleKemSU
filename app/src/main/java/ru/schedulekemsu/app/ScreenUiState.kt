@@ -93,6 +93,8 @@ internal data class SearchUiState(
     val directories: Map<Catalog, List<ScheduleDirectoryEntry>>,
     val directoryLoading: Set<Catalog>,
     val directoryErrors: Map<Catalog, String>,
+    val query: String,
+    val category: ScheduleSearchCategory,
     val offline: Boolean,
     val authorization: EiosAuthState
 )
@@ -194,6 +196,8 @@ internal fun ScreenState.toSearchUiState() = SearchUiState(
     directories = directories,
     directoryLoading = directoryLoading,
     directoryErrors = directoryErrors,
+    query = scheduleSearchQuery,
+    category = scheduleSearchCategory,
     offline = offline,
     authorization = authorization
 )

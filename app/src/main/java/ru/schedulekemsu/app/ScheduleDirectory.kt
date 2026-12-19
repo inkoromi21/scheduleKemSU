@@ -31,7 +31,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,17 +59,6 @@ internal enum class ScheduleSearchCategory(val title: String, val catalog: Catal
 }
 
 private val searchCategories = listOf(ScheduleSearchCategory.TEACHERS, ScheduleSearchCategory.GROUPS)
-private val searchCategorySaver = Saver<MutableState<ScheduleSearchCategory>, Any>(
-    save = { it.value.name },
-    restore = { saved ->
-        val name = when (saved) {
-            is ScheduleSearchCategory -> saved.name
-            is String -> saved
-            else -> ""
-        }
-        mutableStateOf(if (name == ScheduleSearchCategory.GROUPS.name) ScheduleSearchCategory.GROUPS else ScheduleSearchCategory.TEACHERS)
-    }
-)
 
 internal data class DirectoryMatches(
     val catalog: Catalog,
@@ -99,23 +87,18 @@ internal fun directoryMatches(
 }
 
 internal class DirectoryState(
-    val query: MutableState<String>,
-    val category: MutableState<ScheduleSearchCategory>,
     val expanded: MutableState<ArrayList<String>>,
     val collapsedMatches: MutableState<ArrayList<String>>,
     val listState: LazyListState
 )
 
-// A search spans multiple schedule visits, including the return from Profile.
 @Composable
-internal fun rememberDirectoryState(): DirectoryState {
-    val query = rememberSaveable { mutableStateOf("") }
-    val category = rememberSaveable(saver = searchCategorySaver) { mutableStateOf(ScheduleSearchCategory.TEACHERS) }
+internal fun rememberDirectoryState(query: String, category: ScheduleSearchCategory): DirectoryState {
     val expanded = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    val collapsed = rememberSaveable(query.value, category.value) { mutableStateOf(arrayListOf<String>()) }
+    val collapsed = rememberSaveable(query, category) { mutableStateOf(arrayListOf<String>()) }
     val list = rememberLazyListState()
     return remember(query, category, expanded, collapsed, list) {
-        DirectoryState(query, category, expanded, collapsed, list)
+        DirectoryState(expanded, collapsed, list)
     }
 }
 
@@ -127,8 +110,8 @@ internal fun ScheduleDirectory(
     directory: DirectoryState,
     onChoose: (Choice) -> Unit
 ) {
-    var query by directory.query
-    var category by directory.category
+    val query = state.query
+    val category = state.category
     var expanded by directory.expanded
     var collapsedMatches by directory.collapsedMatches
     val searching = query.isNotBlank()
@@ -156,10 +139,10 @@ internal fun ScheduleDirectory(
             Modifier.fillMaxWidth().padding(horizontal = KemsuDimensions.ScreenInset, vertical = KemsuDimensions.SectionGap),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            DirectorySearch(query, category, {
-                if (query != it) {
+            DirectorySearch(query, category, { newQuery ->
+                if (query != newQuery) {
                     listState.requestScrollToItem(0)
-                    query = it
+                    model.updateScheduleSearchQuery(newQuery)
                 }
             }) { focus.clearFocus() }
             Row(
@@ -181,7 +164,7 @@ internal fun ScheduleDirectory(
                                 focus.clearFocus()
                                 if (category != option) {
                                     listState.requestScrollToItem(0)
-                                    category = option
+                                    model.updateScheduleSearchCategory(option)
                                 }
                             }).padding(horizontal = 4.dp, vertical = 10.dp),
                             style = MaterialTheme.typography.labelMedium,

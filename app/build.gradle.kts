@@ -66,6 +66,7 @@ dependencies {
     implementation("androidx.compose.ui:ui:1.7.8")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+    implementation("androidx.navigation:navigation-compose:2.9.8")
     implementation("io.ktor:ktor-client-core:3.4.4")
     implementation("io.ktor:ktor-client-okhttp:3.4.4")
     implementation("com.squareup.okhttp3:okhttp") // Version supplied by ktor-client-okhttp.
@@ -76,5 +77,9 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.navigation:navigation-testing:2.9.8")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.9.0")
+    debugImplementation("androidx.compose.ui:ui-test-manifest:1.9.0")
+    add("storageCheckImplementation", "androidx.compose.ui:ui-test-manifest:1.9.0")
     androidTestImplementation("junit:junit:4.13.2")
 }

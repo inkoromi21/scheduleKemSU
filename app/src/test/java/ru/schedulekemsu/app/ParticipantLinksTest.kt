@@ -36,6 +36,12 @@ class ParticipantLinksTest {
         assertNull(participantMatches("ПИ-251", group, groups + Choice(14, "ПИ-251", group)).singleOrNull())
     }
 
+    @Test fun resolvesGroupLinkWhenDashSpacingDiffersFromDirectoryName() {
+        val choice = Choice(11, "ПИ-251", group)
+
+        assertEquals(listOf(choice), participantMatches("ПИ – 251", group, listOf(choice)))
+    }
+
     @Test fun ignoresInvalidIdsAndWrongDirectory() {
         val choices = listOf(Choice(0, "ПИ-251", group), Choice(7, "ПИ-251", teacher))
         assertEquals(emptyList<Choice>(), participantMatches("ПИ-251", group, choices))

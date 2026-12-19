@@ -59,6 +59,8 @@ internal data class ScreenState(
     val section: ScheduleSection = ScheduleSection.OWN,
     val message: String? = null,
     val scheduleSearchVisible: Boolean = false,
+    val scheduleSearchQuery: String = "",
+    val scheduleSearchCategory: ScheduleSearchCategory = ScheduleSearchCategory.TEACHERS,
     val schedule: TimeTable? = null,
     val saved: List<TimeTable> = emptyList(),
     val authStorageUnavailable: Boolean = false,
@@ -156,6 +158,35 @@ internal data class ScreenState(
         if (screenStarted && updated.visibleSchedule != null) return updated
         return updated.withSavedSchedules(tables)
     }
+
+    fun withNavigationSection(section: ScheduleSection): ScreenState =
+        if (this.section == section) this else copy(section = section)
+
+    fun withScheduleSearchQuery(query: String): ScreenState =
+        if (scheduleSearchQuery == query) this else copy(scheduleSearchQuery = query)
+
+    fun withScheduleSearchCategory(category: ScheduleSearchCategory): ScreenState =
+        if (scheduleSearchCategory == category) this else copy(scheduleSearchCategory = category)
+
+    fun withScheduleSearchVisibility(visible: Boolean): ScreenState =
+        if (scheduleSearchVisible == visible) this else copy(scheduleSearchVisible = visible)
+
+    fun withScheduleVisitDay(visitId: Long, day: Int): ScreenState {
+        val visit = scheduleVisit ?: return this
+        if (visit.id != visitId || visit.selectedDay == day) return this
+        return copy(scheduleVisit = visit.copy(selectedDay = day))
+    }
+
+    fun withRestoredSchedule(previous: PreviousSchedule?, history: List<PreviousSchedule>): ScreenState = copy(
+        schedule = previous?.table,
+        openedSchedule = previous?.choice,
+        message = null,
+        scheduleVisit = previous?.visit,
+        scheduleHistory = history
+    )
+
+    fun resetScheduleSearchState(): ScreenState =
+        withScheduleSearchQuery("").withScheduleSearchCategory(ScheduleSearchCategory.TEACHERS)
 }
 
 internal class ScheduleViewModel(application: Application) : AndroidViewModel(application) {
@@ -848,7 +879,17 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             if (section == ScheduleSection.OWN && !current.showScheduleSearch) closeSchedule()
             return
         }
-        screen.update { it.copy(section = section, scheduleVisit = null) }
+        updateSection(section)
+    }
+
+    fun syncSectionFromNavigation(section: ScheduleSection) {
+        val current = screen.value
+        if (!current.hasSession || current.logoutPending || current.section == section) return
+        updateSection(section)
+    }
+
+    private fun updateSection(section: ScheduleSection) {
+        screen.update { it.withNavigationSection(section) }
         if (section == ScheduleSection.PROFILE) refreshProfile(immediate = true, userRequested = true)
     }
 
@@ -1120,14 +1161,26 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
     fun openScheduleSearch() {
         val current = screen.value
         if (!current.hasSession || current.logoutPending || current.section != ScheduleSection.OWN) return
-        screen.update { it.copy(scheduleSearchVisible = true) }
+        screen.update { it.withScheduleSearchVisibility(true) }
         for (catalog in listOf(Catalog.TEACHERS, Catalog.GROUPS)) {
             if (catalog !in current.directories && catalog !in current.directoryErrors) loadDirectory(catalog)
         }
     }
 
     fun closeScheduleSearch() {
-        screen.update { it.copy(scheduleSearchVisible = false) }
+        screen.update { it.withScheduleSearchVisibility(false) }
+    }
+
+    fun updateScheduleSearchQuery(query: String) {
+        screen.update { it.withScheduleSearchQuery(query) }
+    }
+
+    fun updateScheduleSearchCategory(category: ScheduleSearchCategory) {
+        screen.update { it.withScheduleSearchCategory(category) }
+    }
+
+    fun resetScheduleSearch() {
+        screen.update { it.resetScheduleSearchState() }
     }
 
     fun retryDirectories(category: ScheduleSearchCategory) {
@@ -1187,10 +1240,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         if (screen.value.openedSchedule == null) return
         screen.update {
             val previous = it.scheduleHistory.lastOrNull()
-            val restored = it.copy(
-                schedule = previous?.table, openedSchedule = previous?.choice, message = null,
-                scheduleVisit = previous?.visit?.copy(id = ++nextVisitId), scheduleHistory = it.scheduleHistory.dropLast(1),
-            )
+            val restored = it.withRestoredSchedule(previous, it.scheduleHistory.dropLast(1))
             if (previous == null || (previous.choice == null && previous.table == null)) {
                 restored.withSavedSchedules(if (restored.personalSchedules.isEmpty()) cachedSchedules else restored.saved)
             } else restored
@@ -1200,13 +1250,14 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
     fun returnToOwnSchedule() {
         screen.update {
             val previousOwn = it.scheduleHistory.firstOrNull { previous -> previous.choice == null }
-            val own = it.copy(
-                openedSchedule = null, schedule = previousOwn?.table, message = null,
-                scheduleVisit = previousOwn?.visit?.copy(id = ++nextVisitId), scheduleHistory = emptyList()
-            )
+            val own = it.withRestoredSchedule(previousOwn, emptyList())
             if (previousOwn?.table != null) own
             else own.withSavedSchedules(if (own.personalSchedules.isEmpty()) cachedSchedules else own.saved)
         }
+    }
+
+    fun updateScheduleVisitDay(visitId: Long, day: Int) {
+        screen.update { it.withScheduleVisitDay(visitId, day) }
     }
 
     fun chooseSearchResult(choice: Choice, day: Int) {
@@ -1296,7 +1347,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         if (!current.hasSession || current.cacheClearing || current.logoutPending) return
         val history = if (day == null) emptyList() else current.scheduleHistory +
             PreviousSchedule(current.openedSchedule, current.visibleSchedule, current.scheduleVisit)
-        val visit = ScheduleVisit(++nextVisitId, kemerovoDay())
+        val visit = ScheduleVisit(++nextVisitId, day ?: kemerovoDay())
         val snapshot = (current.saved + cachedSchedules).firstOrNull { it.choice.key == choice.key }
         screen.update {
             it.copy(

@@ -25,12 +25,13 @@ class MainActivity : ComponentActivity() {
             val theme by model.theme.collectAsStateWithLifecycle()
             val app by model.appState.collectAsStateWithLifecycle()
             val showSchedule = app.hasSession && !app.logoutPending
+            val navController = rememberScheduleNavController(showSchedule)
             ScheduleAppTheme(theme, hasHeader = showSchedule) {
                 SideEffect {
                     if (app.hasSession && !app.preparingSchedule) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
-                if (showSchedule) ScheduleRoute(model)
+                if (showSchedule && navController != null) ScheduleRoute(model, navController)
                 AuthRoute(model, showLogin = !showSchedule, showRecovery = resumed && app.hasSession)
             }
         }
@@ -79,7 +80,7 @@ private fun AuthRoute(model: ScheduleViewModel, showLogin: Boolean, showRecovery
 }
 
 @Composable
-private fun ScheduleRoute(model: ScheduleViewModel) {
+private fun ScheduleRoute(model: ScheduleViewModel, navController: androidx.navigation.NavHostController) {
     val schedule by model.scheduleState.collectAsStateWithLifecycle()
-    ScheduleScreen(schedule, model)
+    ScheduleScreen(schedule, model, navController)
 }
