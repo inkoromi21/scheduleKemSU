@@ -113,31 +113,50 @@ internal class ProfileController(
                     !screen.value.cacheClearing
             }
             ProfileDiagnostics.log("profile", "load_start")
-            screen.update { it.copy(profileLoading = true, profileCacheReading = true, profileMessage = null, profileRetryable = false) }
             try {
                 val localProfile = repository.profileCache(stillCurrent)
                 if (!stillCurrent()) return@launch
                 val profileCache = localProfile?.profile
                 ProfileDiagnostics.log("profile_cache", "read_ok cached=${profileCache != null} photo_cached=${profileCache?.photo != null}")
-                screen.update { if (stillCurrent()) it.copy(profile = profileCache, profileCacheReading = false) else it }
                 if (!online()) {
                     ProfileDiagnostics.log("profile", "offline_skip")
                     val hasLocalProfile = localProfile?.hasLocalData == true
-                    screen.update { it.copy(
+                    screen.update { if (stillCurrent()) it.copy(
+                        profile = profileCache,
+                        profileLoading = false,
+                        profileCacheReading = false,
                         profileMessage = if (hasLocalProfile)
                             "Нет интернета. Показаны сохранённые данные."
                         else "Профиль ещё не загружен. Подключитесь к интернету.",
                         profileRetryable = !hasLocalProfile
-                    ) }
+                    ) else it }
                     return@launch
                 }
                 if (repository.authorization.value.phase.waitsForUser) {
-                    if (profileCache == null) screen.update { it.copy(
-                        profileMessage = repository.authorization.value.problem?.message ?: "Восстановите вход, чтобы загрузить данные профиля.",
-                        profileRetryable = true
-                    ) }
+                    screen.update { if (stillCurrent()) it.copy(
+                        profile = profileCache,
+                        profileLoading = false,
+                        profileCacheReading = false,
+                        profileMessage = if (profileCache == null)
+                            repository.authorization.value.problem?.message ?: "Восстановите вход, чтобы загрузить данные профиля."
+                        else it.profileMessage,
+                        profileRetryable = profileCache == null
+                    ) else it }
                     return@launch
                 }
+                if (!userRequested && profileCache != null && localProfile?.isFresh == true) {
+                    ProfileDiagnostics.log("profile", "fresh_skip")
+                    screen.update { if (stillCurrent()) it.copy(
+                        profile = profileCache,
+                        profileLoading = false,
+                        profileCacheReading = false,
+                        profileMessage = null,
+                        profileRetryable = false
+                    ) else it }
+                    return@launch
+                }
+                screen.update { it.copy(profileLoading = true, profileCacheReading = true, profileMessage = null, profileRetryable = false) }
+                screen.update { if (stillCurrent()) it.copy(profile = profileCache, profileCacheReading = false) else it }
                 val pending = buildSet {
                     add(ProfileRequest.IDENTITY)
                     if (account.role == AccountType.STUDENT) add(ProfileRequest.OWN_GROUPS)

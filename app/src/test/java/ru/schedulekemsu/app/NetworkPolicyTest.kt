@@ -15,8 +15,9 @@ internal class NetworkPolicyTest {
         val policy = NetworkPolicy()
         assertEquals(2, policy.maxConcurrentRequests)
         assertEquals(1, policy.maxBackgroundRequests)
-        assertEquals(15.minutes, policy.scheduleSyncInterval)
-        assertEquals(12.hours, policy.profileSyncInterval)
+        assertEquals(1.hours, policy.scheduleSyncInterval)
+        assertEquals(24.hours, policy.relatedScheduleSyncInterval)
+        assertEquals(24.hours, policy.profileSyncInterval)
         assertEquals(24.hours, policy.directorySyncInterval)
         assertEquals(1.seconds, policy.backgroundStartSpacing)
         assertEquals(15.minutes, policy.prefetchCycleInterval)
@@ -47,6 +48,7 @@ internal class NetworkPolicyTest {
         assertThrows(IllegalArgumentException::class.java) { NetworkPolicy(maxSafeGetRetries = -1) }
         assertThrows(IllegalArgumentException::class.java) { NetworkPolicy(rateLimitFallback = Duration.INFINITE) }
         assertThrows(IllegalArgumentException::class.java) { NetworkPolicy(profileSyncInterval = Duration.ZERO) }
+        assertThrows(IllegalArgumentException::class.java) { NetworkPolicy(relatedScheduleSyncInterval = Duration.ZERO) }
         assertThrows(IllegalArgumentException::class.java) { NetworkPolicy(initialServerBackoff = 16.minutes) }
     }
 

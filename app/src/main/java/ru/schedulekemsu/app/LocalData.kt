@@ -55,6 +55,7 @@ private data class AccountSchedules(
     val groups: List<OwnGroup> = emptyList(),
     val groupSemesterChanges: Map<Int, List<GroupSemesterChange>> = emptyMap(),
     val profile: UserProfile? = null,
+    val profileUpdatedAt: Long? = null,
     val selectedSubgroups: Map<Int, Int> = emptyMap(),
     // Opaque legacy payload. Preserve order and unknown fields without interpreting entries.
     val favorites: JsonElement? = null
@@ -212,7 +213,7 @@ internal class LocalData(
                 university.clearCachedData()
                 privateData {
                     writeAccountSchedules(account.copy(tables = emptyList(), groups = emptyList(),
-                        groupSemesterChanges = emptyMap(), profile = null))
+                        groupSemesterChanges = emptyMap(), profile = null, profileUpdatedAt = null))
                 }
                 // Only disposable files. Never remove preferences or noBackupFilesDir wholesale.
                 context.cacheDir.listFiles().orEmpty().forEach { file -> check(file.deleteRecursively()) }
@@ -230,6 +231,15 @@ internal class LocalData(
     suspend fun saveProfile(login: String, profile: UserProfile) = accountStorage(login) {
         val account = migrateScheduleCache(login)
         writeAccountSchedules(account.copy(profile = profile))
+    }
+
+    suspend fun markProfileUpdated(login: String, updatedAt: Long) = accountStorage(login) {
+        val account = migrateScheduleCache(login)
+        writeAccountSchedules(account.copy(profileUpdatedAt = updatedAt))
+    }
+
+    suspend fun readProfileUpdatedAt(login: String): Long? = accountStorage(login) {
+        migrateScheduleCache(login).profileUpdatedAt
     }
 
     suspend fun readSchedules(login: String): List<TimeTable> = accountStorage(login) {

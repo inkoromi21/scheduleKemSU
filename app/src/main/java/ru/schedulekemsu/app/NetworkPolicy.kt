@@ -10,8 +10,9 @@ import kotlin.time.Duration.Companion.seconds
 internal data class NetworkPolicy(
     val maxConcurrentRequests: Int = 2,
     val maxBackgroundRequests: Int = 1,
-    val scheduleSyncInterval: Duration = 15.minutes,
-    val profileSyncInterval: Duration = 12.hours,
+    val scheduleSyncInterval: Duration = 1.hours,
+    val relatedScheduleSyncInterval: Duration = 24.hours,
+    val profileSyncInterval: Duration = 24.hours,
     val directorySyncInterval: Duration = 24.hours,
     val backgroundStartSpacing: Duration = 1.seconds,
     val prefetchCycleInterval: Duration = 15.minutes,
@@ -36,7 +37,8 @@ internal data class NetworkPolicy(
         require(maxSafeGetRetries >= 0 && transportFailureThreshold > 0 && localLogCapacity > 0)
         require(initialServerBackoff <= maxClientBackoff)
         require(listOf(
-            scheduleSyncInterval, profileSyncInterval, directorySyncInterval, backgroundStartSpacing,
+            scheduleSyncInterval, relatedScheduleSyncInterval, profileSyncInterval, directorySyncInterval,
+            backgroundStartSpacing,
             prefetchCycleInterval, rateLimitFallback, initialServerBackoff, maxClientBackoff,
             transportFailureWindow, localLogRetention
         ).all { it.isFinite() && it.isPositive() })

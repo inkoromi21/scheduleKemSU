@@ -32,11 +32,6 @@ internal class ScheduleSearchController(
 
     fun activeRequests(): List<Job> = directoryRequests.values.map { it.job }
 
-    fun warmDirectories() {
-        loadDirectory(Catalog.TEACHERS, NetworkPriority.SYNC)
-        loadDirectory(Catalog.GROUPS, NetworkPriority.SYNC)
-    }
-
     fun openScheduleSearch() {
         val current = screen.value
         if (!current.hasSession || current.logoutPending || current.section != ScheduleSection.OWN) return
@@ -63,10 +58,14 @@ internal class ScheduleSearchController(
     }
 
     fun retryDirectories(category: ScheduleSearchCategory) {
-        loadDirectory(category.catalog)
+        loadDirectory(category.catalog, force = true)
     }
 
-    fun loadDirectory(catalog: Catalog, priority: NetworkPriority = NetworkPriority.INTERACTIVE): Job? {
+    fun loadDirectory(
+        catalog: Catalog,
+        priority: NetworkPriority = NetworkPriority.INTERACTIVE,
+        force: Boolean = false
+    ): Job? {
         val kind = catalog.kind ?: return null
         val account = repository.session ?: return null
         val current = screen.value
@@ -89,11 +88,12 @@ internal class ScheduleSearchController(
                 if (catalog !in screen.value.directories) publishLocal()
                 if (online() && !repository.authorization.value.phase.waitsForUser) {
                     val hadEntries = hasEntries()
-                    val refreshed = repository.loadScheduleDirectory(
+                    repository.loadScheduleDirectory(
                         catalog = catalog,
-                        onFirstGroups = { if (!hadEntries) publishLocal() }
+                        onFirstGroups = { if (!hadEntries) publishLocal() },
+                        force = force
                     )
-                    if (refreshed) publishLocal()
+                    publishLocal()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

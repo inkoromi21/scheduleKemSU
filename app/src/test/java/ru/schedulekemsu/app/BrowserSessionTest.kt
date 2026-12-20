@@ -9,6 +9,8 @@ import org.junit.Test
 
 internal class BrowserSessionTest : EiosApiTestSupport() {
     private val schedule = "/api/schedule/integration/shedule"
+    private val groupSchedule = "/api/schedule/integration/groupSchedule"
+    private val prepScheduleById = "/api/schedule/integration/prepScheduleById"
     private val calendar = "/api/schedule/integration/currentDayInfo"
     private val profile = "/api/person-area-user-info"
     private val auth = "/api/security/auth/"
@@ -145,5 +147,135 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
         assertThrows(SerializationException::class.java) {
             browserGroupSchedule(Json.parseToJsonElement(invalid).jsonObject)
         }
+    }
+
+    private fun currentDayInfo(day: Int): String {
+        val dayNumber = weekdayIndex(day) + 1
+        val dayName = listOf(
+            "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"
+        )[dayNumber - 1]
+        val monday = mondayOf(day)
+        return """{"success":true,"currentDay":{
+            "weekNum":10,"weekType":"чётная",
+            "currentDate":"${formatScheduleDay(day, "dd.MM.yyyy")}",
+            "currentDay":"$dayName","currentDayNum":$dayNumber,
+            "startOfWeek":"${formatScheduleDay(monday, "dd.MM.yyyy")}",
+            "endOfWeek":"${formatScheduleDay(monday + 6, "dd.MM.yyyy")}"}}"""
+    }
+
+    private val groupMatrix = """{"success":true,"groupName":"ПИ-251","weekTypeList":[],
+        "weekDayList":[{"DayNum":1,"DayName":"Понедельник"}],
+        "coupleList":[{"Num":1,"Description":"08:30–10:00"}],
+        "table":[[{"coupleAll":[{"DiscName":"Математика","PrepName":"Иванов",
+        "AuditoryName":"201","lessonType":"Лекция","minWeekNum":1,"maxWeekNum":15}],
+        "coupleEven":[],"coupleOdd":[]}]]}"""
+
+    private val teacherMatrix = """{"success":true,
+        "weekDayList":[{"DayNum":1,"DayName":"Понедельник"}],
+        "coupleList":[{"Num":1,"Description":"08:30–10:00"}],
+        "table":[[{"coupleAll":[{"discName":"Информатика","auditoryName":"105",
+        "lessonType":"Практика","groupName":"ПИ-251","startWeekNum":1,"endWeekNum":20}],
+        "coupleEven":[],"coupleOdd":[]}]]}"""
+
+    @Test
+    fun initialGroupScheduleOutsideCurrentWeekLoadsMatrixAndSwitchesLocally() = runBlocking {
+        val requests = mutableListOf<Pair<String, String>>()
+        val today = kemerovoDay()
+        val api = testApi(browser = true) { request ->
+            requests += request.url.encodedPath to request.url.encodedQuery
+            when (request.url.encodedPath) {
+                groupSchedule -> request.reply(200, groupMatrix)
+                calendar -> request.reply(200, currentDayInfo(today))
+                else -> error("Unexpected route ${request.url.encodedPath}")
+            }
+        }
+        val repo = ScheduleRepository(api)
+        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+        val selected = mondayOf(today) + 21
+        val table = repo.loadRequestedSchedule(
+            Choice(42, "ПИ-251", ScheduleKind.GROUP), knownPersonal = false, selectedDay = selected
+        )
+
+        assertEquals(listOf(groupSchedule to "groupId=42", calendar to ""), requests)
+        assertEquals(today, table.snapshot.referenceDay)
+        assertEquals(mondayOf(today), table.snapshot.firstDay)
+        assertEquals(mondayOf(today) + 6, table.snapshot.lastDay)
+        assertEquals("browser:${mondayOf(today)}", table.snapshot.storedPeriodKey)
+
+        val local = LocalAcademicCalendar(null, table.observedWeeks())
+        val selectedData = table.dayDataOn(selected, local)
+        assertNotNull(selectedData)
+        assertEquals(13, selectedData?.weekNumber)
+        assertEquals(Week.ODD, selectedData?.parity)
+        assertEquals(listOf("Математика"), selectedData?.lessons?.map(Lesson::subject))
+
+        val nextData = table.dayDataOn(selected + 7, local)
+        assertNotNull(nextData)
+        assertEquals(14, nextData?.weekNumber)
+        assertEquals(Week.EVEN, nextData?.parity)
+        assertEquals(listOf("Математика"), nextData?.lessons?.map(Lesson::subject))
+        assertEquals(2, requests.size)
+    }
+
+    @Test
+    fun initialTeacherScheduleOutsideCurrentWeekLoadsMatrixAndSwitchesLocally() = runBlocking {
+        val requests = mutableListOf<Pair<String, String>>()
+        val today = kemerovoDay()
+        val api = testApi(browser = true) { request ->
+            requests += request.url.encodedPath to request.url.encodedQuery
+            when (request.url.encodedPath) {
+                prepScheduleById -> request.reply(200, teacherMatrix)
+                calendar -> request.reply(200, currentDayInfo(today))
+                else -> error("Unexpected route ${request.url.encodedPath}")
+            }
+        }
+        val repo = ScheduleRepository(api)
+        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+        val selected = mondayOf(today) + 21
+        val table = repo.loadRequestedSchedule(
+            Choice(17, "Иванов", ScheduleKind.TEACHER), knownPersonal = false, selectedDay = selected
+        )
+
+        assertEquals(listOf(prepScheduleById to "prepId=17", calendar to ""), requests)
+        assertEquals(today, table.snapshot.referenceDay)
+        assertEquals(mondayOf(today), table.snapshot.firstDay)
+        assertEquals(mondayOf(today) + 6, table.snapshot.lastDay)
+        assertEquals("browser:${mondayOf(today)}", table.snapshot.storedPeriodKey)
+
+        val local = LocalAcademicCalendar(null, table.observedWeeks())
+        val selectedData = table.dayDataOn(selected, local)
+        assertNotNull(selectedData)
+        assertEquals(13, selectedData?.weekNumber)
+        assertEquals(Week.ODD, selectedData?.parity)
+        assertEquals(listOf("Информатика"), selectedData?.lessons?.map(Lesson::subject))
+
+        val nextData = table.dayDataOn(selected + 7, local)
+        assertNotNull(nextData)
+        assertEquals(14, nextData?.weekNumber)
+        assertEquals(Week.EVEN, nextData?.parity)
+        assertEquals(listOf("Информатика"), nextData?.lessons?.map(Lesson::subject))
+        assertEquals(2, requests.size)
+    }
+
+    @Test
+    fun browserWeeklyPreloadMakesNoNetworkRequests() = runBlocking {
+        var requests = 0
+        val api = testApi(browser = true) {
+            requests++
+            it.reply(200, "{}")
+        }
+        val repo = ScheduleRepository(api)
+        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+
+        val semester = repo.loadMissingSemester(
+            Choice(42, "ПИ-251", ScheduleKind.GROUP),
+            cached = null,
+            preferredDay = mondayOf(kemerovoDay()) + 7
+        )
+
+        assertTrue(repo.isBrowser)
+        assertTrue(semester.tables.isEmpty())
+        assertFalse(semester.complete)
+        assertEquals(0, requests)
     }
 }

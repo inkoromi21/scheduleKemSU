@@ -6,7 +6,12 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonIgnoreUnknownKeys
 
-internal data class ProfileCache(val profile: UserProfile?, val hasLocalData: Boolean)
+internal data class ProfileCache(
+    val profile: UserProfile?,
+    val hasLocalData: Boolean,
+    val updatedAt: Long? = null,
+    val isFresh: Boolean = false
+)
 
 internal fun Session.matchesScheduleAccount(current: Session?): Boolean {
     current ?: return false

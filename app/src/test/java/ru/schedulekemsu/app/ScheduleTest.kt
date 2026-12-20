@@ -1,6 +1,8 @@
 package ru.schedulekemsu.app
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -12,6 +14,7 @@ import java.io.IOException
 import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
+import ru.schedulekemsu.app.presentation.ScheduleSearchController
 import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
 import ru.schedulekemsu.app.ui.schedule.directoryMatches
 import ru.schedulekemsu.app.ui.state.PreviousSchedule
@@ -19,6 +22,7 @@ import ru.schedulekemsu.app.ui.state.ScheduleSection
 import ru.schedulekemsu.app.ui.state.ScheduleVisit
 import ru.schedulekemsu.app.ui.state.ScreenState
 import ru.schedulekemsu.app.ui.state.toSearchUiState
+import kotlin.coroutines.EmptyCoroutineContext
 
 internal class ScheduleTest : EiosApiTestSupport() {
     @Test
@@ -600,6 +604,58 @@ internal class ScheduleTest : EiosApiTestSupport() {
         val resolved = visible.afterSynchronization(listOf(fresh), screenStarted = true, session = student)
         assertEquals(AccountType.STUDENT, resolved.accountType)
         assertEquals(saved, resolved.schedule)
+    }
+
+    @Test
+    fun searchLoadsDirectoriesOnlyWhenOpenedAndKeepsAllEntries() = runBlocking {
+        val fixture = Fixture { request ->
+            when (request.route) {
+                "teacherList" -> request.reply(200, """{"teacherList":[
+                    {"prepId":17,"fio":"Иванов Иван Иванович"}
+                ]}""")
+                "facultyList" -> request.reply(200, """{"result":[
+                    {"Id":8,"Faculty":"Институт цифры"}
+                ]}""")
+                "groupList?facultyId=8" -> request.reply(200, """{"result":[
+                    {"Id":42,"GroupName":"ПИ-251"}
+                ]}""")
+                else -> error("Unexpected route: ${request.route}")
+            }
+        }
+        fixture.repo.session = Session("tester", "access", null, null, accountType = AccountType.STUDENT)
+        val screen = MutableStateFlow(ScreenState(ready = true, hasSession = true, section = ScheduleSection.OWN))
+        val controller = ScheduleSearchController(
+            screen = screen,
+            scope = CoroutineScope(coroutineContext),
+            repository = fixture.repo,
+            network = NetworkCoordinator(),
+            accountContext = { EmptyCoroutineContext },
+            online = { true }
+        )
+
+        assertTrue(fixture.requests.isEmpty())
+
+        controller.openScheduleSearch()
+        controller.activeRequests().forEach { it.join() }
+
+        assertEquals(3, fixture.requests.size)
+        assertEquals(
+            setOf("teacherList", "facultyList", "groupList?facultyId=8"),
+            fixture.requests.map { it.route }.toSet()
+        )
+        assertEquals(
+            listOf("Иванов Иван Иванович"),
+            screen.value.directories[Catalog.TEACHERS]?.map { it.choice.name }
+        )
+        assertEquals(
+            listOf("ПИ-251"),
+            screen.value.directories[Catalog.GROUPS]?.map { it.choice.name }
+        )
+
+        controller.closeScheduleSearch()
+        controller.openScheduleSearch()
+        controller.activeRequests().forEach { it.join() }
+        assertEquals(3, fixture.requests.size)
     }
 
     @Test

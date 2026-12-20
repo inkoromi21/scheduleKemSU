@@ -33,9 +33,13 @@ internal class ScheduleRepository(
     private val local: LocalData? = null,
     saveSession: suspend (Session) -> Unit = {},
     authClock: TimeSource = TimeSource.Monotonic,
-    private val restoreStoredSession: suspend () -> Session? = { null }
+    private val restoreStoredSession: suspend () -> Session? = { null },
+    private val policy: NetworkPolicy = NetworkPolicy(),
+    private val clock: NetworkClock = SystemNetworkClock
 ) {
+    private val freshness = CacheFreshness(policy)
     private val browser = api.browser
+    val isBrowser: Boolean get() = browser
     private val auth = EiosSessionManager(api, authClock, saveSession)
     val authorization = auth.authorization
     @Volatile private var semesterCalendar: ScheduleCalendarData? = null
@@ -46,6 +50,7 @@ internal class ScheduleRepository(
     private var profileCache: UserProfile? = null
     val profileStudyChanges: Flow<Int> = local?.profileStudyChanges ?: emptyFlow()
     private val directoryLocks = mapOf(Catalog.GROUPS to Mutex(), Catalog.TEACHERS to Mutex())
+    private val directoryCache = ConcurrentHashMap<ScheduleKind, List<ScheduleDirectoryEntry>>()
     private data class RequestKey(val epoch: Any, val method: String, val query: Map<String, Int>)
     private data class ScheduleResponse(val body: JsonObject, val receivedAt: Long)
     private data class RecentResponse(val at: Long, val response: ScheduleResponse)
@@ -123,13 +128,42 @@ internal class ScheduleRepository(
         if (!stillCurrent() || !isSameProfile(account)) return null
         val stored = local?.readProfile(account.login)?.takeIf { it.role == account.role }
         if (!stillCurrent() || !isSameProfile(account)) return null
+        val updatedAt = if (stored != null) local?.readProfileUpdatedAt(account.login) else null
+        if (!stillCurrent() || !isSameProfile(account)) return null
         val hasLocalData = stored != null ||
             (account.role == AccountType.STUDENT && local?.readOwnGroups(account.login).orEmpty().isNotEmpty())
         if (!stillCurrent() || !isSameProfile(account)) return null
         profileCache = stored
         profileCacheLogin = account.login
-        return ProfileCache(stored, hasLocalData)
+        return ProfileCache(
+            stored,
+            hasLocalData,
+            updatedAt = updatedAt,
+            isFresh = stored != null && freshness.profile(updatedAt, clock.epochMillis())
+        )
     }
+
+    fun isPersonalScheduleFresh(cached: List<TimeTable>): Boolean {
+        val personal = cached.filter { it.snapshot.personal }
+        if (personal.isEmpty()) return false
+        val now = clock.epochMillis()
+        return personal.all { freshness.personalSchedule(it.snapshot.receivedAt, now) }
+    }
+
+    fun shouldRefreshPersonalSchedule(cached: List<TimeTable>, force: Boolean = false): Boolean {
+        if (force) return true
+        val personal = cached.filter { it.snapshot.personal }
+        return personal.isEmpty() || !isPersonalScheduleFresh(personal)
+    }
+
+    fun shouldRefreshRelatedSchedule(table: TimeTable, force: Boolean = false): Boolean =
+        freshness.shouldRefresh(
+            force = force,
+            hasRequiredData = table.snapshot.receivedAt != null,
+            lastSuccess = table.snapshot.receivedAt,
+            now = clock.epochMillis(),
+            ttl = policy.relatedScheduleSyncInterval
+        )
 
     suspend fun saveProfile(profile: UserProfile, stillCurrent: () -> Boolean = { true }) {
         val account = session ?: throw EiosSessionUnavailable()
@@ -316,6 +350,9 @@ internal class ScheduleRepository(
             ProfileDiagnostics.log("profile", "load_partial")
             throw EiosError("Не удалось полностью обновить профиль.")
         }
+        if (!stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
+        local?.markProfileUpdated(account.login, clock.epochMillis())
+        if (!stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
         result
     }
 
@@ -364,7 +401,8 @@ internal class ScheduleRepository(
 
     suspend fun scheduleDirectory(kind: ScheduleKind): List<ScheduleDirectoryEntry> {
         val account = session ?: return emptyList()
-        val entries = local?.scheduleDirectory(kind).orEmpty()
+        val stored = local?.scheduleDirectory(kind).orEmpty()
+        val entries = stored.ifEmpty { directoryCache[kind].orEmpty() }
         return entries.takeIf { isSameProfile(account) }.orEmpty()
     }
 
@@ -537,34 +575,6 @@ internal class ScheduleRepository(
         )
     }
 
-    suspend fun prefetchRelatedSchedules(
-        choices: List<Choice>,
-        cached: List<TimeTable>,
-        stillCurrent: () -> Boolean,
-        persist: suspend (List<TimeTable>, () -> Boolean) -> List<TimeTable>,
-        onLoaded: suspend (Choice) -> Unit = {}
-    ) {
-        val account = session ?: return
-        var known = cached
-        for (choice in choices) {
-            if (!stillCurrent() || !isSameProfile(account)) break
-            try {
-                val current = known.firstOrNull { it.choice.key == choice.key } ?: readUniversitySchedule(choice)
-                val semester = loadMissingSemester(choice, current)
-                if (!stillCurrent() || !isSameProfile(account)) break
-                val saved = persist(semester.tables, stillCurrent)
-                known = (saved + known).distinctBy { it.choice.key }
-                onLoaded(choice)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: EiosSessionUnavailable) {
-                break
-            } catch (_: Exception) {
-                // Keep the remaining participants independent of a failed timetable.
-            }
-        }
-    }
-
     suspend fun readUniversitySchedule(choice: Choice): TimeTable? {
         val account = session ?: return null
         val table = local?.universitySchedule(choice) ?: return null
@@ -610,7 +620,7 @@ internal class ScheduleRepository(
         }
         val tables = mutableListOf<TimeTable>()
         for (number in missing) {
-            if (!isSameProfile(account) || calendar.day != kemerovoDay()) break
+            if (!isSameProfile(account) || calendar.day != kemerovoDay(clock.epochMillis())) break
             val table = try {
                 scheduleOrNull {
                     load(choice, personal = personal, calendar = calendar, semesterWeekId = calendar.weekIds.getValue(number))
@@ -628,28 +638,36 @@ internal class ScheduleRepository(
         SemesterDownload(tables, tables.size == missing.size)
     }
 
-    suspend fun loadScheduleDirectory(catalog: Catalog, onFirstGroups: suspend () -> Unit = {}): Boolean {
+    suspend fun loadScheduleDirectory(
+        catalog: Catalog,
+        onFirstGroups: suspend () -> Unit = {},
+        force: Boolean = false
+    ): Boolean {
         val lock = directoryLocks[catalog] ?: return false
         return lock.withLock {
             val savedAt = local?.directoryUpdatedAt(catalog)
-            if (savedAt != null &&
-                System.currentTimeMillis() - savedAt in 0 until DIRECTORY_MAX_AGE) {
+            if (!force && freshness.directory(savedAt, clock.epochMillis())) {
                 if (BuildConfig.DEBUG) {
-                    val count = catalog.kind?.let {
-                        local?.scheduleDirectory(it)?.size
-                    } ?: 0
-
-                    android.util.Log.d(
-                        "KemsuCheck",
-                        "CATALOG_CACHED $catalog count=$count"
-                    )
+                    runCatching {
+                        val count = catalog.kind?.let { kind ->
+                            local?.scheduleDirectory(kind)?.size ?: directoryCache[kind]?.size ?: 0
+                        } ?: 0
+                        android.util.Log.d(
+                            "KemsuCheck",
+                            "CATALOG_CACHED $catalog count=$count"
+                        )
+                    }
                 }
                 return@withLock false
             }
             when (catalog) {
-                Catalog.TEACHERS -> catalog(Catalog.TEACHERS)
+                Catalog.TEACHERS -> {
+                    val entries = catalog(Catalog.TEACHERS)
+                    directoryCache[ScheduleKind.TEACHER] = entries.map { ScheduleDirectoryEntry(it) }
+                }
                 Catalog.GROUPS -> {
                     val faculties = catalog(Catalog.FACULTIES).distinctBy(Choice::id)
+                    val loaded = mutableListOf<Choice>()
                     var published = false
                     var complete = true
                     for (batch in faculties.chunked(3)) {
@@ -658,6 +676,9 @@ internal class ScheduleRepository(
                                 async { scheduleOrNull { catalog(Catalog.GROUPS, faculty.id) } }
                             }.awaitAll()
                         }
+                        loaded += groups.filterNotNull().flatten()
+                        directoryCache[ScheduleKind.GROUP] =
+                            loaded.distinctBy(Choice::id).sortedBy(Choice::name).map { ScheduleDirectoryEntry(it) }
                         if (groups.any { it == null }) complete = false
                         if (!published && groups.any { !it.isNullOrEmpty() }) {
                             published = true
@@ -668,17 +689,18 @@ internal class ScheduleRepository(
                 }
                 else -> return@withLock false
             }
-            local?.markDirectoryUpdated(catalog, System.currentTimeMillis())
+            local?.markDirectoryUpdated(catalog, clock.epochMillis())
 
             if (BuildConfig.DEBUG) {
-                val count = catalog.kind?.let {
-                    local?.scheduleDirectory(it)?.size
-                } ?: 0
-
-                android.util.Log.d(
-                    "KemsuCheck",
-                    "CATALOG_COMPLETE $catalog count=$count"
-                )
+                runCatching {
+                    val count = catalog.kind?.let { kind ->
+                        local?.scheduleDirectory(kind)?.size ?: directoryCache[kind]?.size ?: 0
+                    } ?: 0
+                    android.util.Log.d(
+                        "KemsuCheck",
+                        "CATALOG_COMPLETE $catalog count=$count"
+                    )
+                }
             }
             true
         }
@@ -735,7 +757,7 @@ internal class ScheduleRepository(
                 if (result == null) {
                     if (epoch !== requestEpoch) throw EiosSessionUnavailable()
                     result = ScheduleResponse(
-                        auth.read("/api/schedule/integration/$method", query), System.currentTimeMillis()
+                        auth.read("/api/schedule/integration/$method", query), clock.epochMillis()
                     )
                     val completed = checkNotNull(result)
                     if (method in sharedScheduleMethods) synchronized(recentResponses) {
@@ -759,7 +781,6 @@ internal class ScheduleRepository(
     }
 
     private companion object {
-        const val DIRECTORY_MAX_AGE = 24 * 60 * 60 * 1000L
         val sharedScheduleMethods = setOf(
             "shedule", "groupSchedule", "prepScheduleById", "teacherList2", "currentDayInfo", "weekList", "getGroupSheduleTable", "prepSheduleTable", "auditorSchedule",
             "facultyList", "groupList", "teacherList", "scheduleAuditorList"
@@ -809,38 +830,53 @@ internal class ScheduleRepository(
     }
 
     suspend fun universityCalendar(): ScheduleCalendarData {
-        val calendar = semesterCalendar?.takeIf { it.day == kemerovoDay() && it.currentWeekId != null }
-            ?: readCalendar(needsWeeks = true, allowDayFallback = false)
+        val calendar = semesterCalendar?.takeIf {
+            it.day == kemerovoDay(clock.epochMillis()) && it.currentWeekId != null
+        } ?: readCalendar(needsWeeks = true, allowDayFallback = false)
         if (calendar.currentWeekId == null) throw EiosError("ЭИОС не подтвердила текущую учебную неделю.")
         return calendar
     }
 
     private suspend fun readCalendar(needsWeeks: Boolean, allowDayFallback: Boolean): ScheduleCalendarData {
-        val referenceDay = kemerovoDay()
-        val response = try {
-            read("currentDayInfo")
-        } catch (error: EiosRefreshFailure) {
-            throw error
-        } catch (error: EiosTransientFailure) {
-            if (!allowDayFallback) throw error
-            null
-        } catch (error: EiosSessionUnavailable) {
-            throw error
-        } catch (error: EiosConnectionSecurityFailure) {
-            throw error
-        } catch (error: EiosError) {
-            if (!allowDayFallback) throw error
-            null
+        val referenceDay = kemerovoDay(clock.epochMillis())
+        val cachedSemester = semesterCalendar?.takeIf {
+            it.day == referenceDay && it.currentWeekId != null
         }
-        val today = response?.optionalObject("currentDay")
-        val parity = when (today?.strictOptionalText("weekType")?.trim()?.lowercase()?.replace('ё', 'е')) {
-            "нечетная" -> Week.ODD
-            "четная" -> Week.EVEN
-            else -> null
-        }
-        val weekNumber = (today?.get("weekNum") as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
-        if (response != null && referenceDay == kemerovoDay()) {
-            local?.saveObservedAcademicWeek(ObservedAcademicWeek(referenceDay, weekNumber, parity))
+        if (local != null && cachedSemester != null) return cachedSemester
+
+        val confirmedToday = if (local != null) {
+            local.observedAcademicWeeks()[referenceDay]?.takeIf {
+                (it.number ?: 0) > 0 && it.parity != null
+            }
+        } else null
+        var weekNumber: Int? = confirmedToday?.number
+        var parity: Week? = confirmedToday?.parity
+        if (confirmedToday == null) {
+            val response = try {
+                read("currentDayInfo")
+            } catch (error: EiosRefreshFailure) {
+                throw error
+            } catch (error: EiosTransientFailure) {
+                if (!allowDayFallback) throw error
+                null
+            } catch (error: EiosSessionUnavailable) {
+                throw error
+            } catch (error: EiosConnectionSecurityFailure) {
+                throw error
+            } catch (error: EiosError) {
+                if (!allowDayFallback) throw error
+                null
+            }
+            val today = response?.optionalObject("currentDay")
+            parity = when (today?.strictOptionalText("weekType")?.trim()?.lowercase()?.replace('ё', 'е')) {
+                "нечетная" -> Week.ODD
+                "четная" -> Week.EVEN
+                else -> null
+            }
+            weekNumber = (today?.get("weekNum") as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
+            if (response != null && referenceDay == kemerovoDay(clock.epochMillis())) {
+                local?.saveObservedAcademicWeek(ObservedAcademicWeek(referenceDay, weekNumber, parity))
+            }
         }
         val cached = semesterCalendar?.takeIf { it.day == referenceDay && it.week == weekNumber && it.currentWeekId != null }
         if (cached != null && local != null) return cached.copy(parity = parity ?: cached.parity)
@@ -863,7 +899,13 @@ internal class ScheduleRepository(
     private fun unconfirmedSchedule() = EiosError("Это расписание пока недоступно через ЭИОС.")
 
     private suspend fun browserCalendarWeek(today: Int, account: Session): ObservedAcademicWeek? {
-        val parsed = try {
+        val observations = local?.observedAcademicWeeks().orEmpty()
+        val storedConfirmed = local?.let {
+            observations[today]?.takeIf { observation ->
+                (observation.number ?: 0) > 0 && observation.parity != null
+            }
+        }
+        val parsed = if (storedConfirmed != null) null else try {
             parseCurrentDayInfo(read("currentDayInfo"))
         } catch (error: EiosRefreshFailure) {
             throw error
@@ -876,16 +918,15 @@ internal class ScheduleRepository(
         } catch (error: EiosError) {
             null
         }
-        val confirmed = parsed?.takeIf { (it.number ?: 0) > 0 && it.parity != null }
+        val confirmed = storedConfirmed ?: parsed?.takeIf { (it.number ?: 0) > 0 && it.parity != null }
         if (!isSameProfile(account)) throw EiosSessionUnavailable()
         val period = local?.activeAcademicPeriod()
-        val observations = local?.observedAcademicWeeks().orEmpty()
         val anchor = confirmed ?: confirmedWeekForPanel(
             mondayOf(today), today, period,
             observations.filterValues { (it.number ?: 0) > 0 && it.parity != null }
         )
         val week = academicWeekForDay(today, anchor, period)
-        if (confirmed != null) {
+        if (storedConfirmed == null && confirmed != null) {
             local?.saveObservedAcademicWeek(confirmed)
             if (week != null && week.day != confirmed.day) local?.saveObservedAcademicWeek(week)
         }
@@ -897,7 +938,7 @@ internal class ScheduleRepository(
         expected: Choice? = null,
         personal: Boolean = true
     ): TimeTable {
-        val today = kemerovoDay()
+        val today = kemerovoDay(clock.epochMillis())
         val startedAt = currentCoroutineContext()[ScheduleReadBatch]?.startedAt
         val response = if (personal) {
             requestOnce("shedule", emptyMap(), startedAt)
@@ -922,7 +963,7 @@ internal class ScheduleRepository(
         // The envelope provides a name only. Negative keys stay in the account cache, never in URLs.
         val id = group?.id ?: expected?.id ?: (name.hashCode() or Int.MIN_VALUE)
         val week = browserCalendarWeek(today, account)
-        if (!isSameProfile(account) || today != kemerovoDay()) throw EiosSessionUnavailable()
+        if (!isSameProfile(account) || today != kemerovoDay(clock.epochMillis())) throw EiosSessionUnavailable()
         if ("table" !in response.body) throw EiosInvalidResponse()
         val normalizedBody = JsonObject(
             response.body + ("groupName" to kotlinx.serialization.json.JsonPrimitive(name))
@@ -973,8 +1014,7 @@ internal class ScheduleRepository(
         if (browser) {
             if (choice.kind !in setOf(ScheduleKind.GROUP, ScheduleKind.TEACHER) ||
                 (personal && choice.kind != ScheduleKind.GROUP) ||
-                semesterWeekId != null ||
-                (selectedDay != null && mondayOf(selectedDay) != mondayOf(kemerovoDay()))) throw unconfirmedSchedule()
+                semesterWeekId != null) throw unconfirmedSchedule()
             return browserSchedule(session ?: throw EiosSessionUnavailable(), choice, personal)
         }
         val kind = checkNotNull(choice.kind)

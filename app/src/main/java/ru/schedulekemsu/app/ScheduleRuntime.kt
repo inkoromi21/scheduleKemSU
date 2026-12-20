@@ -14,7 +14,9 @@ internal class ScheduleRuntime private constructor(context: Context) {
     val appearance = AppearanceSettings(context.applicationContext)
     private val data = LocalData(context)
     val accountStorageContext get() = data.accountContext
-    val network = NetworkCoordinator(NetworkPolicy(), SystemNetworkClock, PreferencesLimitStore(context))
+    private val policy = NetworkPolicy()
+    private val clock = SystemNetworkClock
+    val network = NetworkCoordinator(policy, clock, PreferencesLimitStore(context))
     val repository = ScheduleRepository(
         EiosApi(
             Build.VERSION.RELEASE,
@@ -27,7 +29,9 @@ internal class ScheduleRuntime private constructor(context: Context) {
         ),
         local = data,
         saveSession = data::saveSession,
-        restoreStoredSession = ::restoreLocalSession
+        restoreStoredSession = ::restoreLocalSession,
+        policy = policy,
+        clock = clock
     )
     private val sessionLock = Mutex()
     private var restored = false
