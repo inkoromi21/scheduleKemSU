@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberCoroutineScope
@@ -389,6 +390,9 @@ private fun ScheduleContent(
     val checkingCache = scheduleKey in state.openingSchedules
     val loadingDay = scheduleKey != null && scheduleKey in state.dayLoads
     val scheduleLoading = state.isScheduleLoading(selectedDay)
+    val academicWeek = remember(schedule, selectedDay, calendar) {
+        schedule?.academicWeekOn(selectedDay, calendar)
+    }
     val loadedContentReveal = rememberLoadingReveal(scheduleLoading)
     val refreshEnabled = !afterSemester && state.hasSession && !state.offline && !state.busy && !state.cacheClearing && !state.logoutPending &&
         (if (refreshChoice == null) !state.personalSyncActive else !checkingCache && !loadingDay)
@@ -442,14 +446,12 @@ private fun ScheduleContent(
                             Spacer(Modifier.height(KemsuDimensions.SourceGap))
                         }
                         ScheduleWeekDays(
-                            daysState, firstDay, selectedDay, onDaySelected,
-                            schedule?.academicWeekOn(selectedDay, calendar)
+                            daysState, firstDay, selectedDay, onDaySelected
                         )
+                        ScheduleDayHeading(selectedDay, academicWeek, weekLoading = scheduleLoading)
                         if (scheduleLoading) {
-                            Spacer(Modifier.height(KemsuDimensions.DateHeadingTop))
                             ScheduleAgendaSkeleton(showGroup = refreshChoice?.kind == ScheduleKind.TEACHER)
                         } else {
-                            Spacer(Modifier.height(KemsuDimensions.SourceGap))
                             val problem = if (state.offline) "Нет интернета. Расписание на эту дату не сохранено."
                                 else "Не удалось загрузить расписание на выбранную дату."
                             Text(

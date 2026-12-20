@@ -65,7 +65,6 @@ import ru.schedulekemsu.app.dayDataOn
 import ru.schedulekemsu.app.formatScheduleDay
 import ru.schedulekemsu.app.isNamedSportsHall
 import ru.schedulekemsu.app.kemerovoDay
-import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.lessonProgressAt
 import ru.schedulekemsu.app.lessonSubjectLabel
 import ru.schedulekemsu.app.lessonTimeRange
@@ -82,11 +81,12 @@ import ru.schedulekemsu.app.ui.design.KemsuCard
 import ru.schedulekemsu.app.ui.design.KemsuDayTile
 import ru.schedulekemsu.app.ui.design.KemsuDimensions
 import ru.schedulekemsu.app.ui.design.KemsuIcon
-import ru.schedulekemsu.app.ui.design.KemsuIconButton
 import ru.schedulekemsu.app.ui.design.KemsuLessonBadge
 import ru.schedulekemsu.app.ui.design.KemsuLessonCard
 import ru.schedulekemsu.app.ui.design.KemsuLineIcon
 import ru.schedulekemsu.app.ui.design.KemsuShape
+import ru.schedulekemsu.app.ui.design.KemsuShimmer
+import ru.schedulekemsu.app.ui.design.KemsuSkeleton
 import ru.schedulekemsu.app.ui.design.KemsuText
 import ru.schedulekemsu.app.ui.design.LocalKemsuColors
 
@@ -136,10 +136,10 @@ internal fun ScheduleTimetable(
     Column(modifier) {
         header()
         Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)) {
-            ScheduleWeekDays(daysState, firstDay, selectedDay, onDaySelected, academicWeek)
+            ScheduleWeekDays(daysState, firstDay, selectedDay, onDaySelected)
             status()
         }
-        DayAgenda(selected, schedule.choice, refreshFailed, onRetry) { name, kind ->
+        DayAgenda(selected, schedule.choice, academicWeek, refreshFailed, onRetry) { name, kind ->
             onParticipantClick(name, selected.day, kind)
         }
     }
@@ -150,82 +150,98 @@ internal fun ScheduleWeekDays(
     daysState: LazyListState,
     firstDay: Int,
     selectedDay: Int,
-    onDaySelected: (Int) -> Unit,
-    academicWeek: ObservedAcademicWeek? = null
+    onDaySelected: (Int) -> Unit
 ) {
     val today = kemerovoDay()
     val daysPerWeek = scheduleWeekdays.size
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Distribute pixel rounding across the week so the last tile fits.
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val minTile = maxOf(
+            measurer.measure("88", KemsuText.DayNumber).size.width,
+            scheduleWeekdays.maxOf { measurer.measure(it, KemsuText.Weekday).size.width }
+        )
+        // Reduce the gap before allowing the existing LazyRow to scroll a wider week.
+        val gapPx = ((constraints.maxWidth - minTile * daysPerWeek) / (daysPerWeek - 1))
+            .coerceIn(0, with(density) { KemsuDimensions.DateGap.roundToPx() })
+        val gap = with(density) { gapPx.toDp() }
+        val available = constraints.maxWidth - gapPx * (daysPerWeek - 1)
+        val widths = List(daysPerWeek) { index ->
+            val pixels = available / daysPerWeek + if (index < available % daysPerWeek) 1 else 0
+            with(density) { pixels.coerceAtLeast(minTile).toDp() }
+        }
+        LazyRow(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            state = daysState,
+            horizontalArrangement = Arrangement.spacedBy(gap)
+        ) {
+            items(SCHEDULE_DAY_COUNT, key = { firstDay + it }) { index ->
+                val day = firstDay + index
+                KemsuDayTile(
+                    scheduleWeekdays[weekdayIndex(day)], formatScheduleDay(day, "d"), day == selectedDay, day == today,
+                    { onDaySelected(day) },
+                    Modifier.width(widths[index % daysPerWeek]).semantics {
+                        val date = formatScheduleDay(day, "EEEE, d MMMM")
+                        contentDescription = if (day == today) "Сегодня, $date" else date
+                    }
+                )
+            }
+        }
+    }
+}
+
+internal fun academicWeekLabel(academicWeek: ObservedAcademicWeek?): String? {
     val parity = when (academicWeek?.parity) {
         Week.EVEN -> "чётная"
         Week.ODD -> "нечётная"
         else -> null
     }
-    val weekLabel = academicWeek?.number?.takeIf { it > 0 }?.let { number ->
+    return academicWeek?.number?.takeIf { it > 0 }?.let { number ->
         val weekParity = parity ?: if (number % 2 == 0) "чётная" else "нечётная"
         "$number-я неделя · $weekParity"
-    } ?: "Нет данных о неделе"
-
-    fun moveWeek(delta: Int) {
-        val target = selectedDay + delta
-        if (target - firstDay !in 0 until SCHEDULE_DAY_COUNT) return
-        onDaySelected(target)
-        daysState.requestScrollToItem(mondayOf(target) - firstDay)
     }
+}
 
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            KemsuIconButton(
-                KemsuIcon.Previous, "Предыдущая неделя", { moveWeek(-daysPerWeek) },
-                enabled = selectedDay - daysPerWeek >= firstDay
-            )
-            Text(
-                weekLabel, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = KemsuText.Meta, textAlign = TextAlign.Center
-            )
-            KemsuIconButton(
-                KemsuIcon.Next, "Следующая неделя", { moveWeek(daysPerWeek) },
-                enabled = selectedDay + daysPerWeek < firstDay + SCHEDULE_DAY_COUNT
-            )
-        }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // Distribute pixel rounding across the week so the last tile fits.
+@Composable
+internal fun ScheduleDayHeading(
+    day: Int,
+    academicWeek: ObservedAcademicWeek?,
+    weekLoading: Boolean = false
+) {
+    val palette = MaterialTheme.colorScheme
+    Text(
+        formatScheduleDay(day, "EEEE, d MMMM").replaceFirstChar { it.uppercase() },
+        Modifier.fillMaxWidth().padding(top = KemsuDimensions.DateHeadingTop).semantics { heading() },
+        color = palette.onBackground,
+        style = KemsuText.DayHeading
+    )
+    val weekLabel = academicWeekLabel(academicWeek)
+    when {
+        weekLabel != null -> Text(
+            weekLabel,
+            Modifier.fillMaxWidth().padding(
+                top = KemsuDimensions.WeekLabelGap, bottom = KemsuDimensions.DateHeadingBottom
+            ),
+            color = palette.onSurfaceVariant,
+            style = KemsuText.Meta
+        )
+        weekLoading -> KemsuShimmer {
             val density = LocalDensity.current
-            val measurer = rememberTextMeasurer()
-            val minTile = maxOf(
-                measurer.measure("88", KemsuText.DayNumber).size.width,
-                scheduleWeekdays.maxOf { measurer.measure(it, KemsuText.Weekday).size.width }
+            KemsuSkeleton(
+                Modifier.padding(
+                    top = KemsuDimensions.WeekLabelGap, bottom = KemsuDimensions.DateHeadingBottom
+                ).fillMaxWidth(0.42f).height(with(density) { KemsuText.Meta.lineHeight.toDp() })
             )
-            // Reduce the gap before allowing the existing LazyRow to scroll a wider week.
-            val gapPx = ((constraints.maxWidth - minTile * daysPerWeek) / (daysPerWeek - 1))
-                .coerceIn(0, with(density) { KemsuDimensions.DateGap.roundToPx() })
-            val gap = with(density) { gapPx.toDp() }
-            val available = constraints.maxWidth - gapPx * (daysPerWeek - 1)
-            val widths = List(daysPerWeek) { index ->
-                val pixels = available / daysPerWeek + if (index < available % daysPerWeek) 1 else 0
-                with(density) { pixels.coerceAtLeast(minTile).toDp() }
-            }
-            LazyRow(
-                modifier = Modifier.fillMaxWidth().selectableGroup(),
-                state = daysState,
-                horizontalArrangement = Arrangement.spacedBy(gap)
-            ) {
-                items(SCHEDULE_DAY_COUNT, key = { firstDay + it }) { index ->
-                    val day = firstDay + index
-                    KemsuDayTile(
-                        scheduleWeekdays[weekdayIndex(day)], formatScheduleDay(day, "d"), day == selectedDay, day == today,
-                        { onDaySelected(day) },
-                        Modifier.width(widths[index % daysPerWeek]).semantics {
-                            val date = formatScheduleDay(day, "EEEE, d MMMM")
-                            contentDescription = if (day == today) "Сегодня, $date" else date
-                        }
-                    )
-                }
-            }
         }
+        else -> Text(
+            "Нет данных о неделе",
+            Modifier.fillMaxWidth().padding(
+                top = KemsuDimensions.WeekLabelGap, bottom = KemsuDimensions.DateHeadingBottom
+            ),
+            color = palette.onSurfaceVariant,
+            style = KemsuText.Meta
+        )
     }
 }
 
@@ -233,6 +249,7 @@ internal fun ScheduleWeekDays(
 private fun ColumnScope.DayAgenda(
     day: TimetableDay,
     owner: Choice,
+    academicWeek: ObservedAcademicWeek?,
     refreshFailed: Boolean,
     onRetry: () -> Unit,
     onParticipantClick: (String, ScheduleKind) -> Unit
@@ -241,14 +258,7 @@ private fun ColumnScope.DayAgenda(
     val grouped = remember(day) { day.lessons.groupBy(Lesson::number) }
     val data = day.data
     val slots = remember(day) { data?.agendaSlotTimes(day.day, grouped.keys).orEmpty() }
-    Text(
-        formatScheduleDay(day.day, "EEEE, d MMMM").replaceFirstChar { it.uppercase() },
-        Modifier.fillMaxWidth().padding(
-            top = KemsuDimensions.DateHeadingTop, bottom = KemsuDimensions.DateHeadingBottom
-        ).semantics { heading() },
-        color = palette.onBackground,
-        style = KemsuText.DayHeading
-    )
+    ScheduleDayHeading(day.day, academicWeek)
     when {
         data == null && day.failed -> {
             Column(

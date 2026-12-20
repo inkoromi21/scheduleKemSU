@@ -371,7 +371,8 @@ private fun ProfileLogout(state: ProfileUiState, logout: () -> Unit) {
                     confirmation = false
                     logout()
                 }, enabled = enabled, secondary = true, destructive = true)
-            }
+            },
+            centerActions = true
         )
     }
 }

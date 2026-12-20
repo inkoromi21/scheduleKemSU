@@ -204,6 +204,7 @@ internal object KemsuDimensions {
     val DatePadding = 6.dp
     val DateHeadingTop = 8.dp
     val DateHeadingBottom = 5.dp
+    val WeekLabelGap = 4.dp
     val SourceHeight = 44.dp
     val SourceStart = 10.dp
     val SourceGap = 10.dp

@@ -145,18 +145,12 @@ internal fun KemsuLoadingSkeleton(modifier: Modifier = Modifier) {
 @Composable
 internal fun ScheduleAgendaSkeleton(showGroup: Boolean = false) {
     val density = LocalDensity.current
-    val dateHeight = with(density) { KemsuText.DayHeading.lineHeight.toDp() }
     val badgeHeight = with(density) { KemsuText.AgendaBadge.lineHeight.toDp() } +
         KemsuDimensions.AgendaBadgeVertical * 2
     val titleHeight = with(density) { KemsuText.AgendaTitle.lineHeight.toDp() }
     val metaHeight = with(density) { KemsuText.AgendaMeta.lineHeight.toDp() }
     KemsuShimmer {
         Column(Modifier.fillMaxWidth().loadingSemantics(true, "Загрузка расписания")) {
-            KemsuSkeleton(
-                Modifier.padding(
-                    top = KemsuDimensions.DateHeadingTop, bottom = KemsuDimensions.DateHeadingBottom
-                ).fillMaxWidth(0.52f).height(dateHeight)
-            )
             Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.AgendaCardGap)) {
                 repeat(3) { index ->
                     KemsuLessonCard(

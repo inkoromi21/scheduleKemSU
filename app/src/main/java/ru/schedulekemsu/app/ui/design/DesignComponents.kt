@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -596,6 +598,7 @@ internal fun DirectoryRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun KemsuDialog(
     onDismissRequest: () -> Unit,
@@ -603,13 +606,29 @@ internal fun KemsuDialog(
     dismissButton: @Composable (() -> Unit)? = null,
     title: @Composable (() -> Unit)? = null,
     text: @Composable (() -> Unit)? = null,
-    properties: DialogProperties = DialogProperties()
+    properties: DialogProperties = DialogProperties(),
+    centerActions: Boolean = false
 ) {
     val palette = MaterialTheme.colorScheme
+    val dismiss = dismissButton
+    val actions: @Composable () -> Unit = if (centerActions && dismiss != null) {
+        {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(
+                    KemsuDimensions.RowGap, Alignment.CenterHorizontally
+                ),
+                verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)
+            ) {
+                dismiss()
+                confirmButton()
+            }
+        }
+    } else confirmButton
     AlertDialog(
         onDismissRequest = onDismissRequest,
-        confirmButton = confirmButton,
-        dismissButton = dismissButton,
+        confirmButton = actions,
+        dismissButton = if (centerActions) null else dismissButton,
         title = title,
         text = text,
         shape = KemsuShape.Dialog,
