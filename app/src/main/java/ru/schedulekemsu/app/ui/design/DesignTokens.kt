@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.design
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Shapes

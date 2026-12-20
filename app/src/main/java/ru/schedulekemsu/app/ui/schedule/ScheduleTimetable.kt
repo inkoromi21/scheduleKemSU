@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.schedule
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +46,43 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import ru.schedulekemsu.app.AcademicPeriod
+import ru.schedulekemsu.app.Choice
+import ru.schedulekemsu.app.Lesson
+import ru.schedulekemsu.app.LessonAudience
+import ru.schedulekemsu.app.ObservedAcademicWeek
+import ru.schedulekemsu.app.R
+import ru.schedulekemsu.app.ScheduleDayData
+import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.TimeTable
+import ru.schedulekemsu.app.Week
+import ru.schedulekemsu.app.abbreviatedTeacherName
+import ru.schedulekemsu.app.academicWeekOn
+import ru.schedulekemsu.app.agendaSlotTimes
+import ru.schedulekemsu.app.dayInPeriod
+import ru.schedulekemsu.app.formatScheduleDay
+import ru.schedulekemsu.app.isNamedSportsHall
+import ru.schedulekemsu.app.kemerovoDay
+import ru.schedulekemsu.app.lessonProgressAt
+import ru.schedulekemsu.app.lessonSubjectLabel
+import ru.schedulekemsu.app.lessonTimeRange
+import ru.schedulekemsu.app.mergeTeacherDayLessons
+import ru.schedulekemsu.app.participantNames
+import ru.schedulekemsu.app.roomBadgeLabel
+import ru.schedulekemsu.app.tableOn
+import ru.schedulekemsu.app.weekdayIndex
+import ru.schedulekemsu.app.withSpacedInitials
+import ru.schedulekemsu.app.ui.design.KemsuBadge
+import ru.schedulekemsu.app.ui.design.KemsuCard
+import ru.schedulekemsu.app.ui.design.KemsuDayTile
+import ru.schedulekemsu.app.ui.design.KemsuDimensions
+import ru.schedulekemsu.app.ui.design.KemsuIcon
+import ru.schedulekemsu.app.ui.design.KemsuLessonBadge
+import ru.schedulekemsu.app.ui.design.KemsuLessonCard
+import ru.schedulekemsu.app.ui.design.KemsuLineIcon
+import ru.schedulekemsu.app.ui.design.KemsuShape
+import ru.schedulekemsu.app.ui.design.KemsuText
+import ru.schedulekemsu.app.ui.design.LocalKemsuColors
 
 internal val scheduleWeekdays = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 internal const val SCHEDULE_DAYS_BEFORE_ANCHOR = 26 * 7

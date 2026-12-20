@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.auth
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -65,6 +65,19 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.delay
+import ru.schedulekemsu.app.R
+import ru.schedulekemsu.app.ScheduleViewModel
+import ru.schedulekemsu.app.ui.state.AuthUiState
+import ru.schedulekemsu.app.ui.design.KemsuButton
+import ru.schedulekemsu.app.ui.design.KemsuCard
+import ru.schedulekemsu.app.ui.design.KemsuDarkColors
+import ru.schedulekemsu.app.ui.design.KemsuDialog
+import ru.schedulekemsu.app.ui.design.KemsuDimensions
+import ru.schedulekemsu.app.ui.design.KemsuIcon
+import ru.schedulekemsu.app.ui.design.KemsuLineIcon
+import ru.schedulekemsu.app.ui.design.KemsuLoadingSkeleton
+import ru.schedulekemsu.app.ui.design.KemsuShape
+import ru.schedulekemsu.app.ui.design.LocalKemsuColors
 
 @Composable
 internal fun LoginScreen(state: AuthUiState, model: ScheduleViewModel) {

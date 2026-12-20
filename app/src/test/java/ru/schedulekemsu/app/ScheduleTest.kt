@@ -12,6 +12,13 @@ import java.io.IOException
 import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
+import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
+import ru.schedulekemsu.app.ui.schedule.directoryMatches
+import ru.schedulekemsu.app.ui.state.PreviousSchedule
+import ru.schedulekemsu.app.ui.state.ScheduleSection
+import ru.schedulekemsu.app.ui.state.ScheduleVisit
+import ru.schedulekemsu.app.ui.state.ScreenState
+import ru.schedulekemsu.app.ui.state.toSearchUiState
 
 internal class ScheduleTest : EiosApiTestSupport() {
     @Test
@@ -525,6 +532,17 @@ internal class ScheduleTest : EiosApiTestSupport() {
         assertEquals(listOf(teacher), choices.filter { it.matchesNameQuery(" арТЕМ  семенов ") })
         assertEquals(listOf(teacher), choices.filter { it.matchesNameQuery("Семенов А. В.") })
         assertEquals(2, choices.count { it.matchesNameQuery("  ") })
+    }
+
+    @Test
+    fun teacherNameMatchingNormalizesWhitespaceAndFindsUniqueChoice() {
+        val teacher = Choice(17, "Семёнов Артём Викторович", ScheduleKind.TEACHER)
+        val other = Choice(18, "Семёнов Олег Иванович", ScheduleKind.TEACHER)
+        assertTrue("  семёнов   артём викторович ".matchesTeacher(teacher.name))
+        assertFalse("Семёнов Артём".matchesTeacher(teacher.name))
+        assertEquals(teacher, listOf(other, teacher).findTeacher(" Семёнов  Артём Викторович "))
+        assertNull(listOf(teacher, Choice(19, "Семёнов Артём Викторович", ScheduleKind.TEACHER))
+            .findTeacher(teacher.name))
     }
 
     @Test

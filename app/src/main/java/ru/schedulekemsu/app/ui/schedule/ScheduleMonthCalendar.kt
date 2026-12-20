@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.schedule
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,6 +32,20 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import ru.schedulekemsu.app.AcademicPeriod
+import ru.schedulekemsu.app.TimeTable
+import ru.schedulekemsu.app.formatScheduleDay
+import ru.schedulekemsu.app.kemerovoDay
+import ru.schedulekemsu.app.lessonsOn
+import ru.schedulekemsu.app.mondayOf
+import ru.schedulekemsu.app.ui.design.KemsuButton
+import ru.schedulekemsu.app.ui.design.KemsuCard
+import ru.schedulekemsu.app.ui.design.KemsuDimensions
+import ru.schedulekemsu.app.ui.design.KemsuIcon
+import ru.schedulekemsu.app.ui.design.KemsuIconButton
+import ru.schedulekemsu.app.ui.design.KemsuShape
+import ru.schedulekemsu.app.ui.design.KemsuText
+import ru.schedulekemsu.app.ui.design.LocalKemsuColors
 
 private fun monthStart(day: Int): Int = day - formatScheduleDay(day, "d").toInt() + 1
 

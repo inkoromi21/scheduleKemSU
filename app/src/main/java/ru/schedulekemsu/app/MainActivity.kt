@@ -12,6 +12,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ru.schedulekemsu.app.ui.auth.LoginCodeForm
+import ru.schedulekemsu.app.ui.auth.LoginPasswordDialog
+import ru.schedulekemsu.app.ui.auth.LoginScreen
+import ru.schedulekemsu.app.ui.design.ScheduleAppTheme
+import ru.schedulekemsu.app.ui.schedule.ScheduleScreen
 
 class MainActivity : ComponentActivity() {
     private val model by lazy { ViewModelProvider(this)[ScheduleViewModel::class.java] }

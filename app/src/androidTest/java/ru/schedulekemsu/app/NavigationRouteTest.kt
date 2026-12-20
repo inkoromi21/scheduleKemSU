@@ -21,6 +21,12 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
+import ru.schedulekemsu.app.ui.state.PreviousSchedule
+import ru.schedulekemsu.app.ui.state.ScheduleSection
+import ru.schedulekemsu.app.ui.state.ScheduleVisit
+import ru.schedulekemsu.app.ui.state.ScreenState
+import ru.schedulekemsu.app.ui.state.toSearchUiState
 
 internal class NavigationRouteTest {
     @get:Rule

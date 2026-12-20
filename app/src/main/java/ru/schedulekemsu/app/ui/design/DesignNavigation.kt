@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.design
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background

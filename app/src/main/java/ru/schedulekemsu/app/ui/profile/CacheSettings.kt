@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.profile
 
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +20,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import ru.schedulekemsu.app.ScheduleViewModel
+import ru.schedulekemsu.app.ui.state.CacheSettingsUiState
+import ru.schedulekemsu.app.ui.design.KemsuButton
+import ru.schedulekemsu.app.ui.design.KemsuCard
+import ru.schedulekemsu.app.ui.design.KemsuDialog
+import ru.schedulekemsu.app.ui.design.KemsuDimensions
+import ru.schedulekemsu.app.ui.design.KemsuLoadingSkeleton
+import ru.schedulekemsu.app.ui.design.KemsuText
 
 @Composable
 internal fun CacheSettings(state: CacheSettingsUiState, model: ScheduleViewModel) {

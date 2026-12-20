@@ -6,6 +6,14 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonIgnoreUnknownKeys
 
+internal data class ProfileCache(val profile: UserProfile?, val hasLocalData: Boolean)
+
+internal fun Session.matchesScheduleAccount(current: Session?): Boolean {
+    current ?: return false
+    return login == current.login && teacherName == current.teacherName &&
+        (role == current.role || (role == null && current.role == AccountType.STUDENT))
+}
+
 internal data class ProfileStudy(
     val group: String,
     val institute: String?,

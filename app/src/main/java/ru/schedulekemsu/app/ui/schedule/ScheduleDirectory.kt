@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.schedule
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +51,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import ru.schedulekemsu.app.Catalog
+import ru.schedulekemsu.app.Choice
+import ru.schedulekemsu.app.EiosAuthProblem
+import ru.schedulekemsu.app.ScheduleDirectoryEntry
+import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.ScheduleViewModel
+import ru.schedulekemsu.app.ui.state.SearchUiState
+import ru.schedulekemsu.app.matchesNameQuery
+import ru.schedulekemsu.app.withSpacedInitials
+import ru.schedulekemsu.app.ui.design.DirectoryEntrySkeleton
+import ru.schedulekemsu.app.ui.design.KemsuCard
+import ru.schedulekemsu.app.ui.design.KemsuDimensions
+import ru.schedulekemsu.app.ui.design.KemsuIcon
+import ru.schedulekemsu.app.ui.design.KemsuIconButton
+import ru.schedulekemsu.app.ui.design.KemsuLineIcon
+import ru.schedulekemsu.app.ui.design.KemsuShape
+import ru.schedulekemsu.app.ui.design.KemsuShimmer
+import ru.schedulekemsu.app.ui.design.KemsuText
+import ru.schedulekemsu.app.ui.design.KemsuTextField
 
 internal enum class ScheduleSearchCategory(val title: String, val catalog: Catalog) {
     ALL("Все", Catalog.TEACHERS),

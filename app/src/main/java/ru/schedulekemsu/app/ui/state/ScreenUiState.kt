@@ -1,4 +1,21 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.state
+
+import ru.schedulekemsu.app.AccountType
+import ru.schedulekemsu.app.AcademicPeriod
+import ru.schedulekemsu.app.CacheUsage
+import ru.schedulekemsu.app.Catalog
+import ru.schedulekemsu.app.Choice
+import ru.schedulekemsu.app.EiosAuthState
+import ru.schedulekemsu.app.ObservedAcademicWeek
+import ru.schedulekemsu.app.ProfileRequest
+import ru.schedulekemsu.app.ProfileStudy
+import ru.schedulekemsu.app.ScheduleDirectoryEntry
+import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.TimeTable
+import ru.schedulekemsu.app.UserProfile
+import ru.schedulekemsu.app.matchesTeacher
+import ru.schedulekemsu.app.ui.design.AppThemeMode
+import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
 
 internal data class AppUiState(
     val ready: Boolean,
@@ -46,10 +63,10 @@ internal data class ScheduleUiState(
     val academicPeriod: AcademicPeriod?,
     val observedWeeks: Map<Int, ObservedAcademicWeek>,
     val refreshErrors: Set<Pair<ScheduleKind, Int>>,
-    val manualRefreshes: Set<Pair<ScheduleKind, Int>>,
+    val manualRefreshes: Map<Pair<ScheduleKind, Int>, ScheduleDayRequest>,
     val openingSchedules: Set<Pair<ScheduleKind, Int>>,
     val dayLoadFailures: Set<ScheduleDayRequest>,
-    val dayLoads: Set<Pair<ScheduleKind, Int>>,
+    val dayLoads: Map<Pair<ScheduleKind, Int>, ScheduleDayRequest>,
     val offline: Boolean,
     val partialScheduleUpdate: Boolean,
     val subgroupWrites: Set<Int>,

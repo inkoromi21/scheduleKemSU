@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.design
 
 import android.database.ContentObserver
 import android.os.Handler

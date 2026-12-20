@@ -13,7 +13,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -22,86 +21,6 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.TimeSource
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
-
-internal enum class Catalog(val method: String, val list: String, val id: String, val label: String, val kind: ScheduleKind?) {
-    OWN("currentGroupList", "currentGroupList", "groupId", "groupName", ScheduleKind.GROUP),
-    FACULTIES("facultyList", "result", "Id", "Faculty", null),
-    GROUPS("groupList", "result", "Id", "GroupName", ScheduleKind.GROUP),
-    TEACHERS("teacherList", "teacherList", "prepId", "fio", ScheduleKind.TEACHER),
-    ROOMS("scheduleAuditorList", "auditorList", "auditoryId", "auditoryName", ScheduleKind.ROOM)
-}
-
-@Serializable
-internal data class OwnGroup(
-    val id: Int,
-    val name: String,
-    val instituteId: Int?,
-    val instituteName: String?,
-    val studyYear: Int?,
-    val semesterId: Int?
-)
-
-internal data class CatalogEntry(
-    val choice: Choice,
-    val programName: String?,
-    val studyForm: String?,
-    val course: Int? = null,
-    val programId: Int? = null,
-    val department: UniversityDepartment? = null
-)
-
-internal data class UniversityDepartment(val id: Int?, val name: String, val instituteId: Int?)
-
-internal data class SemesterDownload(val tables: List<TimeTable>, val complete: Boolean)
-
-internal data class ScheduleSynchronization(
-    val received: Set<Pair<ScheduleKind, Int>>,
-    val unavailable: Set<Pair<ScheduleKind, Int>>,
-    val personal: List<TimeTable>,
-    val completed: Boolean
-)
-
-internal data class LocalAcademicCalendar(
-    val period: AcademicPeriod?,
-    val observedWeeks: Map<Int, ObservedAcademicWeek>
-)
-
-internal data class RestoredLocalData(
-    val session: Session,
-    val selectedSubgroups: Map<Int, Int>,
-    val schedules: List<TimeTable>,
-    val academicPeriod: AcademicPeriod?,
-    val observedWeeks: Map<Int, ObservedAcademicWeek>,
-    val profile: UserProfile?
-)
-
-internal data class ProfileCache(val profile: UserProfile?, val hasLocalData: Boolean)
-
-internal data class ScheduleCalendarData(
-    val day: Int,
-    val week: Int?,
-    val parity: Week?,
-    val weekIds: Map<Int, Int>,
-    val firstWeekId: Int?,
-    val period: AcademicPeriod? = null
-) {
-    val currentWeekId get() = week?.let(weekIds::get)
-    val periodKey get() = "weeks:${weekIds.values.sorted().joinToString(",")}"
-}
-
-internal fun List<Choice>.findTeacher(name: String) =
-    singleOrNull { it.name.matchesTeacher(name) }
-
-private val nameWhitespace = Regex("\\s+")
-
-internal fun String.matchesTeacher(name: String) =
-    trim().replace(nameWhitespace, " ").equals(name.trim().replace(nameWhitespace, " "), ignoreCase = true)
-
-internal fun Session.matchesScheduleAccount(current: Session?): Boolean {
-    current ?: return false
-    return login == current.login && teacherName == current.teacherName &&
-        (role == current.role || (role == null && current.role == AccountType.STUDENT))
-}
 
 private class ScheduleReadBatch : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ScheduleReadBatch>

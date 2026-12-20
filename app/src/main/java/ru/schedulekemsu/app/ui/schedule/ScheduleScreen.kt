@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.schedule
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +50,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
+import ru.schedulekemsu.app.Choice
+import ru.schedulekemsu.app.EiosAuthPhase
+import ru.schedulekemsu.app.EiosAuthProblem
+import ru.schedulekemsu.app.ProfileRoute
+import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.ScheduleNavHost
+import ru.schedulekemsu.app.ScheduleViewModel
+import ru.schedulekemsu.app.SettingsRoute
+import ru.schedulekemsu.app.kemerovoDay
+import ru.schedulekemsu.app.lessonsOn
+import ru.schedulekemsu.app.mondayOf
+import ru.schedulekemsu.app.navigateScheduleTab
+import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
+import ru.schedulekemsu.app.ui.state.ScheduleSection
+import ru.schedulekemsu.app.ui.state.ScheduleUiState
+import ru.schedulekemsu.app.ui.state.SearchUiState
+import ru.schedulekemsu.app.ui.state.isScheduleLoading
+import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
+import ru.schedulekemsu.app.withSpacedInitials
+import ru.schedulekemsu.app.ui.design.KemsuBottomBar
+import ru.schedulekemsu.app.ui.design.KemsuBottomTab
+import ru.schedulekemsu.app.ui.design.KemsuCard
+import ru.schedulekemsu.app.ui.design.KemsuDimensions
+import ru.schedulekemsu.app.ui.design.KemsuIcon
+import ru.schedulekemsu.app.ui.design.KemsuIconButton
+import ru.schedulekemsu.app.ui.design.KemsuLineIcon
+import ru.schedulekemsu.app.ui.design.KemsuShape
+import ru.schedulekemsu.app.ui.design.KemsuText
+import ru.schedulekemsu.app.ui.design.KemsuTopBar
+import ru.schedulekemsu.app.ui.design.ScheduleAgendaSkeleton
+import ru.schedulekemsu.app.ui.design.rememberLoadingReveal
+import ru.schedulekemsu.app.ui.profile.ProfileContent
+import ru.schedulekemsu.app.ui.profile.ProfileSettingsContent
 
 @Composable
 internal fun ScheduleScreen(
@@ -308,19 +341,17 @@ private fun ScheduleContent(
     val missingDay = !afterSemester && refreshChoice != null && schedule?.lessonsOn(selectedDay, state.academicPeriod) == null
     val dayLoadFailed = scheduleKey?.let { ScheduleDayRequest(it, mondayOf(selectedDay)) } in state.dayLoadFailures
     val checkingCache = scheduleKey in state.openingSchedules
-    val loadingDay = scheduleKey in state.dayLoads
-    val canLoadDay = !state.offline && !state.authorization.phase.waitsForUser &&
-        !state.cacheClearing && !state.logoutPending
-    val scheduleLoading = state.initialPersonalLoading ||
-        (missingDay && (checkingCache || canLoadDay && (loadingDay || refreshing || !dayLoadFailed)))
+    val loadingDay = scheduleKey != null && scheduleKey in state.dayLoads
+    val scheduleLoading = state.isScheduleLoading(selectedDay)
     val loadedContentReveal = rememberLoadingReveal(scheduleLoading)
     val refreshEnabled = !afterSemester && state.hasSession && !state.offline && !state.busy && !state.cacheClearing && !state.logoutPending &&
         (if (refreshChoice == null) !state.personalSyncActive else !checkingCache && !loadingDay)
     LaunchedEffect(
-        scheduleKey, state.scheduleVisit, selectedDay, afterSemester, missingDay, canLoadDay, checkingCache,
-        loadingDay, refreshing, dayLoadFailed
+        scheduleKey, state.scheduleVisit, selectedDay, state.offline, state.authorization,
+        state.cacheClearing, state.logoutPending, state.hasSession, state.section, state.scheduleSearchVisible,
+        checkingCache, loadingDay, refreshing, dayLoadFailed, state.dayLoadFailures, state.dayLoads, schedule
     ) {
-        if (!afterSemester && !checkingCache && !loadingDay && !refreshing) {
+        if (state.shouldEnsureScheduleDay(selectedDay)) {
             refreshChoice?.let { model.ensureScheduleDay(it, selectedDay) }
         }
     }
@@ -368,7 +399,7 @@ private fun ScheduleContent(
                                 else "Не удалось загрузить расписание на выбранную дату."
                             Text(state.message ?: problem)
                             TextButton(
-                                onManualRefresh,
+                                onClick = { model.refreshVisibleSchedule(selectedDay, missingDay = true) },
                                 enabled = refreshEnabled
                             ) { Text("Повторить загрузку") }
                         }
@@ -443,7 +474,7 @@ private fun ScheduleContent(
 private fun ScheduleStatus(state: ScheduleUiState) {
     val auth = state.authorization
     val key = state.refreshableSchedule?.key
-    val refreshing = key in state.manualRefreshes || key in state.dayLoads || state.personalSyncActive
+    val refreshing = key in state.manualRefreshes || state.personalSyncActive
     val problem = when {
         auth.phase.canOpenRecovery -> null
         auth.phase == EiosAuthPhase.PASSWORD_REQUIRED ->

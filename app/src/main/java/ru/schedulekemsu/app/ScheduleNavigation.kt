@@ -1,12 +1,19 @@
 package ru.schedulekemsu.app
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import kotlinx.serialization.Serializable
+import ru.schedulekemsu.app.ui.state.ScheduleSection
 
 @Serializable
 internal data object OwnRoute
@@ -54,13 +61,39 @@ internal fun ScheduleNavHost(
     androidx.navigation.compose.NavHost(
         navController = navController,
         startDestination = OwnRoute,
-        modifier = modifier
+        modifier = modifier,
+        enterTransition = { EnterTransition.None },
+        exitTransition = { ExitTransition.None },
+        popEnterTransition = { EnterTransition.None },
+        popExitTransition = { ExitTransition.None }
     ) {
         composable<OwnRoute> { own() }
         composable<SearchDestination> { own() }
         composable<GroupDestination> { own() }
         composable<TeacherDestination> { own() }
-        composable<ProfileRoute> { profile() }
-        composable<SettingsRoute> { settings() }
+        composable<ProfileRoute>(
+            exitTransition = {
+                if (targetState.destination.hasRoute<SettingsRoute>()) {
+                    fadeOut(tween(SETTINGS_TRANSITION_MILLIS))
+                } else {
+                    ExitTransition.None
+                }
+            },
+            popEnterTransition = {
+                if (initialState.destination.hasRoute<SettingsRoute>()) {
+                    fadeIn(tween(SETTINGS_TRANSITION_MILLIS))
+                } else {
+                    EnterTransition.None
+                }
+            }
+        ) { profile() }
+        composable<SettingsRoute>(
+            enterTransition = { fadeIn(tween(SETTINGS_TRANSITION_MILLIS)) },
+            exitTransition = { fadeOut(tween(SETTINGS_TRANSITION_MILLIS)) },
+            popEnterTransition = { fadeIn(tween(SETTINGS_TRANSITION_MILLIS)) },
+            popExitTransition = { fadeOut(tween(SETTINGS_TRANSITION_MILLIS)) }
+        ) { settings() }
     }
 }
+
+private const val SETTINGS_TRANSITION_MILLIS = 150

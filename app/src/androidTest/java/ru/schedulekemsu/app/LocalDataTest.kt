@@ -16,6 +16,8 @@ import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.*
 import org.junit.Test
+import ru.schedulekemsu.app.ui.design.AppThemeMode
+import ru.schedulekemsu.app.ui.design.AppearanceSettings
 import java.io.File
 import java.security.KeyStore
 import java.util.concurrent.CountDownLatch

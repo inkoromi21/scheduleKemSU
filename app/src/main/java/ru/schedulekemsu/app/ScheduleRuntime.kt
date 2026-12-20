@@ -7,6 +7,7 @@ import android.os.Build
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import ru.schedulekemsu.app.ui.design.AppearanceSettings
 
 internal class ScheduleRuntime private constructor(context: Context) {
     val connectivity = context.getSystemService(ConnectivityManager::class.java)

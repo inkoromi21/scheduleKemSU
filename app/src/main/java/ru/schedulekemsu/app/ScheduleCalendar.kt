@@ -42,8 +42,6 @@ internal fun mondayOf(day: Int): Int = day - weekdayIndex(day)
 internal fun formatScheduleDay(day: Int, pattern: String): String =
     SimpleDateFormat(pattern, russian).apply { timeZone = utc }.format(Date(day * MILLIS_PER_DAY))
 
-internal data class ObservedAcademicWeek(val day: Int, val number: Int?, val parity: Week?)
-
 internal fun confirmedWeekForPanel(
     monday: Int, selectedDay: Int, period: AcademicPeriod?, observations: Map<Int, ObservedAcademicWeek>
 ): ObservedAcademicWeek? {
@@ -124,13 +122,6 @@ private fun ScheduleSnapshot.coversDate(day: Int): Boolean {
         else -> mondayOf(day) == mondayOf(anchor)
     }
 }
-
-internal data class ScheduleDayData(
-    val snapshot: ScheduleSnapshot,
-    val lessons: List<Lesson>,
-    val weekNumber: Int?,
-    val parity: Week?
-)
 
 // Older cached timetables can contain only occupied slots.
 private val standardPeriodTimes = mapOf(

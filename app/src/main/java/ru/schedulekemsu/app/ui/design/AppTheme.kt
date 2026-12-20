@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.design
 
 import android.content.Context
 import androidx.activity.ComponentActivity

@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.ui.design
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
