@@ -7,7 +7,7 @@ class RoomBadgeLabelTest {
     @Test
     fun cleansOnlyTrailingLessonMarker() {
         assertEquals("Безопасность жизнедеятельности", lessonSubjectLabel("Безопасность жизнедеятельности, зан"))
-        assertEquals("Дизайн, п/г 1", lessonSubjectLabel("Дизайн, п/г 1"))
+        assertEquals("Дизайн, п/г\u00A01", lessonSubjectLabel("Дизайн, п/г 1"))
         assertEquals("Физика, занятие 2", lessonSubjectLabel("Физика, занятие 2"))
     }
 

@@ -2,6 +2,7 @@ package ru.schedulekemsu.app.ui.schedule
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -27,10 +28,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +50,11 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthPhase
@@ -59,6 +65,7 @@ import ru.schedulekemsu.app.ScheduleNavHost
 import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.SettingsRoute
 import ru.schedulekemsu.app.kemerovoDay
+import ru.schedulekemsu.app.academicWeekOn
 import ru.schedulekemsu.app.dayDataOn
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.navigateScheduleTab
@@ -71,6 +78,7 @@ import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
 import ru.schedulekemsu.app.withSpacedInitials
 import ru.schedulekemsu.app.ui.design.KemsuBottomBar
 import ru.schedulekemsu.app.ui.design.KemsuBottomTab
+import ru.schedulekemsu.app.ui.design.KemsuButton
 import ru.schedulekemsu.app.ui.design.KemsuCard
 import ru.schedulekemsu.app.ui.design.KemsuDimensions
 import ru.schedulekemsu.app.ui.design.KemsuIcon
@@ -78,6 +86,7 @@ import ru.schedulekemsu.app.ui.design.KemsuIconButton
 import ru.schedulekemsu.app.ui.design.KemsuLineIcon
 import ru.schedulekemsu.app.ui.design.KemsuShape
 import ru.schedulekemsu.app.ui.design.KemsuText
+import ru.schedulekemsu.app.ui.design.LocalKemsuColors
 import ru.schedulekemsu.app.ui.design.KemsuTopBar
 import ru.schedulekemsu.app.ui.design.ScheduleAgendaSkeleton
 import ru.schedulekemsu.app.ui.design.rememberLoadingReveal
@@ -217,7 +226,12 @@ private fun ProfilePage(modifier: Modifier, model: ScheduleViewModel, settings: 
     LazyColumn(
         modifier.fillMaxSize(),
         state = rememberLazyListState(),
-        contentPadding = PaddingValues(horizontal = KemsuDimensions.ScreenInset, vertical = 16.dp)
+        contentPadding = PaddingValues(
+            start = KemsuDimensions.ScreenInset,
+            end = KemsuDimensions.ScreenInset,
+            top = KemsuDimensions.ProfileTop,
+            bottom = KemsuDimensions.ContentInset
+        )
     ) {
         item(key = if (settings) "profile-settings" else "profile") {
             if (settings) ProfileSettingsContent(state, model) else ProfileContent(state, model)
@@ -265,12 +279,23 @@ private fun ScheduleTopBar(
         if (notice != null &&
             (state.section == ScheduleSection.PROFILE || state.refreshableSchedule == null)
         ) {
-            Column(
-                Modifier.fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                    .padding(horizontal = KemsuDimensions.ScreenInset, vertical = KemsuDimensions.SmallGap)
-            ) {
-                Text(notice, style = MaterialTheme.typography.bodyMedium)
+            // Keep the content reachable even for multiline notices in landscape.
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .heightIn(max = maxHeight / 3)
+                        .verticalScroll(rememberScrollState())
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                        .padding(horizontal = KemsuDimensions.ScreenInset, vertical = KemsuDimensions.SmallGap)
+                ) {
+                    Text(
+                        notice,
+                        style = KemsuText.Body,
+                        color = if (state.section == ScheduleSection.PROFILE) LocalKemsuColors.current.warning
+                            else LocalContentColor.current
+                    )
+                }
             }
         }
     }
@@ -278,13 +303,33 @@ private fun ScheduleTopBar(
 
 @Composable
 private fun ScheduleSource(choice: Choice, reset: () -> Unit) {
-    val group = choice.kind == ScheduleKind.GROUP
-    KemsuCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            KemsuLineIcon(if (group) KemsuIcon.Groups else KemsuIcon.Profile)
-            Text(if (group) "Группа ${choice.name}" else choice.name.withSpacedInitials(), Modifier.weight(1f), style = KemsuText.LessonTitle)
-            KemsuIconButton(KemsuIcon.Close, "Вернуться к своему расписанию", reset)
+    val (icon, label) = when (choice.kind) {
+        ScheduleKind.GROUP -> KemsuIcon.Groups to "Группа ${choice.name}"
+        ScheduleKind.TEACHER -> KemsuIcon.Profile to choice.name.withSpacedInitials()
+        ScheduleKind.ROOM -> KemsuIcon.Location to choice.title
+        null -> KemsuIcon.Institute to choice.title
+    }
+    // Keep the 44 dp card behind a separate 48 dp close target.
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        KemsuCard(
+            Modifier.fillMaxWidth().heightIn(min = KemsuDimensions.SourceHeight),
+            contentPadding = PaddingValues(
+                start = KemsuDimensions.SourceStart,
+                end = KemsuDimensions.TouchTarget,
+                top = KemsuDimensions.ScheduleVerticalInset,
+                bottom = KemsuDimensions.ScheduleVerticalInset
+            ),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)
+            ) {
+                KemsuLineIcon(icon)
+                Text(label, Modifier.weight(1f), style = KemsuText.Body)
+            }
         }
+        KemsuIconButton(KemsuIcon.Close, "Вернуться к своему расписанию", reset, compact = true)
     }
 }
 
@@ -372,7 +417,7 @@ private fun ScheduleContent(
         )
     ) {
         val hasTimetable = schedule != null && !missingDay
-        val topPadding = if (schedule == null && !scheduleLoading) 16.dp else KemsuDimensions.SectionGap
+        val topPadding = if (schedule == null && !scheduleLoading) KemsuDimensions.ScreenInset else KemsuDimensions.ContentInset
         val timetableMinHeight = (maxHeight - topPadding).coerceAtLeast(0.dp)
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -383,7 +428,7 @@ private fun ScheduleContent(
                 top = topPadding,
                 bottom = if (hasTimetable) 0.dp else topPadding
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SourceGap)
         ) {
             if (schedule == null && opened == null) {
                 state.message?.let { message -> item(key = "message") { Text(message) } }
@@ -391,19 +436,34 @@ private fun ScheduleContent(
 
             when {
                 scheduleLoading || missingDay -> item(key = "timetable") {
-                    Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                        opened?.let { ScheduleSource(it, onReturnToOwn) }
-                        ScheduleWeekDays(daysState, firstDay, selectedDay, onDaySelected)
+                    Column {
+                        opened?.let {
+                            ScheduleSource(it, onReturnToOwn)
+                            Spacer(Modifier.height(KemsuDimensions.SourceGap))
+                        }
+                        ScheduleWeekDays(
+                            daysState, firstDay, selectedDay, onDaySelected,
+                            schedule?.academicWeekOn(selectedDay, calendar)
+                        )
                         if (scheduleLoading) {
-                            ScheduleAgendaSkeleton()
+                            Spacer(Modifier.height(KemsuDimensions.DateHeadingTop))
+                            ScheduleAgendaSkeleton(showGroup = refreshChoice?.kind == ScheduleKind.TEACHER)
                         } else {
+                            Spacer(Modifier.height(KemsuDimensions.SourceGap))
                             val problem = if (state.offline) "Нет интернета. Расписание на эту дату не сохранено."
                                 else "Не удалось загрузить расписание на выбранную дату."
-                            Text(state.message ?: problem)
-                            TextButton(
+                            Text(
+                                state.message ?: problem,
+                                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                color = if (state.offline) LocalKemsuColors.current.warning else MaterialTheme.colorScheme.error,
+                                style = KemsuText.Body
+                            )
+                            Spacer(Modifier.height(KemsuDimensions.SourceGap))
+                            KemsuButton(
+                                "Повторить загрузку",
                                 onClick = { model.refreshVisibleSchedule(selectedDay, missingDay = true) },
-                                enabled = refreshEnabled
-                            ) { Text("Повторить загрузку") }
+                                enabled = refreshEnabled, secondary = true
+                            )
                         }
                     }
                 }
@@ -421,16 +481,17 @@ private fun ScheduleContent(
                                 firstDay = firstDay,
                                 selectedSubgroup = selectedSubgroup,
                                 failed = dayLoadFailed,
+                                refreshFailed = scheduleKey in state.refreshErrors,
                                 onRetry = { model.refreshVisibleSchedule(selectedDay, missingDay = true) },
                                 modifier = Modifier.heightIn(min = timetableMinHeight),
                                 header = {
                                     opened?.let {
                                         ScheduleSource(it, onReturnToOwn)
-                                        Spacer(Modifier.height(10.dp))
+                                        Spacer(Modifier.height(KemsuDimensions.SourceGap))
                                     }
                                     state.message?.let {
                                         Text(it)
-                                        Spacer(Modifier.height(10.dp))
+                                        Spacer(Modifier.height(KemsuDimensions.SourceGap))
                                     }
                                 },
                                 status = { ScheduleStatus(state) },
@@ -450,10 +511,21 @@ private fun ScheduleContent(
                                 state.personalScheduleError != null -> state.personalScheduleError
                                 state.accountType == null -> "ЭИОС пока не сообщила тип аккаунта."
                                 else -> "Расписание пока недоступно."
-                            }
+                            },
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            color = when {
+                                state.offline || state.authorization.problem == EiosAuthProblem.OFFLINE ->
+                                    LocalKemsuColors.current.warning
+                                state.personalScheduleError != null -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            style = KemsuText.Body
                         )
                         if (!state.personalSyncActive) {
-                            TextButton(model::retryInitialSchedule, enabled = refreshEnabled) { Text("Повторить загрузку") }
+                            KemsuButton(
+                                "Повторить загрузку", model::retryInitialSchedule,
+                                enabled = refreshEnabled, secondary = true
+                            )
                         }
                     }
                 }
@@ -497,17 +569,26 @@ private fun ScheduleStatus(state: ScheduleUiState) {
         state.section == ScheduleSection.OWN && state.openedSchedule == null
     if (problem == null && !partialUpdate) return
 
+    val colors = LocalKemsuColors.current
+    val statusColor = when {
+        auth.phase == EiosAuthPhase.PASSWORD_REQUIRED || state.offline ||
+            auth.problem == EiosAuthProblem.OFFLINE -> colors.warning
+        key in state.refreshErrors || auth.problem == EiosAuthProblem.SERVICE_UNAVAILABLE ->
+            MaterialTheme.colorScheme.error
+        else -> colors.ink
+    }
     KemsuCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = KemsuShape.Compact,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = KemsuDimensions.Gap),
+        contentPadding = PaddingValues(horizontal = KemsuDimensions.RowGap, vertical = KemsuDimensions.Gap),
         verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap)
     ) {
-        if (problem != null) Text(problem, style = MaterialTheme.typography.bodySmall)
+        if (problem != null) Text(problem, color = statusColor, style = MaterialTheme.typography.bodySmall)
         if (partialUpdate) {
             Text(
                 "Обновление выполнено частично. Не все расписания удалось обновить. Сохранены последние успешно полученные данные.",
+                color = colors.warning,
                 style = MaterialTheme.typography.bodySmall
             )
         }

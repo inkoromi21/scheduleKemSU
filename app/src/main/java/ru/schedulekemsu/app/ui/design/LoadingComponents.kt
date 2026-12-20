@@ -13,11 +13,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,11 +40,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.stateDescription
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
@@ -124,36 +123,80 @@ internal fun rememberLoadingReveal(loading: Boolean): Modifier {
     return Modifier.graphicsLayer { this.alpha = alpha.value }
 }
 
+internal fun Modifier.loadingSemantics(active: Boolean, description: String): Modifier =
+    if (!active) this else semantics {
+        stateDescription = description
+        progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+    }
+
 @Composable
 internal fun KemsuLoadingSkeleton(modifier: Modifier = Modifier) {
     KemsuShimmer {
         Column(
-            modifier.fillMaxWidth().semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate },
+            modifier.fillMaxWidth().loadingSemantics(true, "Загрузка"),
             verticalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)
         ) {
-            KemsuSkeleton(Modifier.fillMaxWidth(0.75f).height(18.dp))
-            KemsuSkeleton(Modifier.fillMaxWidth(0.5f).height(12.dp))
+            KemsuSkeleton(Modifier.fillMaxWidth(0.75f).height(KemsuDimensions.LoadingSkeletonPrimaryHeight))
+            KemsuSkeleton(Modifier.fillMaxWidth(0.5f).height(KemsuDimensions.LoadingSkeletonSecondaryHeight))
         }
     }
 }
 
 @Composable
-internal fun ScheduleAgendaSkeleton() {
+internal fun ScheduleAgendaSkeleton(showGroup: Boolean = false) {
+    val density = LocalDensity.current
+    val dateHeight = with(density) { KemsuText.DayHeading.lineHeight.toDp() }
+    val badgeHeight = with(density) { KemsuText.AgendaBadge.lineHeight.toDp() } +
+        KemsuDimensions.AgendaBadgeVertical * 2
+    val titleHeight = with(density) { KemsuText.AgendaTitle.lineHeight.toDp() }
+    val metaHeight = with(density) { KemsuText.AgendaMeta.lineHeight.toDp() }
     KemsuShimmer {
-        Column(
-            Modifier.semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate },
-            verticalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            KemsuSkeleton(Modifier.width(136.dp).height(20.dp))
-            repeat(3) {
-                KemsuLessonCard(type = null, progress = null, time = { SkeletonSlotTime() }, Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Row(Modifier.fillMaxWidth().padding(bottom = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            KemsuSkeleton(Modifier.width(42.dp).height(KemsuDimensions.AgendaBadgeHeight), KemsuShape.Compact)
-                            KemsuSkeleton(Modifier.width(60.dp).height(KemsuDimensions.AgendaBadgeHeight), KemsuShape.Compact)
+        Column(Modifier.fillMaxWidth().loadingSemantics(true, "Загрузка расписания")) {
+            KemsuSkeleton(
+                Modifier.padding(
+                    top = KemsuDimensions.DateHeadingTop, bottom = KemsuDimensions.DateHeadingBottom
+                ).fillMaxWidth(0.52f).height(dateHeight)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.AgendaCardGap)) {
+                repeat(3) { index ->
+                    KemsuLessonCard(
+                        type = null, progress = null, time = { SkeletonSlotTime() }, modifier = Modifier.fillMaxWidth()
+                    ) {
+                        AgendaBadgeRow(
+                            type = {
+                                KemsuSkeleton(
+                                    Modifier.width(KemsuDimensions.AgendaSkeletonTypeBadgeWidth).height(badgeHeight),
+                                    KemsuShape.Badge
+                                )
+                            },
+                            room = {
+                                KemsuSkeleton(
+                                    Modifier.width(KemsuDimensions.AgendaSkeletonRoomBadgeWidth).height(badgeHeight),
+                                    KemsuShape.Badge
+                                )
+                            }
+                        )
+                        Column(Modifier.padding(vertical = KemsuDimensions.AgendaTitleGap)) {
+                            val lines = if (index == 1) 2 else 1
+                            repeat(lines) { line ->
+                                KemsuSkeleton(
+                                    Modifier.fillMaxWidth(if (line == 0) 0.82f else 0.56f).height(titleHeight)
+                                )
+                            }
                         }
-                        KemsuSkeleton(Modifier.fillMaxWidth(0.82f).height(21.dp))
-                        KemsuSkeleton(Modifier.fillMaxWidth(0.52f).height(19.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            KemsuSkeleton(Modifier.size(KemsuDimensions.LessonIcon), CircleShape)
+                            KemsuSkeleton(Modifier.fillMaxWidth(0.52f).height(metaHeight))
+                        }
+                        if (showGroup) {
+                            KemsuSkeleton(
+                                Modifier.padding(top = KemsuDimensions.AgendaMetaGap)
+                                    .fillMaxWidth(0.36f).height(metaHeight)
+                            )
+                        }
                     }
                 }
             }
@@ -163,34 +206,25 @@ internal fun ScheduleAgendaSkeleton() {
 
 @Composable
 private fun SkeletonSlotTime() {
+    val density = LocalDensity.current
     Column(
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(KemsuDimensions.AgendaTimeGap)
     ) {
-        KemsuSkeleton(Modifier.fillMaxWidth(0.9f).height(16.dp))
-        KemsuSkeleton(Modifier.fillMaxWidth(0.78f).height(13.dp))
+        KemsuSkeleton(Modifier.fillMaxWidth(0.9f).height(with(density) { KemsuText.AgendaTime.lineHeight.toDp() }))
+        KemsuSkeleton(Modifier.fillMaxWidth(0.78f).height(with(density) { KemsuText.AgendaMeta.lineHeight.toDp() }))
     }
 }
 
 @Composable
-internal fun DirectoryEntrySkeleton() {
-    KemsuCard(
-        Modifier.fillMaxWidth().heightIn(min = 58.dp),
-        contentPadding = PaddingValues(start = KemsuDimensions.CardInset, end = 5.dp, top = 5.dp, bottom = 5.dp),
-        verticalArrangement = Arrangement.Center
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                KemsuSkeleton(Modifier.fillMaxWidth(0.7f).height(18.dp))
-                KemsuSkeleton(Modifier.fillMaxWidth(0.91f).height(12.dp))
-            }
-            KemsuSkeleton(Modifier.size(16.dp), CircleShape)
-            Box(Modifier.size(KemsuDimensions.TouchTarget), contentAlignment = Alignment.Center) {
-                KemsuSkeleton(Modifier.size(38.dp), KemsuShape.Card)
-            }
+internal fun DirectoryEntrySkeleton(institute: Boolean) {
+    val lineHeight = with(LocalDensity.current) { KemsuText.Body.lineHeight.toDp() }
+    DirectoryRow(institute = institute) {
+        KemsuSkeleton(Modifier.size(KemsuDimensions.Icon), if (institute) KemsuShape.SmallPlaceholder else CircleShape)
+        Column(Modifier.weight(1f)) {
+            KemsuSkeleton(Modifier.fillMaxWidth(if (institute) 0.9f else 0.7f).height(lineHeight))
         }
+        KemsuSkeleton(Modifier.size(KemsuDimensions.ChevronIcon))
     }
 }

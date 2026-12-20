@@ -6,9 +6,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -26,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -34,7 +37,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.schedulekemsu.app.AccountType
@@ -56,11 +59,13 @@ import ru.schedulekemsu.app.ui.design.KemsuLineIcon
 import ru.schedulekemsu.app.ui.design.KemsuShimmer
 import ru.schedulekemsu.app.ui.design.KemsuSkeleton
 import ru.schedulekemsu.app.ui.design.KemsuText
+import ru.schedulekemsu.app.ui.design.LocalKemsuColors
+import ru.schedulekemsu.app.ui.design.loadingSemantics
 import ru.schedulekemsu.app.ui.design.rememberLoadingReveal
 
 @Composable
 internal fun ProfileSettingsContent(state: ProfileUiState, model: ScheduleViewModel) {
-    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap)) {
+    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.LogoutGap)) {
         ProfileThemeSettings(state, model)
         ProfileLogout(state, model::logout)
     }
@@ -117,8 +122,19 @@ internal fun ProfileContent(state: ProfileUiState, model: ScheduleViewModel) {
     val revealPhoto = rememberLoadingReveal(waitingForPhoto)
 
     KemsuShimmer(active = showSkeleton) {
-        KemsuCard(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap)) {
-            state.profileMessage?.let { ProfileNote(it, announce = true) }
+        val density = LocalDensity.current
+        KemsuCard(
+            Modifier.fillMaxWidth().loadingSemantics(showSkeleton, "Загрузка профиля"),
+            contentPadding = PaddingValues(KemsuDimensions.ProfileCardInset),
+            verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileDividerGap)
+        ) {
+            state.profileMessage?.let {
+                ProfileNote(
+                    it, announce = true,
+                    color = if (state.offline || state.authorization.phase.waitsForUser) LocalKemsuColors.current.warning
+                        else MaterialTheme.colorScheme.error
+                )
+            }
             if (state.profileRetryable) {
                 KemsuButton("Повторить", model::retryProfile, Modifier.fillMaxWidth(), enabled = !state.profileLoading)
             }
@@ -132,9 +148,11 @@ internal fun ProfileContent(state: ProfileUiState, model: ScheduleViewModel) {
                 } else {
                     ProfileAvatar(bitmap, revealPhoto)
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap)) {
+                Column(Modifier.weight(1f)) {
                     if (waitingForName) {
-                        KemsuSkeleton(Modifier.fillMaxWidth(0.9f).height(20.dp))
+                        KemsuSkeleton(
+                            Modifier.fillMaxWidth(0.9f).height(with(density) { KemsuText.ProfileHeading.lineHeight.toDp() })
+                        )
                     } else if (name != null || state.profileMessage == null) {
                         Box(revealName) { ProfileHeading(name ?: "Данные аккаунта") }
                     }
@@ -144,13 +162,24 @@ internal fun ProfileContent(state: ProfileUiState, model: ScheduleViewModel) {
                         null -> null
                     }
                     roleLabel?.let {
-                        if (waitingForName) KemsuSkeleton(Modifier.fillMaxWidth(0.4f).height(18.dp))
-                        else ProfileNote(it)
+                        Box(Modifier.padding(vertical = KemsuDimensions.ProfileTextGap)) {
+                            if (waitingForName) {
+                                KemsuSkeleton(
+                                    Modifier.fillMaxWidth(0.4f).height(with(density) { KemsuText.Meta.lineHeight.toDp() })
+                                )
+                            } else {
+                                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = KemsuText.Meta)
+                            }
+                        }
                     }
                 }
             }
+            if (state.accountType == AccountType.STUDENT) {
+                ProfileDivider()
+                ProfileSubgroupSettings(state, model)
+            }
             if (waitingForFields) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ProfileDivider()
                 val cards = if (role == AccountType.STUDENT) {
                     (studies.ifEmpty { listOf(null) }).map { study ->
                         buildList {
@@ -163,7 +192,7 @@ internal fun ProfileContent(state: ProfileUiState, model: ScheduleViewModel) {
                     listOf(listOf("Подразделение" to departments.isNotEmpty()))
                 }
                 cards.forEach { fields ->
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)) {
                         fields.forEach { (label, ready) ->
                             if (ready) ProfileFieldSkeleton(label, showValue = false)
                             else ProfileFieldSkeleton(label)
@@ -172,8 +201,8 @@ internal fun ProfileContent(state: ProfileUiState, model: ScheduleViewModel) {
                 }
             }
             studies.forEach { study ->
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ProfileDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)) {
                     if (study.institute.isNullOrBlank() && (loadingInstitute || showSkeleton)) ProfileFieldSkeleton("Институт")
                     else ProfileField("Институт", study.institute)
                     if (showSkeleton && (study.course ?: 0) <= 0) ProfileFieldSkeleton("Курс")
@@ -183,7 +212,7 @@ internal fun ProfileContent(state: ProfileUiState, model: ScheduleViewModel) {
                 }
             }
             if (departments.isNotEmpty()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ProfileDivider()
                 ProfileField(if (departments.size == 1) "Подразделение" else "Подразделения", departments.joinToString("\n"))
             }
             if (!showSkeleton && name == null && photo.isNullOrBlank() && studies.isEmpty() &&
@@ -191,19 +220,23 @@ internal fun ProfileContent(state: ProfileUiState, model: ScheduleViewModel) {
             ) {
                 ProfileNote("Профиль ещё не загружен.")
             }
-            if (state.accountType == AccountType.STUDENT) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ProfileSubgroupSettings(state, model)
-            }
         }
     }
 }
 
 @Composable
+private fun ProfileDivider() {
+    HorizontalDivider(thickness = KemsuDimensions.Border, color = LocalKemsuColors.current.profileDivider)
+}
+
+@Composable
 private fun ProfileFieldSkeleton(label: String, showValue: Boolean = true) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (showValue) KemsuSkeleton(Modifier.fillMaxWidth(0.62f).height(19.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileTextGap)) {
+        Text(label, style = KemsuText.ChoiceLabel, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (showValue) {
+            val valueHeight = with(LocalDensity.current) { KemsuText.Body.lineHeight.toDp() }
+            KemsuSkeleton(Modifier.fillMaxWidth(0.62f).height(valueHeight))
+        }
     }
 }
 
@@ -218,38 +251,42 @@ private fun ProfileAvatar(bitmap: ImageBitmap?, modifier: Modifier) {
             shape.background(palette.primaryContainer).semantics { contentDescription = "Стандартная аватарка" },
             contentAlignment = Alignment.Center
         ) {
-            KemsuLineIcon(KemsuIcon.Profile, Modifier.size(32.dp), tint = palette.onPrimaryContainer)
+            KemsuLineIcon(KemsuIcon.Profile, Modifier.size(KemsuDimensions.AvatarIcon), tint = palette.onPrimaryContainer)
         }
     }
 }
 
 @Composable
 internal fun ProfileHeading(title: String) {
-    Text(title, Modifier.semantics { heading() }, style = KemsuText.DayHeading)
+    Text(title, Modifier.semantics { heading() }, color = MaterialTheme.colorScheme.onSurface, style = KemsuText.ProfileHeading)
 }
 
 @Composable
-internal fun ProfileNote(text: String, announce: Boolean = false) {
+internal fun ProfileNote(
+    text: String,
+    announce: Boolean = false,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant
+) {
     Text(
         text = text,
         modifier = if (announce) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodyMedium
+        color = color,
+        style = KemsuText.Body
     )
 }
 
 @Composable
 private fun ProfileField(label: String, value: String?) {
     if (value.isNullOrBlank()) return
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.bodyLarge)
+    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileTextGap)) {
+        Text(label, style = KemsuText.ChoiceLabel, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = KemsuText.Body)
     }
 }
 
 @Composable
 private fun ProfileSubgroupSettings(state: ProfileUiState, model: ScheduleViewModel) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileChoiceGap)) {
         ProfileHeading("Моя подгруппа")
         val groups = state.personalSchedules
         if (groups.isEmpty()) {
@@ -281,10 +318,18 @@ private fun ProfileSubgroupSettings(state: ProfileUiState, model: ScheduleViewMo
 
 @Composable
 private fun ProfileThemeSettings(state: ProfileUiState, model: ScheduleViewModel) {
-    KemsuCard(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    KemsuCard(
+        Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(
+            horizontal = KemsuDimensions.ProfileCardInset,
+            vertical = KemsuDimensions.ThemeVerticalInset
+        ),
+        verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)
+    ) {
         KemsuChoiceMenu(
             label = "Тема оформления",
             value = state.themeMode,
+            highlighted = true,
             options = AppThemeMode.entries,
             optionLabel = { it.label },
             onSelect = model::setTheme
@@ -292,7 +337,7 @@ private fun ProfileThemeSettings(state: ProfileUiState, model: ScheduleViewModel
         state.themeMessage?.let {
             Text(
                 it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium
+                color = MaterialTheme.colorScheme.error, style = KemsuText.Body
             )
         }
     }
@@ -309,22 +354,23 @@ private fun ProfileLogout(state: ProfileUiState, logout: () -> Unit) {
     if (confirmation) {
         KemsuDialog(
             onDismissRequest = { confirmation = false },
-            title = { Text("Выйти из аккаунта?") },
             text = {
-                Text("Для доступа к расписанию потребуется вход в ЭИОС")
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)
+                ) {
+                    ProfileHeading("Выйти из аккаунта?")
+                    Text("Для доступа к расписанию потребуется вход в ЭИОС", style = KemsuText.Body)
+                }
+            },
+            dismissButton = {
+                KemsuButton("Отмена", { confirmation = false }, secondary = true)
             },
             confirmButton = {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    KemsuButton("Отмена", { confirmation = false }, secondary = true)
-                    KemsuButton("Выйти", {
-                        confirmation = false
-                        logout()
-                    }, enabled = enabled, destructive = true)
-                }
+                KemsuButton("Выйти", {
+                    confirmation = false
+                    logout()
+                }, enabled = enabled, secondary = true, destructive = true)
             }
         )
     }

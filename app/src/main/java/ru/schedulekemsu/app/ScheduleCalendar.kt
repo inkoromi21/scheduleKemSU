@@ -337,11 +337,43 @@ internal fun TimeTable.academicWeekOn(
 ): ObservedAcademicWeek? = academicWeekOn(day, LocalAcademicCalendar(activePeriod, observations))
 
 internal fun TimeTable.academicWeekOn(day: Int, calendar: LocalAcademicCalendar): ObservedAcademicWeek? {
-    confirmedWeekForPanel(mondayOf(day), day, calendar.period, calendar.observedWeeks)?.let { observed ->
-        return observed.copy(parity = observed.parity ?: observed.number?.weekParity())
+    val observed = confirmedWeekForPanel(mondayOf(day), day, calendar.period, calendar.observedWeeks)
+    if (observed != null) {
+        val number = observed.number?.takeIf { it > 0 }
+        if (number != null) {
+            return observed.copy(
+                number = number,
+                parity = observed.parity?.takeIf { it != Week.BOTH } ?: number.weekParity()
+            )
+        }
     }
-    val data = dayDataOn(day, calendar) ?: return null
-    return ObservedAcademicWeek(day, data.weekNumber, data.parity)
+    val data = dayDataOn(day, calendar)
+    val dataNumber = data?.weekNumber?.takeIf { it > 0 }
+    if (dataNumber != null) {
+        return ObservedAcademicWeek(
+            day,
+            dataNumber,
+            data.parity?.takeIf { it != Week.BOTH } ?: dataNumber.weekParity()
+        )
+    }
+    val period = calendar.period
+    if (period == null || day in period.firstDay..period.lastDay) {
+        val observations = calendar.observedWeeks.filterValues {
+            (it.number ?: 0) > 0 && (period == null || it.day in period.firstDay..period.lastDay)
+        }
+        val anchor = observations.values.maxByOrNull { it.day }
+        val derived = anchor?.let { academicWeekForDay(day, it, period) }
+        val derivedNumber = derived?.number?.takeIf { it > 0 }
+        if (derived != null && derivedNumber != null) {
+            return ObservedAcademicWeek(
+                day,
+                derivedNumber,
+                derived.parity?.takeIf { it != Week.BOTH } ?: derivedNumber.weekParity()
+            )
+        }
+    }
+    observed?.let { return it }
+    return data?.let { ObservedAcademicWeek(day, it.weekNumber, it.parity) }
 }
 
 private fun Int.weekParity(): Week = if (this % 2 == 0) Week.EVEN else Week.ODD

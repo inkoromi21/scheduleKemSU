@@ -121,7 +121,7 @@ private fun MonthDate(
     val palette = MaterialTheme.colorScheme
     val colors = LocalKemsuColors.current
     val container = when {
-        selected -> palette.secondaryContainer
+        selected -> colors.selectedDate
         today -> colors.todayContainer
         hasLessons && inMonth -> palette.primaryContainer
         else -> Color.Transparent
@@ -132,9 +132,9 @@ private fun MonthDate(
         !inMonth -> palette.onSurfaceVariant
         else -> palette.onSurface
     }
-    val selectedOutline = if (selected && today) Modifier.border(2.dp, tint, KemsuShape.Compact) else Modifier
+    val selectedOutline = if (selected && today) Modifier.border(2.dp, tint, KemsuShape.Date) else Modifier
     Box(
-        modifier.heightIn(min = 44.dp).clip(KemsuShape.Compact)
+        modifier.heightIn(min = 44.dp).clip(KemsuShape.Date)
             .background(container).then(selectedOutline).selectable(selected, role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = if (today) "Сегодня, ${formatScheduleDay(day, "d MMMM yyyy")}"

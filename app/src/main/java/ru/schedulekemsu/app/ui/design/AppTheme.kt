@@ -9,6 +9,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +47,7 @@ internal fun ScheduleAppTheme(mode: AppThemeMode, hasHeader: Boolean, content: @
         AppThemeMode.DARK -> true
         AppThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
+    val colors = if (dark) KemsuDarkColors else KemsuLightColors
     val view = LocalView.current
     SideEffect {
         val activity = view.context as? ComponentActivity
@@ -53,12 +55,16 @@ internal fun ScheduleAppTheme(mode: AppThemeMode, hasHeader: Boolean, content: @
         val statusBar = if (hasHeader) {
             SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         } else style
+        // API 24–25 always draw light navigation icons, even in the light theme.
+        val navigation = if (android.os.Build.VERSION.SDK_INT < 26) {
+            SystemBarStyle.dark(KemsuDarkColors.card.toArgb())
+        } else style
         activity?.enableEdgeToEdge(
             statusBarStyle = statusBar,
-            navigationBarStyle = style
+            navigationBarStyle = navigation
         )
     }
-    CompositionLocalProvider(LocalKemsuColors provides if (dark) KemsuDarkColors else KemsuLightColors) {
+    CompositionLocalProvider(LocalKemsuColors provides colors) {
         MaterialTheme(
             colorScheme = if (dark) KemsuDarkScheme else KemsuLightScheme,
             typography = KemsuTypography,
