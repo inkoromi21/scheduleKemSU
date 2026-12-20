@@ -32,11 +32,11 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import ru.schedulekemsu.app.AcademicPeriod
+import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.TimeTable
+import ru.schedulekemsu.app.dayDataOn
 import ru.schedulekemsu.app.formatScheduleDay
 import ru.schedulekemsu.app.kemerovoDay
-import ru.schedulekemsu.app.lessonsOn
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.ui.design.KemsuButton
 import ru.schedulekemsu.app.ui.design.KemsuCard
@@ -53,7 +53,7 @@ private fun monthStart(day: Int): Int = day - formatScheduleDay(day, "d").toInt(
 internal fun ScheduleMonthCalendar(
     modifier: Modifier,
     schedule: TimeTable?,
-    activePeriod: AcademicPeriod?,
+    calendar: LocalAcademicCalendar,
     selectedDay: Int,
     selectDay: (Int) -> Unit
 ) {
@@ -61,8 +61,8 @@ internal fun ScheduleMonthCalendar(
     val nextMonth = monthStart(firstOfMonth + 32)
     val from = mondayOf(firstOfMonth)
     val to = mondayOf(nextMonth - 1) + 6
-    val daysWithLessons = remember(schedule, activePeriod, from, to) {
-        (from..to).filter { !schedule?.lessonsOn(it, activePeriod).isNullOrEmpty() }.toSet()
+    val daysWithLessons = remember(schedule, calendar, from, to) {
+        (from..to).filter { !schedule?.dayDataOn(it, calendar)?.lessons.isNullOrEmpty() }.toSet()
     }
     val today = kemerovoDay()
     val palette = MaterialTheme.colorScheme

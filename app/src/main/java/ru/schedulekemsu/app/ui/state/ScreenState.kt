@@ -6,6 +6,7 @@ import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthState
+import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.ProfileStudy
@@ -115,6 +116,9 @@ internal data class ScreenState(
 
     val refreshableSchedule: Choice?
         get() = openedSchedule ?: schedule?.choice
+
+    val academicCalendar: LocalAcademicCalendar
+        get() = LocalAcademicCalendar(academicPeriod, observedWeeks)
 
     val personalStudentTimetable: TimeTable?
         get() = schedule?.takeIf {

@@ -49,6 +49,33 @@ internal class LocalDataTest : StorageFixture() {
             firstDay = MONDAY, lastDay = MONDAY + 27).table()
     }
 
+    private fun browserPersonal(): TimeTable {
+        val body = Json.parseToJsonElement("""
+            {"success":true,"groupName":"${group.name}","weekTypeList":[],
+             "weekDayList":[{"DayNum":1,"DayName":"Понедельник"},{"DayNum":2,"DayName":"Вторник"}],
+             "coupleList":[{"Num":1,"Description":"08:30–10:00"},{"Num":2,"Description":"10:10–11:40"}],
+             "table":[
+               [{"coupleAll":[
+                    {"DiscName":"Программирование (п/г 1)","PrepName":"Иванов","AuditoryName":"201",
+                     "lessonType":"Практика","minWeekNum":2,"maxWeekNum":15},
+                    {"DiscName":"Программирование (п/г 2)","PrepName":"Петров","AuditoryName":"202",
+                     "lessonType":"Практика","minWeekNum":4,"maxWeekNum":6}
+                ],"coupleEven":[{"DiscName":"Физика","PrepName":"Сидоров","AuditoryName":"301",
+                    "lessonType":"Лекция","minWeekNum":2,"maxWeekNum":10}],"coupleOdd":[]},
+                {"coupleAll":[],"coupleEven":[],"coupleOdd":[]}],
+               [{"coupleAll":[],"coupleEven":[],"coupleOdd":[]},
+                {"coupleAll":[],"coupleEven":[],"coupleOdd":[{"DiscName":"История","PrepName":"Орлов",
+                    "AuditoryName":"105","lessonType":"Семинар","minWeekNum":1,"maxWeekNum":15}]}]
+             ]}
+        """).jsonObject
+        return ScheduleSnapshot(
+            11, group.name, ScheduleKind.GROUP, Week.ODD, body,
+            "2027-07-05T10:00:00.000", personal = true,
+            referenceDay = MONDAY, referenceWeek = 3, receivedAt = 700,
+            firstDay = MONDAY, lastDay = MONDAY + 6, storedPeriodKey = "browser:$MONDAY"
+        ).table()
+    }
+
     private suspend fun restoreOffline(store: LocalData = accountStore()): RestoredLocalData {
         val api = EiosApi("test", "test", "https://offline.invalid/".toHttpUrl(), isOffline = { true })
         return try {
@@ -86,6 +113,35 @@ internal class LocalDataTest : StorageFixture() {
         assertEquals("Левая", table.subgroupNamesById[101])
         assertEquals("Подгруппа 3", table.subgroupNamesById[Int.MIN_VALUE + 3])
         assertEquals(listOf(own), accountStore().readOwnGroups(first))
+    }
+
+    @Test fun offlineRestartRestoresBrowserMatrixAndCalendarAnchor(): Unit = runBlocking {
+        val store = accountStore()
+        login(store)
+        store.saveSchedules(first, listOf(browserPersonal()))
+        closeStores()
+        val restored = restoreOffline()
+        val table = restored.schedules.single()
+        assertTrue(table.snapshot.personal)
+        assertEquals("browser:$MONDAY", table.snapshot.storedPeriodKey)
+        assertEquals("browser:$MONDAY", table.snapshot.periodKey)
+        assertEquals(MONDAY, table.snapshot.referenceDay)
+        assertEquals(3, table.snapshot.referenceWeek)
+        assertEquals(Week.ODD, table.snapshot.week)
+        assertEquals(MONDAY, table.snapshot.firstDay)
+        assertEquals(MONDAY + 6, table.snapshot.lastDay)
+        assertTrue(table.snapshot.semesterWeeks.isEmpty())
+        assertEquals(browserPersonal().snapshot.body, table.snapshot.body)
+        assertEquals(listOf(Week.BOTH, Week.BOTH, Week.EVEN, Week.ODD),
+            table.days.flatMap { it.lessons }.map { it.week })
+        assertEquals(listOf(2..15, 4..6, 2..10, 1..15),
+            table.days.flatMap { it.lessons }.map { it.weeks })
+        assertEquals(listOf("Программирование (п/г 1)"),
+            table.lessonsOn(MONDAY)!!.map { it.subject })
+        assertEquals(listOf("История"), table.lessonsOn(MONDAY + 1)!!.map { it.subject })
+        assertNull(table.lessonsOn(MONDAY + 7))
+        assertEquals(ObservedAcademicWeek(MONDAY, 3, Week.ODD),
+            table.academicWeekOn(MONDAY, null, emptyMap()))
     }
 
     @Test fun mixedWriteKeepsPrivateAndSharedVersionsSeparate(): Unit = runBlocking {

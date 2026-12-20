@@ -46,6 +46,13 @@ android {
     }
 }
 
+kotlin {
+    sourceSets {
+        getByName("test").kotlin.srcDir("src/testShared/java")
+        getByName("androidTest").kotlin.srcDir("src/testShared/java")
+    }
+}
+
 // Keep instrumentation on the isolated APK, and run JVM tests against Debug as well.
 androidComponents {
     beforeVariants(selector().withBuildType("debug")) { variant ->
@@ -77,6 +84,7 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("io.ktor:ktor-client-mock:3.4.4")
     androidTestImplementation("androidx.navigation:navigation-testing:2.9.8")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.9.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.9.0")

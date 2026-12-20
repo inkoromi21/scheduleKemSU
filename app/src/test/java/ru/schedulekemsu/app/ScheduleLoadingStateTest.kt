@@ -2,6 +2,7 @@ package ru.schedulekemsu.app
 
 import kotlinx.coroutines.Job
 import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -44,6 +45,7 @@ internal class ScheduleLoadingStateTest {
         cacheClearing: Boolean = false,
         logoutPending: Boolean = false,
         academicPeriod: AcademicPeriod? = null,
+        observedWeeks: Map<Int, ObservedAcademicWeek> = emptyMap(),
         personalSyncActive: Boolean = false
     ) = ScreenState(
         hasSession = hasSession,
@@ -60,6 +62,7 @@ internal class ScheduleLoadingStateTest {
         cacheClearing = cacheClearing,
         logoutPending = logoutPending,
         academicPeriod = academicPeriod,
+        observedWeeks = observedWeeks,
         personalSyncActive = personalSyncActive
     ).toScheduleUiState()
 
@@ -202,5 +205,87 @@ internal class ScheduleLoadingStateTest {
         val state = ScreenState(hasSession = true, personalSyncActive = true).toScheduleUiState()
 
         assertTrue(state.isScheduleLoading(20_810))
+    }
+
+    private val anchorDay = 20_810
+    private val weeks = (1..17).toList()
+    private val period = checkNotNull(
+        academicPeriod("weeks:${weeks.joinToString(",")}", anchorDay, 17, weeks)
+    )
+    private val observations = mapOf(anchorDay to ObservedAcademicWeek(anchorDay, 17, Week.ODD))
+
+    private fun browserTable(
+        referenceDay: Int = period.firstDay,
+        referenceWeek: Int? = 1,
+        week: Week? = Week.ODD
+    ) = TimeTable(
+        ScheduleSnapshot(
+            id = 1, name = "ПИ-1", kind = ScheduleKind.GROUP, week = week,
+            body = JsonObject(emptyMap()), savedAt = "",
+            referenceDay = referenceDay, referenceWeek = referenceWeek,
+            firstDay = mondayOf(referenceDay), lastDay = mondayOf(referenceDay) + 6,
+            storedPeriodKey = "browser:${mondayOf(referenceDay)}"
+        ),
+        listOf(
+            ScheduleDay(
+                "Понедельник",
+                listOf(Lesson(1, "08:30–10:00", Week.BOTH, "Математика", weeks = 1..15)),
+                1
+            ),
+            ScheduleDay("Вторник", emptyList(), 2)
+        )
+    )
+
+    @Test
+    fun localMatrixCoversPopulatedAndEmptyDaysWithoutAutoLoadingOrSkeleton() {
+        val table = browserTable()
+        val key = table.choice.key
+        val populatedDay = period.firstDay + 21
+        val emptyDay = period.firstDay + 105
+
+        val populated = uiState(table, day = populatedDay, academicPeriod = period, observedWeeks = observations)
+        assertEquals(LocalAcademicCalendar(period, observations), populated.academicCalendar)
+        assertFalse(populated.isScheduleLoading(populatedDay))
+        assertFalse(populated.shouldEnsureScheduleDay(populatedDay))
+
+        val empty = uiState(table, day = emptyDay, academicPeriod = period, observedWeeks = observations)
+        assertFalse(empty.isScheduleLoading(emptyDay))
+        assertFalse(empty.shouldEnsureScheduleDay(emptyDay))
+
+        val refreshing = uiState(
+            table, day = populatedDay, academicPeriod = period, observedWeeks = observations,
+            manualRefreshes = mapOf(key to ScheduleDayRequest(key, mondayOf(populatedDay)))
+        )
+        assertFalse(refreshing.isScheduleLoading(populatedDay))
+        assertFalse(refreshing.shouldEnsureScheduleDay(populatedDay))
+    }
+
+    @Test
+    fun explicitlyLoadedEmptyDayIsAvailableButUncoveredDayLoadsOnceAndFailureBlocksRetry() {
+        val table = browserTable(referenceWeek = null, week = null)
+        val key = table.choice.key
+        val emptyLoadedDay = period.firstDay + 1
+        val missingDay = period.firstDay + 7
+        val request = ScheduleDayRequest(key, mondayOf(missingDay))
+
+        val empty = uiState(table, day = emptyLoadedDay, academicPeriod = period)
+        assertFalse(empty.isScheduleLoading(emptyLoadedDay))
+        assertFalse(empty.shouldEnsureScheduleDay(emptyLoadedDay))
+
+        val missing = uiState(table, day = missingDay, academicPeriod = period)
+        assertFalse(missing.isScheduleLoading(missingDay))
+        assertTrue(missing.shouldEnsureScheduleDay(missingDay))
+
+        val loading = uiState(
+            table, day = missingDay, academicPeriod = period, dayLoads = mapOf(key to request)
+        )
+        assertTrue(loading.isScheduleLoading(missingDay))
+        assertFalse(loading.shouldEnsureScheduleDay(missingDay))
+
+        val failed = uiState(
+            table, day = missingDay, academicPeriod = period, dayLoadFailures = setOf(request)
+        )
+        assertFalse(failed.isScheduleLoading(missingDay))
+        assertFalse(failed.shouldEnsureScheduleDay(missingDay))
     }
 }

@@ -9,6 +9,7 @@ import org.junit.Test
 
 internal class BrowserSessionTest : EiosApiTestSupport() {
     private val schedule = "/api/schedule/integration/shedule"
+    private val calendar = "/api/schedule/integration/currentDayInfo"
     private val profile = "/api/person-area-user-info"
     private val auth = "/api/security/auth/"
     private fun cookies(access: String, refresh: String) = listOf(
@@ -49,6 +50,10 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
                     assertTrue(request.header("Cookie").orEmpty().contains("accessToken=b"))
                     request.reply(200, matrix)
                 }
+                calendar -> request.reply(200, """{"success":true,"currentDay":{
+                    "weekNum":17,"weekType":"нечётная","currentDate":"16.12.2026",
+                    "currentDay":"Среда","currentDayNum":3,
+                    "startOfWeek":"14.12.2026","endOfWeek":"20.12.2026"}}""")
                 auth + "refresh-token" -> {
                     assertEquals("""{"useCookies":true}""", request.body?.decodeToString())
                     assertTrue(request.header("Cookie").orEmpty().contains("refreshToken=r"))
@@ -84,7 +89,7 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
         restored.logout()
         assertNull(restored.session)
         assertEquals(listOf(auth + "auth", auth + "auth-by-code", profile, schedule,
-            auth + "refresh-token", schedule, auth + "clear-tokens"), paths)
+            auth + "refresh-token", schedule, calendar, auth + "clear-tokens"), paths)
     }
 
     @Test

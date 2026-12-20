@@ -59,7 +59,7 @@ import ru.schedulekemsu.app.ScheduleNavHost
 import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.SettingsRoute
 import ru.schedulekemsu.app.kemerovoDay
-import ru.schedulekemsu.app.lessonsOn
+import ru.schedulekemsu.app.dayDataOn
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.navigateScheduleTab
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
@@ -337,8 +337,9 @@ private fun ScheduleContent(
     val pullState = rememberPullToRefreshState()
     val scheduleKey = refreshChoice?.key
     val refreshing = scheduleKey in state.manualRefreshes
+    val calendar = state.academicCalendar
     val afterSemester = state.academicPeriod?.let { selectedDay > it.lastDay } == true
-    val missingDay = !afterSemester && refreshChoice != null && schedule?.lessonsOn(selectedDay, state.academicPeriod) == null
+    val missingDay = !afterSemester && refreshChoice != null && schedule?.dayDataOn(selectedDay, calendar) == null
     val dayLoadFailed = scheduleKey?.let { ScheduleDayRequest(it, mondayOf(selectedDay)) } in state.dayLoadFailures
     val checkingCache = scheduleKey in state.openingSchedules
     val loadingDay = scheduleKey != null && scheduleKey in state.dayLoads
@@ -349,7 +350,8 @@ private fun ScheduleContent(
     LaunchedEffect(
         scheduleKey, state.scheduleVisit, selectedDay, state.offline, state.authorization,
         state.cacheClearing, state.logoutPending, state.hasSession, state.section, state.scheduleSearchVisible,
-        checkingCache, loadingDay, refreshing, dayLoadFailed, state.dayLoadFailures, state.dayLoads, schedule
+        checkingCache, loadingDay, refreshing, dayLoadFailed, state.dayLoadFailures, state.dayLoads, schedule,
+        state.academicPeriod, state.observedWeeks
     ) {
         if (state.shouldEnsureScheduleDay(selectedDay)) {
             refreshChoice?.let { model.ensureScheduleDay(it, selectedDay) }
@@ -412,8 +414,7 @@ private fun ScheduleContent(
                                 ?.let(state.savedSubgroups::get)
                             ScheduleTimetable(
                                 schedule = schedule,
-                                activePeriod = state.academicPeriod,
-                                observedWeeks = state.observedWeeks,
+                                calendar = calendar,
                                 selectedDay = selectedDay,
                                 onDaySelected = onDaySelected,
                                 daysState = daysState,

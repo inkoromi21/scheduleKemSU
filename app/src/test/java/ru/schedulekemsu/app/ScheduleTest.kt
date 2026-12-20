@@ -47,6 +47,104 @@ internal class ScheduleTest : EiosApiTestSupport() {
     }
 
     @Test
+    fun browserGroupMatrixKeepsParityRangesSubgroupsAndMultipleLessons() {
+        val body = json("""
+            {"success":true,"groupName":"ПИ-251","weekTypeList":[],
+             "weekDayList":[{"DayNum":2,"DayName":"Вторник"},{"DayNum":1,"DayName":"Понедельник"}],
+             "coupleList":[{"Num":2,"Description":"10:10–11:40"},{"Num":1,"Description":"08:30–10:00"}],
+             "table":[
+               [{"coupleAll":[
+                    {"DiscName":"Программирование (п/г 1)","PrepName":"Иванов","AuditoryName":"201",
+                     "lessonType":"Практика","minWeekNum":2,"maxWeekNum":9},
+                    {"DiscName":"Программирование (п/г 2)","PrepName":"Петров","AuditoryName":"202",
+                     "lessonType":"Практика","minWeekNum":4,"maxWeekNum":6}
+                ],"coupleEven":[{"DiscName":"Физика","PrepName":"Сидоров","AuditoryName":"301",
+                    "lessonType":"Лекция","minWeekNum":2,"maxWeekNum":10}],"coupleOdd":[]},
+                {"coupleAll":[],"coupleEven":[],"coupleOdd":[{"DiscName":"История","PrepName":"Орлов",
+                    "AuditoryName":"105","lessonType":"Семинар","minWeekNum":1,"maxWeekNum":15}]}],
+               [{"coupleAll":[],"coupleEven":[],"coupleOdd":[]},
+                {"coupleAll":[],"coupleEven":[],"coupleOdd":[]}]
+             ]}
+        """.trimIndent())
+
+        val days = browserGroupSchedule(body)
+        assertEquals(listOf(1, 2), days.map { it.number })
+        assertEquals(listOf("Понедельник", "Вторник"), days.map { it.name })
+        assertEquals("История", days.first().lessons.single().subject)
+        assertEquals(3, days.last().lessons.size)
+        val lessons = listOf(
+            "Программирование (п/г 1)",
+            "Программирование (п/г 2)",
+            "Физика"
+        ).map { subject ->
+            days.last().lessons.single { it.subject == subject }
+        } + days.first().lessons
+        assertEquals(listOf(Week.BOTH, Week.BOTH, Week.EVEN, Week.ODD), lessons.map { it.week })
+        assertEquals(listOf(2, 2, 2, 2), lessons.map { it.number })
+        assertEquals(listOf(2..9, 4..6, 2..10, 1..15), lessons.map { it.weeks })
+        assertEquals("Программирование (п/г 1)", lessons[0].subject)
+        assertEquals("Иванов", lessons[0].teacherName)
+        assertEquals("201", lessons[0].room)
+        assertEquals("Практика", lessons[0].lessonType)
+        assertEquals("Практика · Иванов", lessons[0].details)
+        assertEquals("Программирование (п/г 2)", lessons[1].subject)
+        assertEquals("Петров", lessons[1].teacherName)
+        assertEquals("Физика", lessons[2].subject)
+        assertEquals("301", lessons[2].room)
+        assertEquals("Лекция · Сидоров", lessons[2].details)
+        assertEquals("История", lessons[3].subject)
+        assertEquals("Семинар · Орлов", lessons[3].details)
+        assertEquals(
+            mapOf(Int.MIN_VALUE + 1 to "Подгруппа 1"),
+            (lessons[0].audience as LessonAudience.Subgroups).namesById
+        )
+        assertEquals(
+            mapOf(Int.MIN_VALUE + 2 to "Подгруппа 2"),
+            (lessons[1].audience as LessonAudience.Subgroups).namesById
+        )
+        assertEquals(LessonAudience.Unknown, lessons[2].audience)
+    }
+
+    @Test
+    fun browserTeacherMatrixKeepsParityRangesGroupsAndSameCellLessons() {
+        val body = json("""
+            {"success":true,
+             "weekDayList":[{"DayNum":1,"DayName":"Понедельник"},{"DayNum":2,"DayName":"Вторник"}],
+             "coupleList":[{"Num":1,"Description":"08:30–10:00"},{"Num":2,"Description":"10:10–11:40"}],
+             "table":[
+               [{"coupleId":1,"weekDayId":1,"coupleAll":[
+                    {"discName":"Информатика","auditoryName":"105","lessonType":"Практика",
+                     "groupName":"ПИ-251","startWeekNum":1,"endWeekNum":8},
+                    {"discName":"Информатика","auditoryName":"106","lessonType":"Практика",
+                     "groupName":"ПИ-252","startWeekNum":3,"endWeekNum":10}
+                ],"coupleEven":[{"discName":"Физика","auditoryName":"301","lessonType":"Лекция",
+                    "groupName":"ПИ-251 / ПИ-252","startWeekNum":2,"endWeekNum":6}],"coupleOdd":[]},
+                {"coupleId":1,"weekDayId":2,"coupleAll":[],"coupleEven":[],"coupleOdd":[]}],
+               [{"coupleId":2,"weekDayId":1,"coupleAll":[],"coupleEven":[],
+                 "coupleOdd":[{"discName":"Информатика","auditoryName":"203","lessonType":"Семинар",
+                    "groupName":"ПИ-251","startWeekNum":5,"endWeekNum":9}]},
+                {"coupleId":2,"weekDayId":2,"coupleAll":[],"coupleEven":[],"coupleOdd":[]}]
+             ]}
+        """.trimIndent())
+
+        val days = browserTeacherSchedule(body)
+        assertEquals(listOf(1, 2), days.map { it.number })
+        assertEquals(emptyList<Lesson>(), days.last().lessons)
+        val lessons = days.first().lessons
+        assertEquals(listOf(1, 1, 1, 2), lessons.map { it.number })
+        assertEquals(listOf(Week.BOTH, Week.BOTH, Week.EVEN, Week.ODD), lessons.map { it.week })
+        assertEquals(listOf(1..8, 3..10, 2..6, 5..9), lessons.map { it.weeks })
+        assertEquals(listOf("ПИ-251", "ПИ-252", "ПИ-251 / ПИ-252", "ПИ-251"), lessons.map { it.groupName })
+        assertEquals(listOf("105", "106", "301", "203"), lessons.map { it.room })
+        assertEquals(listOf("Практика", "Практика", "Лекция", "Семинар"), lessons.map { it.lessonType })
+        assertEquals("ПИ-251 · Практика", lessons[0].details)
+        assertEquals("ПИ-252 · Практика", lessons[1].details)
+        assertEquals("ПИ-251 / ПИ-252 · Лекция", lessons[2].details)
+        assertEquals("ПИ-251 · Семинар", lessons[3].details)
+        assertEquals(LessonAudience.Unknown, lessons[0].audience)
+    }
+
+    @Test
     fun teacherKeepsAllLessonsInOneSlotAndOptionalDetails() {
         val parsed = teacherSchedule(json(teacherResponse.replace("\"startWeekNum\":1,", "")))
         assertEquals(listOf(Week.ODD, Week.ODD), parsed.single().lessons.map { it.week })
@@ -867,6 +965,85 @@ internal class ScheduleTest : EiosApiTestSupport() {
         assertEquals(listOf(room.snapshot, group.snapshot), restored.map { it.snapshot })
         assertEquals(group.days, restored.last().days)
         assertEquals(room.days, restored.first().days)
+    }
+
+    @Test
+    fun browserMatrixCacheRestoresFullScheduleAndCalendarAnchor() {
+        val monday = mondayOf(21004)
+        val body = json("""
+            {"success":true,"groupName":"ПИ-251","weekTypeList":[],
+             "weekDayList":[{"DayNum":1,"DayName":"Понедельник"},{"DayNum":2,"DayName":"Вторник"}],
+             "coupleList":[{"Num":1,"Description":"08:30–10:00"},{"Num":2,"Description":"10:10–11:40"}],
+             "table":[
+               [{"coupleAll":[
+                    {"DiscName":"Программирование (п/г 1)","PrepName":"Иванов","AuditoryName":"201",
+                     "lessonType":"Практика","minWeekNum":2,"maxWeekNum":15},
+                    {"DiscName":"Программирование (п/г 2)","PrepName":"Петров","AuditoryName":"202",
+                     "lessonType":"Практика","minWeekNum":4,"maxWeekNum":6}
+                ],"coupleEven":[{"DiscName":"Физика","PrepName":"Сидоров","AuditoryName":"301",
+                    "lessonType":"Лекция","minWeekNum":2,"maxWeekNum":10}],"coupleOdd":[]},
+                {"coupleAll":[],"coupleEven":[],"coupleOdd":[]}],
+               [{"coupleAll":[],"coupleEven":[],"coupleOdd":[]},
+                {"coupleAll":[],"coupleEven":[],"coupleOdd":[{"DiscName":"История","PrepName":"Орлов",
+                    "AuditoryName":"105","lessonType":"Семинар","minWeekNum":1,"maxWeekNum":15}]}]
+             ]}
+        """.trimIndent())
+        val snapshot = ScheduleSnapshot(
+            id = 42, name = "ПИ-251", kind = ScheduleKind.GROUP, week = Week.ODD, body = body,
+            savedAt = "2026-12-20T10:00:00.000", personal = true,
+            referenceDay = monday, referenceWeek = 3, firstDay = monday, lastDay = monday + 6,
+            storedPeriodKey = "browser:$monday", receivedAt = 123L
+        )
+        val original = snapshot.table()
+        val saved = original.snapshotForPersonalCache()
+        val restored = decodeScheduleCache(Json.encodeToString(listOf(saved))).values.single()
+
+        assertEquals(saved, restored.snapshot)
+        assertEquals(body, restored.snapshot.body)
+        assertEquals(Week.ODD, restored.snapshot.week)
+        assertEquals(monday, restored.snapshot.referenceDay)
+        assertEquals(3, restored.snapshot.referenceWeek)
+        assertEquals(monday, restored.snapshot.firstDay)
+        assertEquals(monday + 6, restored.snapshot.lastDay)
+        assertEquals("browser:$monday", restored.snapshot.periodKey)
+        assertEquals(emptyList<Int>(), restored.snapshot.semesterWeeks)
+        assertEquals(original.days, restored.days)
+        assertEquals(listOf(Week.BOTH, Week.BOTH, Week.EVEN, Week.ODD),
+            restored.days.flatMap { it.lessons }.map { it.week })
+        assertEquals(listOf(2..15, 4..6, 2..10, 1..15),
+            restored.days.flatMap { it.lessons }.map { it.weeks })
+        assertEquals(listOf("Программирование (п/г 1)"),
+            restored.lessonsOn(monday)!!.map { it.subject })
+        assertEquals(listOf("Программирование (п/г 1)", "Программирование (п/г 2)", "Физика"),
+            restored.dayInPeriod(monday, selectedWeek = 4)!!.lessons.map { it.subject })
+        assertEquals(listOf("История"), restored.lessonsOn(monday + 1)!!.map { it.subject })
+        assertNull(restored.lessonsOn(monday + 7))
+        assertEquals(ObservedAcademicWeek(monday, 3, Week.ODD),
+            restored.academicWeekOn(monday, null, emptyMap()))
+    }
+
+    @Test
+    fun legacyBrowserMatrixCacheWithoutCalendarMetadataStillDecodes() {
+        val body = json("""
+            {"success":true,"groupName":"ПИ-251","weekTypeList":[],
+             "weekDayList":[{"DayNum":1,"DayName":"Понедельник"}],
+             "coupleList":[{"Num":1,"Description":"08:30–10:00"}],
+             "table":[[{"coupleAll":[{"DiscName":"История","PrepName":"Орлов",
+                "AuditoryName":"105","lessonType":"Семинар","minWeekNum":1,"maxWeekNum":15}],
+                "coupleEven":[],"coupleOdd":[]}]]}
+        """.trimIndent())
+        val legacy = """[{"id":42,"name":"ПИ-251","kind":"group","week":"odd","body":$body,
+            "savedAt":"2026-11-02T10:00:00.000","personal":true}]"""
+        val restored = decodeScheduleCache(legacy).values.single()
+
+        assertEquals(body, restored.snapshot.body)
+        assertEquals(Week.ODD, restored.snapshot.week)
+        assertNull(restored.snapshot.referenceDay)
+        assertNull(restored.snapshot.referenceWeek)
+        assertNull(restored.snapshot.firstDay)
+        assertNull(restored.snapshot.lastDay)
+        assertTrue(restored.snapshot.semesterWeeks.isEmpty())
+        assertEquals(listOf("История"), restored.lessonsOn(21004 - 7 * 35)?.map { it.subject })
     }
 
     @Test

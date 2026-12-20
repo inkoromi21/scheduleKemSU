@@ -318,6 +318,58 @@ internal class RoomScheduleCacheTest : StorageFixture() {
         compareTables()
     }
 
+    @Test fun browserMatrixRoundTripKeepsParityRangesAndCalendarAnchor() = both {
+        val owner = group.copy(id = 78)
+        val body = Json.parseToJsonElement("""
+            {"success":true,"groupName":"${owner.name}","weekTypeList":[],
+             "weekDayList":[{"DayNum":1,"DayName":"Понедельник"},{"DayNum":2,"DayName":"Вторник"}],
+             "coupleList":[{"Num":1,"Description":"08:30–10:00"},{"Num":2,"Description":"10:10–11:40"}],
+             "table":[
+               [{"coupleAll":[
+                    {"DiscName":"Программирование (п/г 1)","PrepName":"Иванов","AuditoryName":"201",
+                     "lessonType":"Практика","minWeekNum":2,"maxWeekNum":15},
+                    {"DiscName":"Программирование (п/г 2)","PrepName":"Петров","AuditoryName":"202",
+                     "lessonType":"Практика","minWeekNum":4,"maxWeekNum":6}
+                ],"coupleEven":[{"DiscName":"Физика","PrepName":"Сидоров","AuditoryName":"301",
+                    "lessonType":"Лекция","minWeekNum":2,"maxWeekNum":10}],"coupleOdd":[]},
+                {"coupleAll":[],"coupleEven":[],"coupleOdd":[]}],
+               [{"coupleAll":[],"coupleEven":[],"coupleOdd":[]},
+                {"coupleAll":[],"coupleEven":[],"coupleOdd":[{"DiscName":"История","PrepName":"Орлов",
+                    "AuditoryName":"105","lessonType":"Семинар","minWeekNum":1,"maxWeekNum":15}]}]
+             ]}
+        """).jsonObject
+        val snapshot = ScheduleSnapshot(
+            owner.id, owner.name, ScheduleKind.GROUP, Week.ODD, body,
+            "2027-07-05T10:00:00.000", referenceDay = MONDAY, referenceWeek = 3,
+            receivedAt = 500, firstDay = MONDAY, lastDay = MONDAY + 6,
+            storedPeriodKey = "browser:$MONDAY"
+        )
+        val source = snapshot.table()
+        save(source)
+        compareRead(owner)
+        val restored = room.schedule(owner)!!
+        assertEquals("browser:$MONDAY", restored.snapshot.storedPeriodKey)
+        assertEquals(MONDAY, restored.snapshot.referenceDay)
+        assertEquals(3, restored.snapshot.referenceWeek)
+        assertEquals(Week.ODD, restored.snapshot.week)
+        assertEquals(MONDAY, restored.snapshot.firstDay)
+        assertEquals(MONDAY + 6, restored.snapshot.lastDay)
+        assertTrue(restored.snapshot.semesterWeeks.isEmpty())
+        assertEquals(source.days, restored.days)
+        assertEquals(listOf(Week.BOTH, Week.BOTH, Week.EVEN, Week.ODD),
+            restored.days.flatMap { it.lessons }.map { it.week })
+        assertEquals(listOf(2..15, 4..6, 2..10, 1..15),
+            restored.days.flatMap { it.lessons }.map { it.weeks })
+        assertEquals(listOf("Программирование (п/г 1)"),
+            restored.lessonsOn(MONDAY, room.activePeriod())!!.map { it.subject })
+        assertEquals(listOf("История"),
+            restored.lessonsOn(MONDAY + 1, room.activePeriod())!!.map { it.subject })
+        assertNull(restored.lessonsOn(MONDAY + 7, room.activePeriod()))
+        assertEquals(ObservedAcademicWeek(MONDAY, 3, Week.ODD),
+            restored.academicWeekOn(MONDAY, null, emptyMap()))
+        compareTables()
+    }
+
     // Reading the first lesson happens after the replacement header and days are written.
     private class Pause : AbstractList<Lesson>() {
         val entered = CountDownLatch(1)

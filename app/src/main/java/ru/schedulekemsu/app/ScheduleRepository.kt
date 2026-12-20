@@ -705,6 +705,7 @@ internal class ScheduleRepository(
                 "prepScheduleById" -> query.keys == setOf("prepId") &&
                     (query["prepId"] ?: 0) > 0
                 "facultyList", "teacherList2" -> query.isEmpty()
+                "currentDayInfo" -> query.isEmpty()
                 "groupList" -> query.keys == setOf("facultyId") &&
                     (query["facultyId"] ?: 0) > 0
                 else -> false
@@ -861,6 +862,36 @@ internal class ScheduleRepository(
 
     private fun unconfirmedSchedule() = EiosError("Это расписание пока недоступно через ЭИОС.")
 
+    private suspend fun browserCalendarWeek(today: Int, account: Session): ObservedAcademicWeek? {
+        val parsed = try {
+            parseCurrentDayInfo(read("currentDayInfo"))
+        } catch (error: EiosRefreshFailure) {
+            throw error
+        } catch (error: EiosTransientFailure) {
+            null
+        } catch (error: EiosSessionUnavailable) {
+            throw error
+        } catch (error: EiosConnectionSecurityFailure) {
+            throw error
+        } catch (error: EiosError) {
+            null
+        }
+        val confirmed = parsed?.takeIf { (it.number ?: 0) > 0 && it.parity != null }
+        if (!isSameProfile(account)) throw EiosSessionUnavailable()
+        val period = local?.activeAcademicPeriod()
+        val observations = local?.observedAcademicWeeks().orEmpty()
+        val anchor = confirmed ?: confirmedWeekForPanel(
+            mondayOf(today), today, period,
+            observations.filterValues { (it.number ?: 0) > 0 && it.parity != null }
+        )
+        val week = academicWeekForDay(today, anchor, period)
+        if (confirmed != null) {
+            local?.saveObservedAcademicWeek(confirmed)
+            if (week != null && week.day != confirmed.day) local?.saveObservedAcademicWeek(week)
+        }
+        return week
+    }
+
     private suspend fun browserSchedule(
         account: Session,
         expected: Choice? = null,
@@ -890,8 +921,7 @@ internal class ScheduleRepository(
         val group = local?.readOwnGroups(account.login)?.singleOrNull { it.name.trim() == name }
         // The envelope provides a name only. Negative keys stay in the account cache, never in URLs.
         val id = group?.id ?: expected?.id ?: (name.hashCode() or Int.MIN_VALUE)
-        val observations = local?.observedAcademicWeeks().orEmpty()
-        val week = confirmedWeekForPanel(mondayOf(today), today, local?.activeAcademicPeriod(), observations)
+        val week = browserCalendarWeek(today, account)
         if (!isSameProfile(account) || today != kemerovoDay()) throw EiosSessionUnavailable()
         if ("table" !in response.body) throw EiosInvalidResponse()
         val normalizedBody = JsonObject(

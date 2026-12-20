@@ -46,10 +46,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
-import ru.schedulekemsu.app.AcademicPeriod
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.Lesson
 import ru.schedulekemsu.app.LessonAudience
+import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.R
 import ru.schedulekemsu.app.ScheduleDayData
@@ -59,7 +59,7 @@ import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.abbreviatedTeacherName
 import ru.schedulekemsu.app.academicWeekOn
 import ru.schedulekemsu.app.agendaSlotTimes
-import ru.schedulekemsu.app.dayInPeriod
+import ru.schedulekemsu.app.dayDataOn
 import ru.schedulekemsu.app.formatScheduleDay
 import ru.schedulekemsu.app.isNamedSportsHall
 import ru.schedulekemsu.app.kemerovoDay
@@ -69,7 +69,6 @@ import ru.schedulekemsu.app.lessonTimeRange
 import ru.schedulekemsu.app.mergeTeacherDayLessons
 import ru.schedulekemsu.app.participantNames
 import ru.schedulekemsu.app.roomBadgeLabel
-import ru.schedulekemsu.app.tableOn
 import ru.schedulekemsu.app.weekdayIndex
 import ru.schedulekemsu.app.withSpacedInitials
 import ru.schedulekemsu.app.ui.design.KemsuBadge
@@ -95,9 +94,8 @@ private data class TimetableDay(
     val failed: Boolean = false
 )
 
-private fun TimeTable.presentationDay(day: Int, period: AcademicPeriod?, subgroup: Int?): TimetableDay {
-    val table = tableOn(day, period)
-    val data = table?.dayInPeriod(day)
+private fun TimeTable.presentationDay(day: Int, calendar: LocalAcademicCalendar, subgroup: Int?): TimetableDay {
+    val data = dayDataOn(day, calendar)
     val lessons = data?.lessons.orEmpty().filter { subgroup == null || it.audience.includesSubgroup(subgroup) != false }
     return TimetableDay(
         day, data,
@@ -108,8 +106,7 @@ private fun TimeTable.presentationDay(day: Int, period: AcademicPeriod?, subgrou
 @Composable
 internal fun ScheduleTimetable(
     schedule: TimeTable,
-    activePeriod: AcademicPeriod?,
-    observedWeeks: Map<Int, ObservedAcademicWeek>,
+    calendar: LocalAcademicCalendar,
     selectedDay: Int,
     onDaySelected: (Int) -> Unit,
     daysState: LazyListState,
@@ -122,11 +119,11 @@ internal fun ScheduleTimetable(
     onRetry: () -> Unit,
     onParticipantClick: (String, Int, ScheduleKind) -> Unit
 ) {
-    val selected = remember(schedule, selectedDay, activePeriod, selectedSubgroup, failed) {
-        schedule.presentationDay(selectedDay, activePeriod, selectedSubgroup).copy(failed = failed)
+    val selected = remember(schedule, selectedDay, calendar, selectedSubgroup, failed) {
+        schedule.presentationDay(selectedDay, calendar, selectedSubgroup).copy(failed = failed)
     }
-    val academicWeek = remember(schedule, selectedDay, activePeriod, observedWeeks) {
-        schedule.academicWeekOn(selectedDay, activePeriod, observedWeeks)
+    val academicWeek = remember(schedule, selectedDay, calendar) {
+        schedule.academicWeekOn(selectedDay, calendar)
     }
     Column(modifier) {
         header()

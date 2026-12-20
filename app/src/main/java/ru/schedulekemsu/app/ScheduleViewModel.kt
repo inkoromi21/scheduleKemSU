@@ -975,13 +975,14 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             current.cacheClearing || current.logoutPending || current.refreshableSchedule?.key != key
         ) return
         val target = ScheduleDayRequest(key, mondayOf(selectedDay))
-        if (current.visibleSchedule?.lessonsOn(selectedDay, current.academicPeriod) != null) {
+        if (current.visibleSchedule?.dayDataOn(selectedDay, current.academicCalendar) != null) {
             if (current.openedSchedule?.key == key) warmOpenedSemester(choice, selectedDay)
             return
         }
         if (key in current.openingSchedules || key in scheduleRefreshRequests) return
         val cached = cachedSchedules.firstOrNull { it.choice.key == key }
-        if (cached?.lessonsOn(selectedDay, cachedAcademicPeriod) != null) {
+        val cachedCalendar = LocalAcademicCalendar(cachedAcademicPeriod, cachedObservedWeeks)
+        if (cached?.dayDataOn(selectedDay, cachedCalendar) != null) {
             screen.update {
                 it.copy(schedule = cached, academicPeriod = cachedAcademicPeriod, observedWeeks = cachedObservedWeeks)
             }
@@ -1048,7 +1049,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                     if (it.logoutPending || it.scheduleVisit != visit || it.section != requestOwner ||
                         it.refreshableSchedule?.key != key || repository.session?.login != account.login ||
                         repository.session?.role != accountRole || repository.session?.teacherName != accountTeacherName ||
-                        it.visibleSchedule?.lessonsOn(selectedDay, it.academicPeriod) != null
+                        it.visibleSchedule?.dayDataOn(selectedDay, it.academicCalendar) != null
                     ) it else it.copy(dayLoadFailures = it.dayLoadFailures + target)
                 }
             } else screen.update {
@@ -1072,8 +1073,9 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                 updateAcademicPeriod(apply = false)
                 if (!isCurrentScheduleRequest(account.login, accountRole, accountTeacherName, requestOwner, key, visit)) return@launch
                 val cached = cachedSchedules.firstOrNull { it.choice.key == key }
-                val freshDay = table.lessonsOn(selectedDay, cachedAcademicPeriod)
-                val cachedDay = cached?.lessonsOn(selectedDay, cachedAcademicPeriod)
+                val calendar = LocalAcademicCalendar(cachedAcademicPeriod, cachedObservedWeeks)
+                val freshDay = table.dayDataOn(selectedDay, calendar)
+                val cachedDay = cached?.dayDataOn(selectedDay, calendar)
 
                 val saved = when {
                     cachedDay != null -> cached ?: table
@@ -1087,7 +1089,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                         "SCHEDULE_DISPLAY kind=${choice.kind} " +
                             "freshAvailable=${freshDay != null} " +
                             "cachedAvailable=${cachedDay != null} " +
-                            "directAvailable=${table.dayInPeriod(selectedDay) != null} " +
+                            "directAvailable=${table.dayDataOn(selectedDay, calendar) != null} " +
                             "period=${table.snapshot.periodKey}"
                     )
                 }
@@ -1103,7 +1105,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                         observedWeeks = cachedObservedWeeks,
                         refreshErrors = it.refreshErrors - key,
                         authorization = it.authorization.copy(problem = null),
-                        dayLoadFailures = if (saved.lessonsOn(selectedDay, cachedAcademicPeriod) != null)
+                        dayLoadFailures = if (saved.dayDataOn(selectedDay, calendar) != null)
                             it.dayLoadFailures - target
                         else it.dayLoadFailures + target
                     )
