@@ -174,6 +174,8 @@ internal class ScheduleLoadingStateTest {
         assertTrue(
             uiState(table, day = day, manualRefreshes = mapOf(key to thisWeek)).isScheduleLoading(day)
         )
+        assertTrue(uiState(table, day, manualRefreshes = mapOf(key to otherWeek)).shouldEnsureScheduleDay(day))
+        assertFalse(uiState(table, day, manualRefreshes = mapOf(key to thisWeek)).shouldEnsureScheduleDay(day))
         val otherWeekActive = uiState(table, day = day, dayLoads = mapOf(key to otherWeek))
         assertFalse(otherWeekActive.isScheduleLoading(day))
         assertFalse(otherWeekActive.shouldEnsureScheduleDay(day))

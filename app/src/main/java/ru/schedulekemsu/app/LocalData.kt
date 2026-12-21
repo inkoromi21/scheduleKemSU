@@ -409,6 +409,9 @@ internal class LocalData(
     suspend fun markDirectoryUpdated(catalog: Catalog, completedAt: Long) =
         sharedWrite { university.markDirectoryUpdated(catalog, completedAt) }
 
+    suspend fun completeDirectory(catalog: Catalog, ids: Set<Int>, completedAt: Long) =
+        sharedWrite { university.completeDirectory(catalog, ids, completedAt) }
+
     suspend fun relatedSchedules(name: String, kind: ScheduleKind, known: List<TimeTable>): List<Choice> =
         storageIO {
             val directory = university.directory(kind).map(ScheduleDirectoryEntry::choice)

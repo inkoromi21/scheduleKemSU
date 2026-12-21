@@ -14,6 +14,9 @@ internal interface UniversityStorage : Closeable {
     fun directoryUpdatedAt(catalog: Catalog): Long?
     fun markDirectoryUpdated(catalog: Catalog, completedAt: Long)
 
+    fun completeDirectory(catalog: Catalog, ids: Set<Int>, completedAt: Long) =
+        markDirectoryUpdated(catalog, completedAt)
+
     fun activePeriod(): AcademicPeriod?
     fun observePeriod(period: AcademicPeriod): AcademicPeriod
     fun observedWeeks(): Map<Int, ObservedAcademicWeek>

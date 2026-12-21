@@ -59,7 +59,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthPhase
-import ru.schedulekemsu.app.EiosAuthProblem
 import ru.schedulekemsu.app.ProfileRoute
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleNavHost
@@ -253,7 +252,7 @@ private fun ScheduleTopBar(
         EiosAuthPhase.RECOVERY_REQUIRED, EiosAuthPhase.CODE_REQUIRED ->
             null
         EiosAuthPhase.PASSWORD_REQUIRED -> "При обновлении расписания потребуется пароль ЭИОС."
-        else -> auth.problem?.message
+        else -> null
     }
     val back: (@Composable () -> Unit)? = if (state.section == ScheduleSection.OWN && state.scheduleHistory.size > 1) {
         {
@@ -395,9 +394,9 @@ private fun ScheduleContent(
     }
     val loadedContentReveal = rememberLoadingReveal(scheduleLoading)
     val refreshEnabled = !afterSemester && state.hasSession && !state.offline && !state.busy && !state.cacheClearing && !state.logoutPending &&
-        (if (refreshChoice == null) !state.personalSyncActive else !checkingCache && !loadingDay)
+        (if (refreshChoice == null) !state.personalSyncActive else !checkingCache)
     LaunchedEffect(
-        scheduleKey, state.scheduleVisit, selectedDay, state.offline, state.authorization,
+        scheduleKey, state.scheduleVisit, selectedDay, state.offline, state.authorization.phase.waitsForUser,
         state.cacheClearing, state.logoutPending, state.hasSession, state.section, state.scheduleSearchVisible,
         checkingCache, loadingDay, refreshing, dayLoadFailed, state.dayLoadFailures, state.dayLoads, schedule,
         state.academicPeriod, state.observedWeeks
@@ -455,7 +454,9 @@ private fun ScheduleContent(
                             val problem = if (state.offline) "Нет интернета. Расписание на эту дату не сохранено."
                                 else "Не удалось загрузить расписание на выбранную дату."
                             Text(
-                                state.message ?: problem,
+                                if (state.offline) state.scheduleVisit?.cacheReadWarning ?: problem else state.message ?: scheduleKey?.let {
+                                    state.dayMessages[ScheduleDayRequest(it, mondayOf(selectedDay))]
+                                } ?: problem,
                                 Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 color = if (state.offline) LocalKemsuColors.current.warning else MaterialTheme.colorScheme.error,
                                 style = KemsuText.Body
@@ -508,7 +509,7 @@ private fun ScheduleContent(
                     Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)) {
                         Text(
                             when {
-                                state.offline || state.authorization.problem == EiosAuthProblem.OFFLINE ->
+                                state.offline ->
                                     "Нет интернета. Сохранённого личного расписания нет."
                                 state.personalScheduleError != null -> state.personalScheduleError
                                 state.accountType == null -> "ЭИОС пока не сообщила тип аккаунта."
@@ -516,7 +517,7 @@ private fun ScheduleContent(
                             },
                             Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             color = when {
-                                state.offline || state.authorization.problem == EiosAuthProblem.OFFLINE ->
+                                state.offline ->
                                     LocalKemsuColors.current.warning
                                 state.personalScheduleError != null -> MaterialTheme.colorScheme.error
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -549,21 +550,17 @@ private fun ScheduleContent(
 private fun ScheduleStatus(state: ScheduleUiState) {
     val auth = state.authorization
     val key = state.refreshableSchedule?.key
-    val refreshing = key in state.manualRefreshes || state.personalSyncActive
+    val refreshing = key in state.manualRefreshes || (state.personalSyncActive && state.openedSchedule == null && key !in state.refreshErrors)
     val problem = when {
         auth.phase.canOpenRecovery -> null
         auth.phase == EiosAuthPhase.PASSWORD_REQUIRED ->
             "При обновлении расписания потребуется пароль ЭИОС."
         refreshing -> null
-        state.offline || auth.problem == EiosAuthProblem.OFFLINE ->
+        state.offline ->
             if (state.visibleSchedule == null) "Нет интернета. Сохранённого расписания нет."
             else "Нет интернета. Показаны сохранённые данные."
-        auth.problem == EiosAuthProblem.SERVICE_UNAVAILABLE && state.visibleSchedule == null ->
-            "ЭИОС временно недоступна."
-        auth.problem == EiosAuthProblem.SERVICE_UNAVAILABLE -> null
-        key in state.refreshErrors ->
-            if (state.visibleSchedule == null) "Не удалось загрузить расписание."
-            else "Не удалось обновить расписание. Показаны последние успешно полученные данные."
+        key != null && key in state.refreshErrors ->
+            state.refreshMessages[key] ?: "Не удалось обновить расписание."
         state.visibleSchedule == null -> "Расписание ещё не загружено."
         else -> null
     }
@@ -573,9 +570,8 @@ private fun ScheduleStatus(state: ScheduleUiState) {
 
     val colors = LocalKemsuColors.current
     val statusColor = when {
-        auth.phase == EiosAuthPhase.PASSWORD_REQUIRED || state.offline ||
-            auth.problem == EiosAuthProblem.OFFLINE -> colors.warning
-        key in state.refreshErrors || auth.problem == EiosAuthProblem.SERVICE_UNAVAILABLE ->
+        auth.phase == EiosAuthPhase.PASSWORD_REQUIRED || state.offline -> colors.warning
+        key in state.refreshErrors ->
             MaterialTheme.colorScheme.error
         else -> colors.ink
     }

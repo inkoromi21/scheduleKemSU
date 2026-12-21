@@ -22,5 +22,6 @@ internal fun ScheduleUiState.shouldEnsureScheduleDay(selectedDay: Int): Boolean 
         visibleSchedule?.dayDataOn(selectedDay, academicCalendar) != null
     ) return false
     val target = ScheduleDayRequest(key, mondayOf(selectedDay))
-    return target !in dayLoadFailures && key !in openingSchedules && key !in dayLoads && key !in manualRefreshes
+    return target !in dayLoadFailures && key !in openingSchedules && key !in dayLoads &&
+        manualRefreshes[key] != target
 }

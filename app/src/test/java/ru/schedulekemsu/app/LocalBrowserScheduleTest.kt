@@ -368,4 +368,55 @@ internal class LocalBrowserScheduleTest {
         assertNull(data?.weekNumber)
         assertNull(data?.parity)
     }
+
+    @Test
+    fun partialMatrixDoesNotConfirmMissingTeachingColumnsOrAnotherSemester() {
+        val table = browserSnapshot(semesterId = 1).table()
+        assertEquals(emptyList<Lesson>(), table.lessonsOn(week3Monday + 1, calendar))
+        assertNull(table.dayDataOn(week3Monday + 2, calendar))
+        val mismatched = browserSnapshot().copy(storedPeriodKey = "browser:${week3Monday + 7}").table()
+        assertNull(mismatched.dayDataOn(week3Monday, calendar))
+        assertNull(table.dayDataOn(week3Monday, calendar.copy(period = period.copy(key = "semester:2"))))
+    }
+
+    @Test
+    fun conflictingNumbersAndParityCannotFallBackToExplicitWeek() {
+        val table = browserSnapshot().table()
+        for (bad in listOf(
+            ObservedAcademicWeek(week3Monday + 1, 5, Week.ODD),
+            ObservedAcademicWeek(week3Monday + 1, 3, Week.EVEN)
+        )) {
+            val observations = listOf(ObservedAcademicWeek(week3Monday, 3, Week.ODD), bad, anchor)
+            val conflict = LocalAcademicCalendar(period, observations.associateBy { it.day })
+            assertNull(table.academicWeekOn(week3Monday, conflict))
+            assertNull(table.dayDataOn(week3Monday, conflict))
+        }
+    }
+
+    @Test
+    fun academicYearBoundaryRequiresEvidenceForSelectedWeek() {
+        val monday = day(2026, 12, 28)
+        val observation = ObservedAcademicWeek(monday, 18, Week.EVEN)
+        val bounded = LocalAcademicCalendar(
+            AcademicPeriod("semester:1", monday - 7, monday + 13, monday), mapOf(monday to observation)
+        )
+        val noMatrix = TimeTable(browserSnapshot().copy(kind = ScheduleKind.ROOM, body = json("{}")), emptyList())
+        for ((offset, number) in listOf(-7 to 17, 4 to 18, 7 to 19)) {
+            val selected = monday + offset
+            assertEquals(ObservedAcademicWeek(selected, number, if (number == 18) Week.EVEN else Week.ODD),
+                noMatrix.academicWeekOn(selected, bounded))
+        }
+        assertNull(noMatrix.academicWeekOn(monday - 8, bounded))
+        assertNull(noMatrix.academicWeekOn(monday + 14, bounded))
+        assertNull(noMatrix.academicWeekOn(monday + 7, bounded.copy(period = null)))
+        assertNull(noMatrix.academicWeekOn(monday, LocalAcademicCalendar(null, emptyMap())))
+    }
+
+    @Test
+    fun newestCompatibleMatrixWinsOverOlderExactWeek() {
+        val old = browserSnapshot().copy(receivedAt = 100).table()
+        val updated = browserSnapshot(referenceDay = week3Monday + 7, referenceWeek = 4, week = Week.EVEN)
+            .copy(receivedAt = 200).table().withPreviousPeriods(listOf(old))
+        assertEquals(200L, updated.dayDataOn(week3Monday, calendar)?.snapshot?.receivedAt)
+    }
 }

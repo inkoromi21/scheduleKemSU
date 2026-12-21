@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -12,7 +13,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.AccountType
-import ru.schedulekemsu.app.EiosRecoveryCodeRequired
+import ru.schedulekemsu.app.FailedOperation
+import ru.schedulekemsu.app.failureFor
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
@@ -29,7 +31,8 @@ internal class ProfileController(
     private val network: NetworkCoordinator,
     private val accountContext: () -> CoroutineContext,
     private val online: () -> Boolean,
-    private val screenStarted: () -> Boolean
+    private val screenStarted: () -> Boolean,
+    private val onAccountChanged: () -> Unit = {}
 ) {
     private class NetworkJob(val job: Job, val work: NetworkWork)
 
@@ -93,10 +96,10 @@ internal class ProfileController(
             }
         }
         if (repository.authorization.value.phase.waitsForUser) {
-            if (screen.value.profile == null) screen.update {
+            screen.update {
                 it.copy(
-                    profileMessage = repository.authorization.value.problem?.message ?: "Восстановите вход, чтобы загрузить данные профиля.",
-                    profileRetryable = true
+                    profileMessage = "Восстановите вход, чтобы загрузить данные профиля.",
+                    profileRetryable = false
                 )
             }
             return
@@ -108,7 +111,8 @@ internal class ProfileController(
         request = scope.launch(work + accountContext(), start = CoroutineStart.LAZY) {
             val stillCurrent = {
                 val current = repository.session
-                current?.login == account.login && current.role == account.role &&
+                synchronized(profileRequestLock) { profileRequest?.job === request } &&
+                    current?.login == account.login && current.role == account.role &&
                     current.teacherName == account.teacherName && !screen.value.logoutPending &&
                     !screen.value.cacheClearing
             }
@@ -116,11 +120,11 @@ internal class ProfileController(
             try {
                 val localProfile = repository.profileCache(stillCurrent)
                 if (!stillCurrent()) return@launch
-                val profileCache = localProfile?.profile
+                val profileCache = localProfile?.profile ?: screen.value.profile?.takeIf { screen.value.hasSameAccount(account) }
                 ProfileDiagnostics.log("profile_cache", "read_ok cached=${profileCache != null} photo_cached=${profileCache?.photo != null}")
                 if (!online()) {
                     ProfileDiagnostics.log("profile", "offline_skip")
-                    val hasLocalProfile = localProfile?.hasLocalData == true
+                    val hasLocalProfile = profileCache != null || localProfile?.hasLocalData == true
                     screen.update { if (stillCurrent()) it.copy(
                         profile = profileCache,
                         profileLoading = false,
@@ -137,10 +141,8 @@ internal class ProfileController(
                         profile = profileCache,
                         profileLoading = false,
                         profileCacheReading = false,
-                        profileMessage = if (profileCache == null)
-                            repository.authorization.value.problem?.message ?: "Восстановите вход, чтобы загрузить данные профиля."
-                        else it.profileMessage,
-                        profileRetryable = profileCache == null
+                        profileMessage = "Восстановите вход, чтобы загрузить данные профиля.",
+                        profileRetryable = false
                     ) else it }
                     return@launch
                 }
@@ -150,12 +152,11 @@ internal class ProfileController(
                         profile = profileCache,
                         profileLoading = false,
                         profileCacheReading = false,
-                        profileMessage = null,
-                        profileRetryable = false
+                        profileMessage = if (it.profileRetryable) it.profileMessage else null
                     ) else it }
                     return@launch
                 }
-                screen.update { it.copy(profileLoading = true, profileCacheReading = true, profileMessage = null, profileRetryable = false) }
+                screen.update { it.copy(profileLoading = true, profileCacheReading = true) }
                 screen.update { if (stillCurrent()) it.copy(profile = profileCache, profileCacheReading = false) else it }
                 val pending = buildSet {
                     add(ProfileRequest.IDENTITY)
@@ -174,9 +175,13 @@ internal class ProfileController(
                     onPart = { updated ->
                         if (!stillCurrent()) throw CancellationException()
                         ProfileDiagnostics.log("profile_cache", "saved photo_present=${updated.photo != null}")
+                        val session = repository.session ?: throw CancellationException()
+                        if (!screen.value.hasSameAccount(session) && !screen.value.resolvesStudent(session)) {
+                            onAccountChanged()
+                        }
                         screen.update {
                             if (!stillCurrent()) return@update it
-                            val current = if (updated.role == AccountType.STUDENT) it.withAccount(repository.session) else it
+                            val current = it.withAccount(session)
                             val parts = if (ProfileRequest.IDENTITY in current.pendingProfileParts) {
                                 val base = current.pendingProfileParts - ProfileRequest.OWN_GROUPS - ProfileRequest.EMPLOYEE_INFO
                                 when (updated.role) {
@@ -187,31 +192,26 @@ internal class ProfileController(
                             } else current.pendingProfileParts
                             val profile = if (applyProfileImmediately || !screenStarted() || profileCache == null) updated
                                 else current.profile
-                            current.copy(profile = profile, pendingProfileParts = parts, profileRetryable = false)
+                            current.copy(profile = profile, pendingProfileParts = parts)
                         }
                     }
                 )
+                if (stillCurrent()) screen.update { it.copy(profileMessage = null, profileRetryable = false) }
             } catch (cancelled: CancellationException) {
-                ProfileDiagnostics.log("profile", "cancelled")
                 throw cancelled
-            } catch (_: EiosRecoveryCodeRequired) {
-                // Recovery starts on a manual schedule refresh.
-                if (stillCurrent() && screen.value.profile == null) {
-                    screen.update { it.copy(
-                        profileMessage = repository.authorization.value.problem?.message
-                            ?: "Восстановите вход, чтобы загрузить данные профиля.",
-                        profileRetryable = true
-                    ) }
-                }
             } catch (error: Exception) {
-                ProfileDiagnostics.log("profile", "load_error=${ProfileDiagnostics.failure(error)}")
-                if (stillCurrent()) screen.update {
-                    val hasProfile = it.profile != null
-                    it.copy(
-                        profileMessage = if (hasProfile)
-                            "Не удалось полностью обновить профиль. Доступные сохранённые данные показаны ниже."
-                        else "Не удалось загрузить данные аккаунта.",
-                        profileRetryable = !hasProfile
+                coroutineContext.ensureActive()
+                if (!stillCurrent()) return@launch
+                val hasProfile = screen.value.profile != null || !screen.value.profileStudies.isNullOrEmpty()
+                val failure = error.failureFor(FailedOperation.PROFILE, hasProfile, repository.authorization.value.phase).record()
+                screen.update {
+                    if (!stillCurrent()) it else it.copy(
+                        profileMessage = when {
+                            failure.recovery != null -> "Восстановите вход, чтобы загрузить данные профиля."
+                            hasProfile -> "Не удалось полностью обновить профиль. Доступные сохранённые данные показаны ниже."
+                            else -> failure.message
+                        },
+                        profileRetryable = failure.recovery == null
                     )
                 }
             } finally {
@@ -219,7 +219,7 @@ internal class ProfileController(
                     screen.update {
                         it.copy(
                             profileLoading = false, profileCacheReading = false, pendingProfileParts = emptySet(),
-                            profile = repository.cachedProfile()
+                            profile = repository.cachedProfile() ?: it.profile
                         )
                     }
                 }

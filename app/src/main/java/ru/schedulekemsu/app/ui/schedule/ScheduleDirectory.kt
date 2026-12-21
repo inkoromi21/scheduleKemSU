@@ -51,7 +51,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
-import ru.schedulekemsu.app.EiosAuthProblem
 import ru.schedulekemsu.app.ScheduleDirectoryEntry
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleViewModel
@@ -145,7 +144,7 @@ internal fun ScheduleDirectory(
         results = withContext(Dispatchers.Default) { directoryMatches(directories, category, query) }
     }
 
-    val offline = state.offline || state.authorization.problem == EiosAuthProblem.OFFLINE
+    val offline = state.offline
     val hasEntries = !directories[category.catalog].isNullOrEmpty()
     val pending = category.catalog in state.directoryLoading && !hasEntries
     val failed = category.catalog in state.directoryErrors
@@ -241,7 +240,7 @@ internal fun ScheduleDirectory(
                     items(4, key = { "loading-" + it }) {
                         DirectoryEntrySkeleton(institute = category.catalog == Catalog.GROUPS)
                     }
-                } else if (needsAuth && !hasEntries && !offline) {
+                } else if (needsAuth && !offline) {
                     item(key = "authorization") {
                         DirectoryStatus(
                             "Обновите расписание, чтобы восстановить вход в ЭИОС.",
@@ -252,6 +251,7 @@ internal fun ScheduleDirectory(
                     item(key = "error") {
                         DirectoryStatus(
                             if (hasEntries) "Справочник обновлён не полностью" else "Не удалось загрузить справочник",
+                            state.directoryErrors[category.catalog],
                             titleColor = MaterialTheme.colorScheme.error,
                             onRetry = { model.retryDirectories(category) }
                         )

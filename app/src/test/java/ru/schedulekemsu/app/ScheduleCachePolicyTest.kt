@@ -51,4 +51,24 @@ internal class ScheduleCachePolicyTest : EiosApiTestSupport() {
         assertTrue(repository.shouldRefreshRelatedSchedule(relatedWithoutTimestamp))
         assertTrue(repository.shouldRefreshPersonalSchedule(listOf(personalWithoutTimestamp), force = true))
     }
+
+    @Test
+    fun reopeningUsesTtlOnlyForCoveredDaysAndLeavesGapsToDayLoader() {
+        val clock = FakeNetworkClock(1_000_000L)
+        val repository = ScheduleRepository(testApi { error("Unexpected request") },
+            policy = NetworkPolicy(relatedScheduleSyncInterval = 24.hours), clock = clock)
+        val monday = mondayOf(20801)
+        val snapshot = table(ScheduleKind.TEACHER, false, clock.epochMillis()).snapshot.copy(
+            referenceDay = monday, referenceWeek = 1, storedPeriodKey = "browser:$monday",
+            firstDay = monday, lastDay = monday + 6
+        )
+        val cached = TimeTable(snapshot, listOf(ScheduleDay("Пн", emptyList(), 1)))
+        val calendar = LocalAcademicCalendar(null, emptyMap())
+        assertFalse(repository.shouldRefreshOnOpen(cached, monday, calendar))
+        assertTrue(repository.shouldRefreshRelatedSchedule(cached, force = true))
+        clock.advanceBy(25.hours)
+        assertTrue(repository.shouldRefreshOnOpen(cached, monday, calendar))
+        assertFalse(repository.shouldRefreshOnOpen(cached, monday + 7, calendar))
+        assertFalse(repository.shouldRefreshOnOpen(cached, monday + 1, calendar))
+    }
 }

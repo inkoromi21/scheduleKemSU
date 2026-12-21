@@ -44,7 +44,9 @@ internal interface DirectoryDao {
         LEFT JOIN department d ON d.local_id = t.department_id
         LEFT JOIN institute i ON i.id = COALESCE(g.institute_id, d.institute_id)
         LEFT JOIN program p ON p.local_id = g.program_id
-        WHERE e.kind = :kind ORDER BY e.name_key, e.id
+        WHERE e.kind = :kind AND NOT EXISTS (
+            SELECT 1 FROM directory_refresh WHERE catalog = 'absent:' || e.kind || ':' || e.id
+        ) ORDER BY e.name_key, e.id
     """)
     fun directory(kind: String): List<DirectoryRow>
 
@@ -154,6 +156,9 @@ internal interface CalendarDao {
 
 @Dao
 internal interface SyncDao {
+    @Query("DELETE FROM directory_refresh WHERE catalog IN (:keys)")
+    fun forgetAbsences(keys: List<String>)
+
     @Upsert fun markDirectory(row: DirectoryRefreshEntity)
     @Upsert suspend fun saveProgress(row: SyncProgressEntity)
     @Upsert suspend fun saveFailure(row: ScheduleFailureEntity)

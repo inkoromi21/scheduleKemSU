@@ -56,6 +56,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.delay
 import ru.schedulekemsu.app.R
 import ru.schedulekemsu.app.ScheduleViewModel
+import ru.schedulekemsu.app.EiosAuthProblem
 import ru.schedulekemsu.app.ui.state.AuthUiState
 import ru.schedulekemsu.app.ui.design.KemsuButton
 import ru.schedulekemsu.app.ui.design.KemsuCard
@@ -117,8 +118,8 @@ internal fun LoginScreen(state: AuthUiState, model: ScheduleViewModel) {
                     hasLoginForm -> LoginForm(state.login, !state.busy, model::setLogin, model::login)
                     else -> LoginCodeForm(state, model::confirm, model::resendCode, model::cancelCode)
                 }
-                val problem = state.authorization.problem?.message
-                    ?.takeIf { !state.busy && hasLoginForm }
+                val problem = state.authorizationNotice
+                    ?.takeIf { !state.busy && hasLoginForm && state.message == null }
                 listOfNotNull(problem, state.message).distinct().forEach { AuthNotice(it) }
                 if (state.busy && state.ready) {
                     KemsuLoadingSkeleton()
@@ -249,7 +250,7 @@ internal fun LoginPasswordDialog(state: AuthUiState, submit: (String) -> Unit, c
             submit(entered)
         }
     }
-    val error = if (!state.busy) state.authorization.problem?.message ?: state.message else null
+    val error = if (!state.busy) state.message ?: state.authorizationNotice else null
     RecoveryDialog(
         title = "Введите актуальный пароль ЭИОС",
         onDismissRequest = close
@@ -339,7 +340,7 @@ internal fun LoginCodeForm(
         code = ""
         resend()
     }
-    val error = if (!state.busy) state.codeError ?: state.authorization.problem?.message else null
+    val error = if (!state.busy) state.codeError ?: state.authorizationNotice else null
     val authorization = state.authorization
     val deadline = authorization.resendAvailableAt
     var seconds by remember(deadline) { mutableLongStateOf(authorization.resendSecondsRemaining) }
@@ -414,3 +415,7 @@ internal fun LoginCodeForm(
         }
     }
 }
+
+
+private val AuthUiState.authorizationNotice: String?
+    get() = authorization.problem?.takeUnless { it == EiosAuthProblem.SERVICE_UNAVAILABLE }?.message

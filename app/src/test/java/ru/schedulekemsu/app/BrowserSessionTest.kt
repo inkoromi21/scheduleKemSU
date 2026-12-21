@@ -1,11 +1,24 @@
 package ru.schedulekemsu.app
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.flow.MutableStateFlow
+import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
+import ru.schedulekemsu.app.ui.state.ScheduleVisit
+import ru.schedulekemsu.app.ui.state.ScreenState
+import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
+import ru.schedulekemsu.app.ui.state.toScheduleUiState
+import ru.schedulekemsu.app.ui.state.withDayResult
+import ru.schedulekemsu.app.ui.state.withOpenedSchedule
 
 internal class BrowserSessionTest : EiosApiTestSupport() {
     private val schedule = "/api/schedule/integration/shedule"
@@ -178,6 +191,55 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
         "coupleEven":[],"coupleOdd":[]}]]}"""
 
     @Test
+    fun malformedGroupRefreshDoesNotTriggerRecoveryOrAutomaticReplay() = runBlocking {
+        var calls = 0
+        val today = kemerovoDay()
+        val repo = ScheduleRepository(testApi(browser = true) { request ->
+            when (request.url.encodedPath) {
+                groupSchedule -> request.reply(200, if (++calls == 2) """{"groupName":"Test"}""" else groupMatrix)
+                calendar -> request.reply(200, currentDayInfo(today))
+                else -> error("Unexpected request")
+            }
+        })
+        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+        val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+        suspend fun load() = repo.loadRequestedSchedule(choice, false, mondayOf(today))
+        val cached = load()
+        val error = runCatching { load() }.exceptionOrNull() as Exception
+        val failure = error.failureFor(FailedOperation.GROUP, true, repo.authorization.value.phase)
+        assertEquals(NetworkFailureKind.INVALID_RESPONSE, failure.category)
+        assertNull(failure.recovery)
+        assertTrue(failure.cached)
+        assertEquals(2, calls)
+        assertEquals(cached.days, load().days)
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun failedLocalReadStillAllowsNetworkDayAndClearsVisitWarning() = runBlocking {
+        val today = kemerovoDay()
+        val repo = ScheduleRepository(testApi(browser = true) { request ->
+            when (request.url.encodedPath) {
+                groupSchedule -> request.reply(200, groupMatrix)
+                calendar -> request.reply(200, currentDayInfo(today))
+                else -> error("Unexpected route")
+            }
+        })
+        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+        val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+        val day = mondayOf(today) + 21
+        val screen = MutableStateFlow(ScreenState(hasSession = true).withAccount(repo.session)
+            .withOpenedSchedule(choice, null, ScheduleVisit(1, day), emptyList()))
+        ScheduleOperations(screen).readOpeningCache({ true }) { throw java.io.IOException() }
+        assertNotNull(screen.value.scheduleVisit?.cacheReadWarning)
+        assertTrue(screen.value.toScheduleUiState().shouldEnsureScheduleDay(day))
+        val table = repo.loadRequestedSchedule(choice, false, day)
+        assertNotNull(table.dayDataOn(day, LocalAcademicCalendar(null, table.observedWeeks())))
+        val restored = screen.value.copy(schedule = table).withDayResult(ScheduleDayRequest(choice.key, mondayOf(day)), null)
+        assertNull(restored.scheduleVisit?.cacheReadWarning)
+    }
+
+    @Test
     fun initialGroupScheduleOutsideCurrentWeekLoadsMatrixAndSwitchesLocally() = runBlocking {
         val requests = mutableListOf<Pair<String, String>>()
         val today = kemerovoDay()
@@ -277,5 +339,43 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
         assertTrue(semester.tables.isEmpty())
         assertFalse(semester.complete)
         assertEquals(0, requests)
+    }
+
+    @Test
+    fun simultaneousReadersShareOnlyEquivalentRequestsAndWaiterCanCancel() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val queries = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val today = kemerovoDay()
+        val repo = ScheduleRepository(testApi(browser = true) { request ->
+            when (request.url.encodedPath) {
+                groupSchedule -> {
+                    queries.add(request.url.encodedQuery)
+                    entered.complete(Unit)
+                    release.await()
+                    request.reply(200, groupMatrix)
+                }
+                calendar -> request.reply(200, currentDayInfo(today))
+                else -> error("Unexpected route")
+            }
+        })
+        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+        suspend fun load(id: Int) = repo.loadRequestedSchedule(
+            Choice(id, "ПИ-251", ScheduleKind.GROUP), false, mondayOf(today)
+        )
+        withTimeout(10_000) {
+            val first = async { load(42) }
+            entered.await()
+            val cancelled = async(start = CoroutineStart.UNDISPATCHED) { load(42) }
+            val waiting = async(start = CoroutineStart.UNDISPATCHED) { load(42) }
+            cancelled.cancelAndJoin()
+            val other = async(start = CoroutineStart.UNDISPATCHED) { load(43) }
+            release.complete(Unit)
+            assertEquals(first.await().days, waiting.await().days)
+            assertEquals(43, other.await().choice.id)
+            assertEquals(listOf("groupId=42", "groupId=43"), queries.toList())
+            assertEquals(42, load(42).choice.id)
+            assertEquals(listOf("groupId=42", "groupId=43", "groupId=42"), queries.toList())
+        }
     }
 }

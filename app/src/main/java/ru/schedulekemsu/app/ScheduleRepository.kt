@@ -13,6 +13,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -49,6 +50,10 @@ internal class ScheduleRepository(
     private var profileCacheLogin: String? = null
     private var profileCache: UserProfile? = null
     val profileStudyChanges: Flow<Int> = local?.profileStudyChanges ?: emptyFlow()
+    private val directoryPause = api::paused
+    private val memoryUpdatedAt = ConcurrentHashMap<Catalog, Long>()
+    private data class FacultyPart(val entries: List<ScheduleDirectoryEntry>, val savedAt: Long)
+    private val pendingGroups = ConcurrentHashMap<Int, FacultyPart>()
     private val directoryLocks = mapOf(Catalog.GROUPS to Mutex(), Catalog.TEACHERS to Mutex())
     private val directoryCache = ConcurrentHashMap<ScheduleKind, List<ScheduleDirectoryEntry>>()
     private data class RequestKey(val epoch: Any, val method: String, val query: Map<String, Int>)
@@ -165,6 +170,12 @@ internal class ScheduleRepository(
             ttl = policy.relatedScheduleSyncInterval
         )
 
+    // Missing days belong to the DAY slot. A silent TTL refresh has no manual
+    // indicator, so starting it too would let the screen request the same day.
+    fun shouldRefreshOnOpen(table: TimeTable, day: Int, calendar: LocalAcademicCalendar): Boolean =
+        !table.snapshot.personal && table.dayDataOn(day, calendar) != null &&
+            shouldRefreshRelatedSchedule(table)
+
     suspend fun saveProfile(profile: UserProfile, stillCurrent: () -> Boolean = { true }) {
         val account = session ?: throw EiosSessionUnavailable()
         if (profile.role != account.role || !stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
@@ -210,6 +221,7 @@ internal class ScheduleRepository(
             onPart(result)
         }
         var incomplete = false
+        var firstFailure: Exception? = null
         suspend fun part(request: ProfileRequest, action: suspend () -> Unit) {
             currentCoroutineContext().ensureActive()
             if (!stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
@@ -218,6 +230,8 @@ internal class ScheduleRepository(
                 if (!stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
+                if (firstFailure == null) firstFailure = error
+                else if (firstFailure !== error) firstFailure?.addSuppressed(error)
                 ProfileDiagnostics.log(request.label, "part_error=${ProfileDiagnostics.failure(error)}")
                 when (error) {
                     is EiosAuthFailure -> {
@@ -348,7 +362,7 @@ internal class ScheduleRepository(
         }
         if (incomplete) {
             ProfileDiagnostics.log("profile", "load_partial")
-            throw EiosError("Не удалось полностью обновить профиль.")
+            throw EiosError("Не удалось полностью обновить профиль.").also { it.initCause(firstFailure) }
         }
         if (!stillCurrent() || !isSameProfile(account)) throw EiosSessionUnavailable()
         local?.markProfileUpdated(account.login, clock.epochMillis())
@@ -357,6 +371,9 @@ internal class ScheduleRepository(
     }
 
     private fun clearRepositoryCaches() {
+        directoryCache.clear()
+        memoryUpdatedAt.clear()
+        pendingGroups.clear()
         semesterCalendar = null
         ownGroups = emptyList()
         profileCache = null
@@ -401,8 +418,7 @@ internal class ScheduleRepository(
 
     suspend fun scheduleDirectory(kind: ScheduleKind): List<ScheduleDirectoryEntry> {
         val account = session ?: return emptyList()
-        val stored = local?.scheduleDirectory(kind).orEmpty()
-        val entries = stored.ifEmpty { directoryCache[kind].orEmpty() }
+        val entries = local?.scheduleDirectory(kind) ?: directoryCache[kind].orEmpty()
         return entries.takeIf { isSameProfile(account) }.orEmpty()
     }
 
@@ -470,7 +486,7 @@ internal class ScheduleRepository(
 
     suspend fun refreshSchedules(
         selected: Choice?,
-        onUnavailable: (Choice) -> Unit = {},
+        onUnavailable: (Choice, Exception) -> Unit = { _, _ -> },
         onTable: suspend (TimeTable) -> Unit = {},
         shouldContinue: () -> Boolean = { true }
     ): List<TimeTable> = withContext(ScheduleReadBatch()) {
@@ -513,14 +529,15 @@ internal class ScheduleRepository(
                     }
                 } catch (error: EiosRefreshFailure) {
                     throw error
-                } catch (_: EiosTransientFailure) {
-                    null
+                } catch (error: EiosTransientFailure) {
+                    if (isSameProfile(account)) onUnavailable(choice, error)
+                    continue
                 }
                 if (!isSameProfile(account)) break
                 if (table != null) {
                     onTable(table)
                     add(table)
-                } else onUnavailable(choice)
+                } else onUnavailable(choice, unconfirmedSchedule())
             }
         }
     }
@@ -529,7 +546,7 @@ internal class ScheduleRepository(
         cached: List<TimeTable>,
         stillCurrent: () -> Boolean,
         persist: suspend (List<TimeTable>, () -> Boolean) -> List<TimeTable>,
-        onUnavailable: (Choice) -> Unit = {},
+        onUnavailable: (Choice, Exception) -> Unit = { _, _ -> },
         onTable: suspend (TimeTable) -> Unit = {},
         onSemester: suspend (Choice) -> Unit = {}
     ): ScheduleSynchronization {
@@ -540,10 +557,10 @@ internal class ScheduleRepository(
         refreshSchedules(
             selected = null,
             shouldContinue = stillCurrent,
-            onUnavailable = { choice ->
+            onUnavailable = { choice, error ->
                 if (stillCurrent()) {
                     unavailable += choice.key
-                    onUnavailable(choice)
+                    onUnavailable(choice, error)
                 }
             },
             onTable = { table ->
@@ -641,12 +658,15 @@ internal class ScheduleRepository(
     suspend fun loadScheduleDirectory(
         catalog: Catalog,
         onFirstGroups: suspend () -> Unit = {},
-        force: Boolean = false
+        force: Boolean = false,
+        online: () -> Boolean = { true }
     ): Boolean {
+        val epoch = requestEpoch
         val lock = directoryLocks[catalog] ?: return false
         return lock.withLock {
-            val savedAt = local?.directoryUpdatedAt(catalog)
-            if (!force && freshness.directory(savedAt, clock.epochMillis())) {
+            val savedAt = if (local == null) memoryUpdatedAt[catalog] else local.directoryUpdatedAt(catalog)
+            val incomplete = catalog == Catalog.GROUPS && pendingGroups.isNotEmpty()
+            if (!force && !incomplete && freshness.directory(savedAt, clock.epochMillis())) {
                 if (BuildConfig.DEBUG) {
                     runCatching {
                         val count = catalog.kind?.let { kind ->
@@ -660,36 +680,31 @@ internal class ScheduleRepository(
                 }
                 return@withLock false
             }
-            when (catalog) {
-                Catalog.TEACHERS -> {
-                    val entries = catalog(Catalog.TEACHERS)
-                    directoryCache[ScheduleKind.TEACHER] = entries.map { ScheduleDirectoryEntry(it) }
-                }
-                Catalog.GROUPS -> {
-                    val faculties = catalog(Catalog.FACULTIES).distinctBy(Choice::id)
-                    val loaded = mutableListOf<Choice>()
-                    var published = false
-                    var complete = true
-                    for (batch in faculties.chunked(3)) {
-                        val groups = coroutineScope {
-                            batch.map { faculty ->
-                                async { scheduleOrNull { catalog(Catalog.GROUPS, faculty.id) } }
-                            }.awaitAll()
-                        }
-                        loaded += groups.filterNotNull().flatten()
-                        directoryCache[ScheduleKind.GROUP] =
-                            loaded.distinctBy(Choice::id).sortedBy(Choice::name).map { ScheduleDirectoryEntry(it) }
-                        if (groups.any { it == null }) complete = false
-                        if (!published && groups.any { !it.isNullOrEmpty() }) {
-                            published = true
-                            onFirstGroups()
-                        }
-                    }
-                    if (!complete) throw EiosError("Не удалось загрузить группы всех институтов.")
-                }
+            suspend fun checkOwner() {
+                currentCoroutineContext().ensureActive()
+                if (epoch !== requestEpoch || session == null) throw EiosSessionUnavailable()
+            }
+            suspend fun checkRequest() {
+                checkOwner()
+                if (!online()) throw EiosAuthFailure(EiosAuthProblem.OFFLINE)
+                if (authorization.value.phase.waitsForUser) throw EiosRecoveryCodeRequired()
+                directoryPause()?.let { throw it }
+            }
+            checkRequest()
+            val entries = when (catalog) {
+                Catalog.TEACHERS -> catalog(Catalog.TEACHERS).map { ScheduleDirectoryEntry(it) }
+                Catalog.GROUPS -> loadGroups(::checkRequest, onFirstGroups)
                 else -> return@withLock false
             }
-            local?.markDirectoryUpdated(catalog, clock.epochMillis())
+            checkOwner()
+            val completedAt = clock.epochMillis()
+            if (local != null) {
+                local.completeDirectory(catalog, entries.mapTo(mutableSetOf()) { it.choice.id }, completedAt)
+            } else {
+                directoryCache[requireNotNull(catalog.kind)] = entries
+                memoryUpdatedAt[catalog] = completedAt
+            }
+            if (catalog == Catalog.GROUPS) pendingGroups.clear()
 
             if (BuildConfig.DEBUG) {
                 runCatching {
@@ -704,6 +719,71 @@ internal class ScheduleRepository(
             }
             true
         }
+    }
+
+    // A deadline may interrupt a batch after a sibling has already committed its rows.
+    fun partialGroups(): List<ScheduleDirectoryEntry> = pendingGroups.values.flatMap { it.entries }
+
+    private suspend fun loadGroups(
+        checkRequest: suspend () -> Unit,
+        onFirstGroups: suspend () -> Unit
+    ): List<ScheduleDirectoryEntry> {
+        val faculties = catalog(Catalog.FACULTIES).distinctBy(Choice::id)
+        val now = clock.epochMillis()
+        val missing = faculties.filterNot { freshness.directory(pendingGroups[it.id]?.savedAt, now) }
+        var failure: EiosError? = null
+        var published = false
+        // Avoid queuing a third faculty behind a request that may deny access.
+        for (batch in missing.chunked(minOf(3, policy.maxConcurrentRequests))) {
+            checkRequest()
+            val errors = coroutineScope {
+                batch.map { faculty ->
+                    async {
+                        checkRequest()
+                        val groups = try {
+                            catalog(Catalog.GROUPS, faculty.id)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            if (!error.isLocalDirectoryFailure()) throw error
+                            return@async error
+                        }
+                        currentCoroutineContext().ensureActive()
+                        val rows = groups.map { ScheduleDirectoryEntry(it, faculty = faculty.name) }
+                        pendingGroups[faculty.id] = FacultyPart(rows, clock.epochMillis())
+                        if (local == null) synchronized(directoryCache) {
+                            val old = directoryCache[ScheduleKind.GROUP].orEmpty()
+                            directoryCache[ScheduleKind.GROUP] = (rows + old).distinctBy { it.choice.id }
+                        }
+                        null
+                    }
+                }.awaitAll()
+            }
+            for (error in errors.filterNotNull()) {
+                if (failure == null) {
+                    failure = EiosError("Не удалось загрузить группы всех институтов.")
+                    failure.initCause(error)
+                } else failure.addSuppressed(error)
+            }
+            if (!published && batch.any { pendingGroups[it.id]?.entries?.isNotEmpty() == true }) {
+                published = true
+                onFirstGroups()
+            }
+        }
+        if (failure != null) throw failure
+        return faculties.flatMap { faculty ->
+            pendingGroups.getValue(faculty.id).entries.map { it.copy(faculty = faculty.name) }
+        }.distinctBy { it.choice.id }.sortedBy { it.choice.name }
+    }
+
+    private fun Exception.isLocalDirectoryFailure(): Boolean {
+        if (this is NetworkPaused || this is EiosRefreshFailure || directoryPause() != null) return false
+        if (this is SerializationException) return true
+        if (this is EiosInvalidResponse && http == null) return true
+        if (this !is EiosError || this is EiosConnectionSecurityFailure) return false
+        if (this is EiosSessionUnavailable && this !is EiosTransientFailure) return false
+        val status = http?.status ?: return NetworkFailure.classify(this).kind == NetworkFailureKind.TIMEOUT
+        return status in 200..299 || status in setOf(400, 404, 408, 422) || status in 500..599
     }
 
     private suspend fun <T> scheduleOrNull(action: suspend () -> T): T? = action()
@@ -896,7 +976,7 @@ internal class ScheduleRepository(
         return calendar.copy(period = saved?.takeIf { it.key == calendar.periodKey }).also { semesterCalendar = it }
     }
 
-    private fun unconfirmedSchedule() = EiosError("Это расписание пока недоступно через ЭИОС.")
+    private fun unconfirmedSchedule() = UnconfirmedSchedule()
 
     private suspend fun browserCalendarWeek(today: Int, account: Session): ObservedAcademicWeek? {
         val observations = local?.observedAcademicWeeks().orEmpty()

@@ -34,5 +34,6 @@ internal fun ScreenState.withOpenedSchedule(
     scheduleVisit = visit,
     scheduleHistory = history,
     scheduleSearchVisible = false,
+    dayMessages = dayMessages.filterKeys { it.key != choice.key },
     dayLoadFailures = dayLoadFailures.filterNot { failure -> failure.key == choice.key }.toSet()
 )

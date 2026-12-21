@@ -15,6 +15,7 @@ import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UserProfile
+import ru.schedulekemsu.app.dayDataOn
 import ru.schedulekemsu.app.matchesTeacher
 import ru.schedulekemsu.app.ui.design.AppThemeMode
 import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
@@ -24,7 +25,7 @@ internal enum class ScheduleSection(val title: String) {
     PROFILE("Профиль")
 }
 
-internal data class ScheduleVisit(val id: Long, val selectedDay: Int?)
+internal data class ScheduleVisit(val id: Long, val selectedDay: Int?, val cacheReadWarning: String? = null)
 
 internal data class ScheduleDayRequest(val key: Pair<ScheduleKind, Int>, val weekStart: Int)
 
@@ -51,6 +52,7 @@ internal data class ScreenState(
     val login: String = "",
     val pendingLogin: String? = null,
     val hasSession: Boolean = false,
+    val accountLogin: String? = null,
     val accountType: AccountType? = null,
     val teacherName: String? = null,
     val section: ScheduleSection = ScheduleSection.OWN,
@@ -69,6 +71,7 @@ internal data class ScreenState(
     val codeExpired: Boolean = false,
     val preparingSchedule: Boolean = false,
     val personalSyncActive: Boolean = false,
+    val personalSyncOwner: Any? = null,
     val personalScheduleError: String? = null,
     val openedSchedule: Choice? = null,
     val scheduleVisit: ScheduleVisit? = null,
@@ -78,6 +81,8 @@ internal data class ScreenState(
     val directoryErrors: Map<Catalog, String> = emptyMap(),
     val academicPeriod: AcademicPeriod? = null,
     val observedWeeks: Map<Int, ObservedAcademicWeek> = emptyMap(),
+    val refreshMessages: Map<Pair<ScheduleKind, Int>, String> = emptyMap(),
+    val dayMessages: Map<ScheduleDayRequest, String> = emptyMap(),
     val refreshErrors: Set<Pair<ScheduleKind, Int>> = emptySet(),
     val manualRefreshes: Map<Pair<ScheduleKind, Int>, ScheduleDayRequest> = emptyMap(),
     val openingSchedules: Set<Pair<ScheduleKind, Int>> = emptySet(),
@@ -126,13 +131,30 @@ internal data class ScreenState(
                 it.snapshot.personal && it.choice.kind == ScheduleKind.GROUP
         }
 
+    fun hasSameAccount(session: Session?): Boolean =
+        accountLogin == session?.login && accountType == session?.role && teacherName == session?.teacherName
+
+    fun resolvesStudent(session: Session?): Boolean =
+        session != null && accountLogin == session.login && accountType == null &&
+            session.role == AccountType.STUDENT && teacherName == session.teacherName
+
     fun withAccount(session: Session?): ScreenState {
-        if (accountType == session?.role && teacherName == session?.teacherName) return this
+        if (hasSameAccount(session)) return this
+        // A legacy session can acquire its student role during the first successful sync.
+        if (resolvesStudent(session)) return copy(accountType = AccountType.STUDENT)
         return copy(
+            accountLogin = session?.login,
+            subgroupWrites = emptySet(), subgroupMessage = null,
+            saved = emptyList(), partialScheduleUpdate = false, academicPeriod = null, observedWeeks = emptyMap(),
             accountType = session?.role, teacherName = session?.teacherName,
             profileStudies = null, profileStudiesLoading = false,
             schedule = null, openedSchedule = null, scheduleVisit = null, scheduleHistory = emptyList(),
-            refreshErrors = emptySet(), dayLoadFailures = emptySet()
+            refreshMessages = emptyMap(), dayMessages = emptyMap(),
+            directoryErrors = emptyMap(), profileMessage = null, profileRetryable = false,
+            message = null, codeError = null,
+            refreshErrors = emptySet(), dayLoadFailures = emptySet(),
+            manualRefreshes = emptyMap(), dayLoads = emptyMap(), openingSchedules = emptySet(),
+            personalSyncActive = false, personalSyncOwner = null, personalScheduleError = null
         )
     }
 
@@ -195,3 +217,58 @@ internal fun ScreenState.withScheduleRefreshFinished(
     manualRefreshes = if (dayRequest == null || manualRefreshes[key] == dayRequest) manualRefreshes - key else manualRefreshes,
     dayLoads = if (dayRequest != null && dayLoads[key] == dayRequest) dayLoads - key else dayLoads
 )
+
+internal enum class ScheduleRefreshSlot { MANUAL, DAY }
+
+internal data class ScheduleRefreshSlotKey(
+    val scheduleKey: Pair<ScheduleKind, Int>,
+    val slot: ScheduleRefreshSlot
+)
+
+internal fun ScreenState.withScheduleRefreshSlotStarted(
+    key: Pair<ScheduleKind, Int>,
+    target: ScheduleDayRequest,
+    slot: ScheduleRefreshSlot,
+    userRequested: Boolean
+): ScreenState = when (slot) {
+    ScheduleRefreshSlot.MANUAL -> copy(
+        manualRefreshes = if (userRequested) manualRefreshes + (key to target) else manualRefreshes - key
+    )
+    ScheduleRefreshSlot.DAY -> copy(
+        dayLoads = dayLoads + (key to target),
+        dayLoadFailures = dayLoadFailures - target
+    )
+}
+
+internal fun ScreenState.withScheduleRefreshFinished(
+    key: Pair<ScheduleKind, Int>,
+    target: ScheduleDayRequest,
+    slot: ScheduleRefreshSlot
+): ScreenState = when (slot) {
+    ScheduleRefreshSlot.MANUAL -> if (manualRefreshes[key] == target) copy(manualRefreshes = manualRefreshes - key) else this
+    ScheduleRefreshSlot.DAY -> if (dayLoads[key] == target) copy(dayLoads = dayLoads - key) else this
+}
+
+internal fun ScreenState.withPersonalSyncFinished(owner: Any): ScreenState =
+    if (personalSyncOwner !== owner) this
+    else copy(personalSyncActive = false, personalSyncOwner = null)
+
+internal fun ScreenState.withRefreshWarning(key: Pair<ScheduleKind, Int>, warning: String?): ScreenState =
+    if (warning == null) copy(refreshErrors = refreshErrors - key, refreshMessages = refreshMessages - key)
+    else copy(refreshErrors = refreshErrors + key, refreshMessages = refreshMessages + (key to warning))
+
+internal fun ScreenState.withDayResult(target: ScheduleDayRequest, warning: String?): ScreenState =
+    if (warning == null) copy(
+        dayLoadFailures = dayLoadFailures - target, dayMessages = dayMessages - target,
+        scheduleVisit = if (openedSchedule?.key == target.key) scheduleVisit?.copy(cacheReadWarning = null) else scheduleVisit
+    )
+    else copy(dayLoadFailures = dayLoadFailures + target, dayMessages = dayMessages + (target to warning))
+
+internal fun ScreenState.withScheduleFailure(
+    target: ScheduleDayRequest, selectedDay: Int, slot: ScheduleRefreshSlot, warning: String
+): ScreenState = when {
+    refreshableSchedule?.key != target.key -> this
+    visibleSchedule?.dayDataOn(selectedDay, academicCalendar) == null -> withDayResult(target, warning)
+    slot == ScheduleRefreshSlot.MANUAL -> withRefreshWarning(target.key, warning)
+    else -> this
+}

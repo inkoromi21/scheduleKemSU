@@ -438,7 +438,7 @@ internal class EiosApi(
                         "KemsuCheck",
                         "REFRESH reason=$reason " +
                             "success=${json?.flag("success")} " +
-                            "fields=${json?.keys?.sorted()}"
+                            diagnosticSummary(json)
                     )
                 }
             }
@@ -448,39 +448,6 @@ internal class EiosApi(
                     "/api/schedule/integration/shedule",
                     "/api/person-area-user-info"
                 )) {
-                val fields = linkedSetOf<String>()
-
-                fun scan(
-                    path: String,
-                    value: kotlinx.serialization.json.JsonElement?,
-                    depth: Int
-                ) {
-                    if (depth > 10 || fields.size >= 150) return
-
-                    when (value) {
-                        is kotlinx.serialization.json.JsonObject -> {
-                            fields.add("$path: object")
-                            value.forEach { (key, item) ->
-                                if (key.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,63}"))) {
-                                    scan("$path.$key", item, depth + 1)
-                                }
-                            }
-                        }
-                        is kotlinx.serialization.json.JsonArray -> {
-                            fields.add("$path: array")
-                            value.take(50).forEach {
-                                scan("$path[]", it, depth + 1)
-                            }
-                        }
-                        null, kotlinx.serialization.json.JsonNull ->
-                            fields.add("$path: null")
-                        is kotlinx.serialization.json.JsonPrimitive ->
-                            fields.add("$path: primitive")
-                    }
-                }
-
-                scan("root", json, 0)
-
                 val success = (
                     json?.get("success")
                         as? kotlinx.serialization.json.JsonPrimitive
@@ -496,7 +463,7 @@ internal class EiosApi(
                         }
                 )
 
-                fields.forEach {
+                diagnosticShape(json).forEach {
                     android.util.Log.d("KemsuJsonShape", it)
                 }
             }
@@ -652,4 +619,52 @@ private class EiosCookies(private val origin: HttpUrl, saved: List<String>) {
         val now = System.currentTimeMillis()
         cookies.values.removeAll { it.expiresAt <= now }
     }
+}
+
+private val diagnosticFields = setOf(
+    "success", "message", "error", "result", "data", "items", "groups", "lessons",
+    "days", "weeks", "schedule", "shedule", "teacherList", "groupList", "profile",
+    "table", "weekTypeList", "weekDayList", "coupleList", "coupleOdd", "coupleEven"
+)
+
+internal fun diagnosticSummary(json: kotlinx.serialization.json.JsonObject?): String {
+    if (json == null) return "fields=missing"
+    val known = diagnosticFields.filter(json::containsKey)
+    return "fields=$known unknown=${json.size - known.size}"
+}
+
+internal fun diagnosticShape(json: kotlinx.serialization.json.JsonObject?): Set<String> {
+    val fields = linkedSetOf<String>()
+
+    fun scan(
+        path: String,
+        value: kotlinx.serialization.json.JsonElement?,
+        depth: Int
+    ) {
+        if (depth > 10 || fields.size >= 150) return
+
+        when (value) {
+            is kotlinx.serialization.json.JsonObject -> {
+                fields.add("$path: object ${diagnosticSummary(value)}")
+                value.forEach { (key, item) ->
+                    if (key in diagnosticFields) {
+                        scan("$path.$key", item, depth + 1)
+                    }
+                }
+            }
+            is kotlinx.serialization.json.JsonArray -> {
+                fields.add("$path: array")
+                value.take(50).forEach {
+                    scan("$path[]", it, depth + 1)
+                }
+            }
+            null, kotlinx.serialization.json.JsonNull ->
+                fields.add("$path: null")
+            is kotlinx.serialization.json.JsonPrimitive ->
+                fields.add("$path: primitive")
+        }
+    }
+
+    scan("root", json, 0)
+    return fields
 }

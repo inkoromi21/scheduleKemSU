@@ -73,6 +73,9 @@ internal class RoomUniversityStorage(private val db: UniversityRoomDatabase) : U
                 DirectoryEntryEntity(requireNotNull(choice.kind).name, choice.id, choice.name,
                     nameKey(choice.name))
             })
+            if (catalog == Catalog.GROUPS || catalog == Catalog.TEACHERS) {
+                reveal(catalog, entries.map { it.choice.id })
+            }
             val institutes = mutableSetOf<Int>()
             fun ensure(id: Int?) {
                 if (id != null && institutes.add(id)) directory.ensureInstitute(id)
@@ -122,6 +125,27 @@ internal class RoomUniversityStorage(private val db: UniversityRoomDatabase) : U
 
     override fun markDirectoryUpdated(catalog: Catalog, completedAt: Long) =
         db.sync().markDirectory(DirectoryRefreshEntity(catalog.name, completedAt))
+
+    // A schedule can still reference an owner removed from the search directory.
+    private fun absence(catalog: Catalog, id: Int) = "absent:${requireNotNull(catalog.kind).name}:$id"
+
+    private fun reveal(catalog: Catalog, ids: List<Int>) {
+        ids.chunked(500).forEach { batch ->
+            db.sync().forgetAbsences(batch.map { absence(catalog, it) })
+        }
+    }
+
+    override fun completeDirectory(catalog: Catalog, ids: Set<Int>, completedAt: Long) {
+        transaction {
+            reveal(catalog, ids.toList())
+            for (row in directory.choices(requireNotNull(catalog.kind).name)) {
+                if (row.id !in ids) {
+                    db.sync().markDirectory(DirectoryRefreshEntity(absence(catalog, row.id), completedAt))
+                }
+            }
+            markDirectoryUpdated(catalog, completedAt)
+        }
+    }
 
     override fun observedWeeks() = calendar.observations().associate { row ->
         row.day to ObservedAcademicWeek(row.day, row.number, row.parity?.let(Week::valueOf))
