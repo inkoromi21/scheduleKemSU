@@ -47,6 +47,7 @@ internal abstract class EiosApiTestSupport {
         offline: Boolean = false,
         browser: Boolean = false,
         coordinator: NetworkCoordinator = NetworkCoordinator(),
+        diagnosticLog: (String, String) -> Unit = ::androidEiosLog,
         responder: suspend (Request) -> Response
     ): EiosApi {
         val base = origin.toHttpUrl()
@@ -73,7 +74,8 @@ internal abstract class EiosApiTestSupport {
                 }
             }
         }
-        return EiosApi("15", version, base, client, photoLog = {}, coordinator = coordinator, browser = browser) { offline }
+        return EiosApi("15", version, base, client, photoLog = {}, coordinator = coordinator,
+            browser = browser, diagnosticLog = diagnosticLog) { offline }
             .also { apis += it }
     }
 

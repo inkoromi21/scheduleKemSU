@@ -81,16 +81,17 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
                 else -> error("Unexpected route")
             }
         }
-        val original = ScheduleRepository(api)
+        val clock = FakeNetworkClock(1_797_397_200_000L) // 16.12.2026, 12:00 в Кемерове
+        val original = ScheduleRepository(api, clock = clock)
         assertNull(original.login("test", "fixture"))
         val saved = original.confirm("test", "012345", "fixture")
         assertEquals(AccountType.STUDENT, saved.role)
-        val restored = ScheduleRepository(api)
+        val restored = ScheduleRepository(api, clock = clock)
         restored.session = saved
         restored.restoreSession()
         val table = restored.refreshSchedules(null).single()
         assertTrue(table.snapshot.personal)
-        val day = kemerovoDay()
+        val day = kemerovoDay(clock.epochMillis())
         val period = AcademicPeriod("cached", day - 10, day + 10, day)
         assertSame(table, table.tableOn(day, period))
         assertNull(table.tableOn(day + 7, period))

@@ -58,12 +58,16 @@ internal class EiosApi(
     version: String,
     private val baseUrl: HttpUrl,
     client: HttpClient? = null,
-    private val photoLog: (String) -> Unit = { ProfileDiagnostics.log("photo_download", it) },
+    photoLog: (String) -> Unit = { ProfileDiagnostics.log("photo_download", it) },
     private val coordinator: NetworkCoordinator = NetworkCoordinator(),
     systemUserAgent: (() -> String?)? = null,
     val browser: Boolean = false,
+    private val diagnosticLog: (String, String) -> Unit = ::androidEiosLog,
     private val isOffline: () -> Boolean = { false }
 ) {
+    private val photoLogger = photoLog
+    private fun photoLog(event: String) = safelyLogEios { photoLogger(event) }
+
     fun paused() = coordinator.paused()
 
     private val identity = EiosClientIdentity(androidVersion, version, systemUserAgent)
@@ -411,62 +415,7 @@ internal class EiosApi(
             }
             val json = response.text?.let { parseJson(it, diagnostic) }
 
-            if (BuildConfig.DEBUG &&
-                url.encodedPath == "/api/security/auth/refresh-token"
-            ) {
-                val message = (
-                    json?.text("message") ?: json?.text("error") ?: ""
-                ).lowercase()
-
-                val reason = when {
-                    message.contains("истек") ||
-                        message.contains("expired") -> "expired"
-                    message.contains("cookie") -> "cookie"
-                    message.contains("токен") ||
-                        message.contains("token") -> "token"
-                    message.contains("параметр") ||
-                        message.contains("required") -> "parameter"
-                    message.contains("сесс") ||
-                        message.contains("session") -> "session"
-                    message.contains("доступ") -> "access"
-                    message.isBlank() -> "empty"
-                    else -> "unknown"
-                }
-
-                runCatching {
-                    android.util.Log.d(
-                        "KemsuCheck",
-                        "REFRESH reason=$reason " +
-                            "success=${json?.flag("success")} " +
-                            diagnosticSummary(json)
-                    )
-                }
-            }
-
-
-            if (BuildConfig.DEBUG && url.encodedPath in setOf(
-                    "/api/schedule/integration/shedule",
-                    "/api/person-area-user-info"
-                )) {
-                val success = (
-                    json?.get("success")
-                        as? kotlinx.serialization.json.JsonPrimitive
-                    )?.content
-
-                android.util.Log.d(
-                    "KemsuJsonShape",
-                    "ROUTE ${url.encodedPath} success=" +
-                        when (success) {
-                            "true" -> "true"
-                            "false" -> "false"
-                            else -> "unknown"
-                        }
-                )
-
-                diagnosticShape(json).forEach {
-                    android.util.Log.d("KemsuJsonShape", it)
-                }
-            }
+            if (BuildConfig.DEBUG) safelyLogEios { logResponse(url.encodedPath, json) }
 
             if (browser && method == HttpMethod.Get) {
                 val message = json?.text("message")?.trim()
@@ -488,6 +437,57 @@ internal class EiosApi(
                 if (error is IOException) ProfileDiagnostics.logTlsFailure(it.label, error)
             }
             throw error
+        }
+    }
+
+    private fun logResponse(path: String, json: JsonObject?) {
+        if (path == "/api/security/auth/refresh-token") {
+            val message = (
+                json?.text("message") ?: json?.text("error") ?: ""
+            ).lowercase()
+
+            val reason = when {
+                message.contains("истек") ||
+                    message.contains("expired") -> "expired"
+                message.contains("cookie") -> "cookie"
+                message.contains("токен") ||
+                    message.contains("token") -> "token"
+                message.contains("параметр") ||
+                    message.contains("required") -> "parameter"
+                message.contains("сесс") ||
+                    message.contains("session") -> "session"
+                message.contains("доступ") -> "access"
+                message.isBlank() -> "empty"
+                else -> "unknown"
+            }
+
+            diagnosticLog(
+                "KemsuCheck",
+                "REFRESH reason=$reason " +
+                    "success=${json?.flag("success")} " +
+                    diagnosticSummary(json)
+            )
+        }
+
+        if (path == OWN_SCHEDULE || path == WEB_PROFILE) {
+            val success = (
+                json?.get("success")
+                    as? kotlinx.serialization.json.JsonPrimitive
+                )?.content
+
+            diagnosticLog(
+                "KemsuJsonShape",
+                "ROUTE $path success=" +
+                    when (success) {
+                        "true" -> "true"
+                        "false" -> "false"
+                        else -> "unknown"
+                    }
+            )
+
+            diagnosticShape(json).forEach {
+                diagnosticLog("KemsuJsonShape", it)
+            }
         }
     }
 

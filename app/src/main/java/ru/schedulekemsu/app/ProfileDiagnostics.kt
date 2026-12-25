@@ -1,6 +1,7 @@
 package ru.schedulekemsu.app
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
@@ -23,6 +24,21 @@ import javax.net.ssl.SSLProtocolException
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
+// Only diagnostic formatting and output belong here. Keep transport and parsing outside.
+internal fun safelyLogEios(block: () -> Unit) {
+    try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // A failed logger must not change the result or trigger another log attempt.
+    }
+}
+
+internal fun androidEiosLog(tag: String, message: String) {
+    Log.d(tag, message)
+}
+
 internal enum class ProfileRequest(val label: String, val path: String) {
     IDENTITY("identity", EiosSessionManager.PROFILE),
     OWN_GROUPS("own_groups", "/api/schedule/integration/${Catalog.OWN.method}"),
@@ -40,7 +56,7 @@ internal object ProfileDiagnostics : AbstractCoroutineContextElement(Key) {
 
     // Log only fixed labels, numeric diagnostic values and field presence.
     fun log(stage: String, event: String) {
-        if (BuildConfig.DEBUG) Log.d("KemsuProfile", "$stage $event")
+        if (BuildConfig.DEBUG) safelyLogEios { androidEiosLog("KemsuProfile", "$stage $event") }
     }
 
     fun logStudyYears(groups: List<OwnGroup>) {

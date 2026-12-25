@@ -13,6 +13,11 @@ internal class EiosLoginDiagnostics(
         val request = chain.request()
         val response = chain.proceed(request)
         if (!BuildConfig.DEBUG || request.url.host != "api-next.kemsu.ru") return response
+        safelyLogEios { logResponse(request, response) }
+        return response
+    }
+
+    private fun logResponse(request: okhttp3.Request, response: Response) {
         val route = when (request.url.encodedPath) {
             "/api/security/auth/auth" -> "/api/security/auth/auth"
             "/api/schedule/integration/groupSchedule",
@@ -27,7 +32,7 @@ internal class EiosLoginDiagnostics(
             "/api/auth-by-code" -> "/api/auth-by-code"
             "/api/refresh-token" -> "/api/refresh-token"
             "/api/security/users" -> "/api/security/users"
-            else -> if (response.code == 403) "other" else return response
+            else -> if (response.code == 403) "other" else return
         }
         val values = request.headers.values("User-Agent")
         val ua = values.singleOrNull().orEmpty()
@@ -72,6 +77,5 @@ internal class EiosLoginDiagnostics(
         emit("$method $route status=${response.code} source=$source ua=$kind count=${values.size} " +
             "matches=${values == listOf(identity.userAgent)} type=$type server=$product present=$flags " +
             "protocol=${response.protocol}")
-        return response
     }
 }
