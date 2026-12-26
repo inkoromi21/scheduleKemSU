@@ -19,7 +19,10 @@ import ru.schedulekemsu.app.ui.design.ScheduleAppTheme
 import ru.schedulekemsu.app.ui.schedule.ScheduleScreen
 
 class MainActivity : ComponentActivity() {
-    private val model by lazy { ViewModelProvider(this)[ScheduleViewModel::class.java] }
+  private val model by lazy {
+    val factory = (application as KemsuApplication).appContainer.scheduleViewModelFactory
+    ViewModelProvider(this, factory)[ScheduleViewModel::class.java]
+  }
     private var resumed by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {

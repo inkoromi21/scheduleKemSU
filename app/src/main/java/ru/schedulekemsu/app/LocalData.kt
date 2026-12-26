@@ -469,6 +469,8 @@ internal class LocalData(
     }
 
     private val accountSchedulesJson = Json { ignoreUnknownKeys = true }
+  private val sessionJson = Json
+  private val legacySessionJson = Json { ignoreUnknownKeys = true }
 
     private fun readAccountSchedules(login: String): AccountSchedules {
         if (!scheduleFile.exists()) return AccountSchedules(login)
@@ -620,7 +622,8 @@ internal class LocalData(
             throw InvalidSession()
         }
         return try {
-            Json { ignoreUnknownKeys = offset == 0 }.decodeFromString<Session>(plaintext.decodeToString())
+      val decoder = if (offset == 0) legacySessionJson else sessionJson
+      decoder.decodeFromString<Session>(plaintext.decodeToString())
                 .also { if (it.login.isBlank()) throw InvalidSession() }
         } catch (_: SerializationException) {
             throw InvalidSession()

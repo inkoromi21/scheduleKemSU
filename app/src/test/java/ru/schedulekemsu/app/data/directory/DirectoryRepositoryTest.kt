@@ -33,6 +33,7 @@ import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleRepository as LegacyScheduleRepository
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
@@ -593,14 +594,21 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
         requestGate.resetScope()
       },
     )
+    val localSessionRestorer = LocalSessionRestorer(
+      authRepository = authRepository,
+      authorizedClient = authorizedClient,
+      profileRepository = profileRepository,
+      scheduleRepository = scheduleRepository,
+      settingsRepository = settingsRepository,
+    )
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
-      authorizedClient = authorizedClient,
       scheduleRepository = scheduleRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
       settingsRepository = settingsRepository,
+      localSessionRestorer = localSessionRestorer,
     )
     authRepository.session = Session(
       login = "student-1",

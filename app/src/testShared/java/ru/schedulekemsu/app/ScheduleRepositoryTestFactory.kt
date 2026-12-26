@@ -2,6 +2,7 @@ package ru.schedulekemsu.app
 
 import kotlin.time.TimeSource
 import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
@@ -80,15 +81,21 @@ internal fun scheduleRepository(
       requestGate.resetScope()
     },
   )
+  val localSessionRestorer = LocalSessionRestorer(
+    authRepository = authRepository,
+    authorizedClient = authorizedClient,
+    profileRepository = profileRepository,
+    scheduleRepository = domainScheduleRepository,
+    settingsRepository = settingsRepository,
+  )
   val facade = ScheduleRepository(
     api = api,
     authRepository = authRepository,
-    authorizedClient = authorizedClient,
     scheduleRepository = domainScheduleRepository,
     profileRepository = profileRepository,
     directoryRepository = directoryRepository,
     settingsRepository = settingsRepository,
-    local = local,
+    localSessionRestorer = localSessionRestorer,
   )
   authRepository.addSessionChangeListener(requestGate::onSessionChanged)
   authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)

@@ -738,14 +738,21 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
         requestGate.resetScope()
       },
     )
+    val localSessionRestorer = LocalSessionRestorer(
+      authRepository = authRepository,
+      authorizedClient = authorizedClient,
+      profileRepository = profileRepository,
+      scheduleRepository = scheduleRepository,
+      settingsRepository = settingsRepository,
+    )
     val facade = ScheduleRepository(
       api = api,
       authRepository = authRepository,
-      authorizedClient = authorizedClient,
       scheduleRepository = scheduleRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
       settingsRepository = settingsRepository,
+      localSessionRestorer = localSessionRestorer,
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)

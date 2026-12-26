@@ -36,6 +36,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Cookie
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.ProtocolException
@@ -65,6 +66,29 @@ internal class EiosApi(
     private val diagnosticLog: (String, String) -> Unit = ::androidEiosLog,
     private val isOffline: () -> Boolean = { false }
 ) {
+  constructor(
+    androidVersion: String,
+    version: String,
+    baseUrl: String,
+    client: HttpClient? = null,
+    photoLog: (String) -> Unit = { ProfileDiagnostics.log("photo_download", it) },
+    coordinator: NetworkCoordinator = NetworkCoordinator(),
+    systemUserAgent: (() -> String?)? = null,
+    browser: Boolean = false,
+    diagnosticLog: (String, String) -> Unit = ::androidEiosLog,
+    isOffline: () -> Boolean = { false },
+  ) : this(
+    androidVersion = androidVersion,
+    version = version,
+    baseUrl = baseUrl.toHttpUrl(),
+    client = client,
+    photoLog = photoLog,
+    coordinator = coordinator,
+    systemUserAgent = systemUserAgent,
+    browser = browser,
+    diagnosticLog = diagnosticLog,
+    isOffline = isOffline,
+  )
     private val photoLogger = photoLog
     private fun photoLog(event: String) = safelyLogEios { photoLogger(event) }
 

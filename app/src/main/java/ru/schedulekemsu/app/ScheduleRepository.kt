@@ -3,8 +3,8 @@ package ru.schedulekemsu.app
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
-import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.settings.SettingsRepository
@@ -13,12 +13,11 @@ import ru.schedulekemsu.app.domain.model.AppThemeMode
 internal class ScheduleRepository(
     api: EiosApi,
   private val authRepository: AuthRepository,
-  private val authorizedClient: EiosAuthorizedClient,
   private val scheduleRepository: DomainScheduleRepository,
   private val profileRepository: ProfileRepository,
   internal val directoryRepository: DirectoryRepository,
   internal val settingsRepository: SettingsRepository,
-    private val local: LocalData? = null,
+  private val localSessionRestorer: LocalSessionRestorer,
 ) {
     private val browser = api.browser
     val isBrowser: Boolean get() = browser
@@ -105,27 +104,7 @@ internal class ScheduleRepository(
 
   suspend fun restoreSession() = authRepository.restoreSession()
 
-    suspend fun restoreLocalData(): RestoredLocalData? {
-    val restoredSession = authRepository.restoreStoredSession() ?: return null
-    val account = authorizedClient.currentAccount() ?: return null
-    if (account.login != restoredSession.login || !authorizedClient.isSameAccount(account)) {
-      return null
-    }
-    val restoredProfile = profileRepository.restoreLocalProfile(account)
-    val calendar = local?.cachedCalendar()
-    val restored = RestoredLocalData(
-      session = restoredSession,
-      selectedSubgroups = settingsRepository.selectedSubgroups(),
-      schedules = local?.readSchedules(account.login).orEmpty(),
-      academicPeriod = calendar?.period,
-      observedWeeks = calendar?.observedWeeks.orEmpty(),
-      profile = restoredProfile,
-    )
-    if (!authorizedClient.isSameAccount(account)) {
-      return null
-    }
-    return restored
-    }
+  suspend fun restoreLocalData(): RestoredLocalData? = localSessionRestorer.restoreLocalData()
 
   suspend fun selectedSubgroups(): Map<Int, Int> = settingsRepository.selectedSubgroups()
 

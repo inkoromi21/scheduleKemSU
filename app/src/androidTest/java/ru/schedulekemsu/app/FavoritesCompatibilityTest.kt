@@ -24,6 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import ru.schedulekemsu.app.ScheduleRepository as LegacyScheduleRepository
 import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
@@ -301,15 +302,21 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
         requestGate.resetScope()
       },
     )
+    val localSessionRestorer = LocalSessionRestorer(
+      authRepository = authRepository,
+      authorizedClient = authorizedClient,
+      profileRepository = profileRepository,
+      scheduleRepository = scheduleRepository,
+      settingsRepository = settingsRepository,
+    )
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
-      authorizedClient = authorizedClient,
       scheduleRepository = scheduleRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
       settingsRepository = settingsRepository,
-      local = store,
+      localSessionRestorer = localSessionRestorer,
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)

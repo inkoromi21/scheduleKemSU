@@ -150,6 +150,14 @@ internal class ScheduleRepository(
     return (personal + shared + existing).distinctBy { table -> table.choice.key }
   }
 
+  suspend fun readLocalPersonalSchedules(login: String): List<TimeTable> {
+    val account = authorizedClient.currentAccount()
+      ?.takeIf { current -> current.login == login }
+      ?: return emptyList()
+    val tables = local?.readSchedules(login).orEmpty()
+    return tables.takeIf { authorizedClient.isSameAccount(account) }.orEmpty()
+  }
+
   suspend fun refreshLocalSchedules(login: String, existing: List<TimeTable>): List<TimeTable> {
     val account = authorizedClient.currentAccount()
       ?.takeIf { current -> current.login == login }

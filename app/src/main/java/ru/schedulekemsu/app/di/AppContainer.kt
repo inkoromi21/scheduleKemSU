@@ -1,0 +1,257 @@
+package ru.schedulekemsu.app.di
+
+import android.app.job.JobScheduler
+import android.content.Context
+import android.os.Build
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import ru.schedulekemsu.app.BuildConfig
+import ru.schedulekemsu.app.Catalog
+import ru.schedulekemsu.app.EiosApi
+import ru.schedulekemsu.app.EiosClientIdentity
+import ru.schedulekemsu.app.EiosSessionManager
+import ru.schedulekemsu.app.LocalData
+import ru.schedulekemsu.app.NetworkClock
+import ru.schedulekemsu.app.NetworkCoordinator
+import ru.schedulekemsu.app.NetworkPolicy
+import ru.schedulekemsu.app.PreferencesLimitStore
+import ru.schedulekemsu.app.ScheduleRepository
+import ru.schedulekemsu.app.ScheduleViewModel
+import ru.schedulekemsu.app.Session
+import ru.schedulekemsu.app.SystemNetworkClock
+import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
+import ru.schedulekemsu.app.data.auth.StoredSessionReader
+import ru.schedulekemsu.app.data.directory.DirectoryRepository
+import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
+import ru.schedulekemsu.app.data.network.AndroidNetworkStatusProvider
+import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
+import ru.schedulekemsu.app.data.network.NetworkStatusProvider
+import ru.schedulekemsu.app.data.network.ScheduleRequestGate
+import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
+import ru.schedulekemsu.app.data.profile.PhotoCodec
+import ru.schedulekemsu.app.data.profile.ProfileRepository
+import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.settings.AppearanceSettings
+import ru.schedulekemsu.app.data.settings.AppearanceStore
+import ru.schedulekemsu.app.data.settings.InMemoryAppearanceStore
+import ru.schedulekemsu.app.data.settings.LocalDataSettingsStorage
+import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.data.settings.SettingsStorage
+
+/**
+ * Single process-level composition root creating and wiring shared infrastructure
+ * and all five domain repositories via explicit manual constructor injection.
+ */
+internal class AppContainer internal constructor(
+  val policy: NetworkPolicy,
+  val clock: NetworkClock,
+  val network: NetworkCoordinator,
+  val networkStatus: NetworkStatusProvider,
+  val api: EiosApi,
+  val localData: LocalData? = null,
+  appearanceStore: AppearanceStore = InMemoryAppearanceStore(),
+  settingsStorage: SettingsStorage? = localData?.let(::LocalDataSettingsStorage),
+  photoCodec: PhotoCodec = AndroidPhotoCodec,
+  readStoredSession: suspend () -> Session? = { localData?.readSession() },
+  clearAccountStorage: suspend () -> Unit = { localData?.clearAccount() },
+  saveSession: suspend (Session) -> Unit = { session -> localData?.saveSession(session) },
+  verboseDiagnostics: Boolean = false,
+  private val diagnosticLog: (String) -> Unit = {},
+  private val containerScope: CoroutineScope? = null,
+  private val viewModelScopeFactory: (() -> CoroutineScope)? = null,
+) {
+  val sessionManager = EiosSessionManager(api = api, saveSession = saveSession)
+  val authorizedClient: EiosAuthorizedClient = SessionAuthorizedClient(sessionManager)
+  val requestGate = ScheduleRequestGate(
+    authorizedClient = authorizedClient,
+    clock = clock,
+    browser = api.browser,
+  )
+  private val storedSessionReader = StoredSessionReader(readStoredSession)
+
+  val authRepository = AuthRepository(
+    sessionManager = sessionManager,
+    clearAccountStorage = clearAccountStorage,
+    readStoredSession = storedSessionReader::readOnce,
+  )
+  val directoryRepository = DirectoryRepository(
+    authorizedClient = authorizedClient,
+    requestGate = requestGate,
+    authorization = authRepository.authorization,
+    directoryPause = api::paused,
+    local = localData,
+    policy = policy,
+    clock = clock,
+    browser = api.browser,
+    diagnosticLog = diagnosticLog,
+  )
+  val profileRepository: ProfileRepository
+  val scheduleRepository: DomainScheduleRepository
+
+  init {
+    lateinit var createdScheduleRepository: DomainScheduleRepository
+    profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      authorization = authRepository.authorization,
+      local = localData,
+      policy = policy,
+      clock = clock,
+      browser = api.browser,
+      photoCodec = photoCodec,
+      onSemesterChanged = { createdScheduleRepository.invalidateSemesterCalendar() },
+      verboseDiagnostics = verboseDiagnostics,
+    )
+    createdScheduleRepository = DomainScheduleRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      local = localData,
+      policy = policy,
+      clock = clock,
+      loadCatalog = { catalog ->
+        if (catalog == Catalog.OWN) {
+          profileRepository.loadOwnGroups()
+        } else {
+          directoryRepository.catalog(catalog)
+        }
+      },
+      readOwnGroups = profileRepository::currentOwnGroups,
+      diagnosticLog = diagnosticLog,
+    )
+    scheduleRepository = createdScheduleRepository
+    authRepository.addSessionChangeListener(requestGate::onSessionChanged)
+    authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+  }
+
+  val settingsRepository = SettingsRepository(
+    authorizedClient = authorizedClient,
+    appearanceStore = appearanceStore,
+    storage = settingsStorage,
+    clearMemoryCaches = {
+      directoryRepository.clearMemoryCache()
+      profileRepository.clearMemoryCache()
+      scheduleRepository.clearMemoryCache()
+      requestGate.resetScope()
+    },
+  )
+
+  val localSessionRestorer = LocalSessionRestorer(
+    authRepository = authRepository,
+    authorizedClient = authorizedClient,
+    profileRepository = profileRepository,
+    scheduleRepository = scheduleRepository,
+    settingsRepository = settingsRepository,
+  )
+
+  val legacyRepository = ScheduleRepository(
+    api = api,
+    authRepository = authRepository,
+    scheduleRepository = scheduleRepository,
+    profileRepository = profileRepository,
+    directoryRepository = directoryRepository,
+    settingsRepository = settingsRepository,
+    localSessionRestorer = localSessionRestorer,
+  )
+
+  val accountStorageContext: CoroutineContext
+    get() = localData?.accountContext ?: EmptyCoroutineContext
+
+  val scheduleViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+      require(modelClass.isAssignableFrom(ScheduleViewModel::class.java)) {
+        "Unsupported ViewModel class: ${modelClass.name}"
+      }
+      val injectedScope = viewModelScopeFactory?.invoke()
+      val viewModel = if (injectedScope != null) {
+        ScheduleViewModel(
+          repository = legacyRepository,
+          directoryRepository = directoryRepository,
+          profileRepository = profileRepository,
+          settingsRepository = settingsRepository,
+          localSessionRestorer = localSessionRestorer,
+          network = network,
+          networkStatus = networkStatus,
+          accountStorageContextProvider = { accountStorageContext },
+          diagnosticLog = diagnosticLog,
+          coroutineScope = injectedScope,
+        )
+      } else {
+        ScheduleViewModel(
+          repository = legacyRepository,
+          directoryRepository = directoryRepository,
+          profileRepository = profileRepository,
+          settingsRepository = settingsRepository,
+          localSessionRestorer = localSessionRestorer,
+          network = network,
+          networkStatus = networkStatus,
+          accountStorageContextProvider = { accountStorageContext },
+          diagnosticLog = diagnosticLog,
+        )
+      }
+      return viewModel as T
+    }
+  }
+
+  suspend fun close() {
+    containerScope?.cancel()
+    api.close()
+    localData?.close()
+  }
+
+  companion object {
+    private const val EIOS_BASE_URL = "https://api-next.kemsu.ru/"
+    private const val LEGACY_BULK_JOB_ID = 901
+
+    fun create(context: Context): AppContainer {
+      val appContext = context.applicationContext
+      // Remove the persisted bulk download job when upgrading from earlier builds.
+      appContext.getSystemService(JobScheduler::class.java)?.cancel(LEGACY_BULK_JOB_ID)
+
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+      val policy = NetworkPolicy()
+      val clock = SystemNetworkClock
+      val network = NetworkCoordinator(policy, clock, PreferencesLimitStore(appContext))
+      val networkStatus = AndroidNetworkStatusProvider(appContext, scope)
+      val api = EiosApi(
+        androidVersion = Build.VERSION.RELEASE,
+        version = BuildConfig.VERSION_NAME,
+        baseUrl = EIOS_BASE_URL,
+        coordinator = network,
+        browser = BuildConfig.DEBUG,
+        systemUserAgent = { EiosClientIdentity.androidUserAgent(appContext) },
+        isOffline = { !networkStatus.current().online },
+      )
+      val localData = LocalData(appContext)
+      val appearance = AppearanceSettings(appContext)
+      val diagnosticLog: (String) -> Unit = { message ->
+        if (BuildConfig.DEBUG) {
+          runCatching { Log.d("KemsuCheck", message) }
+        }
+      }
+      return AppContainer(
+        policy = policy,
+        clock = clock,
+        network = network,
+        networkStatus = networkStatus,
+        api = api,
+        localData = localData,
+        appearanceStore = appearance,
+        photoCodec = AndroidPhotoCodec,
+        verboseDiagnostics = BuildConfig.DEBUG,
+        diagnosticLog = diagnosticLog,
+        containerScope = scope,
+      )
+    }
+  }
+}

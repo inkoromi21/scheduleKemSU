@@ -1,24 +1,32 @@
 package ru.schedulekemsu.app
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
+import ru.schedulekemsu.app.data.directory.DirectoryRepository
+import ru.schedulekemsu.app.data.network.NetworkStatusProvider
+import ru.schedulekemsu.app.data.profile.ProfileRepository
+import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.presentation.ProfileController
 import ru.schedulekemsu.app.presentation.ScheduleSearchController
 import ru.schedulekemsu.app.ui.design.AppThemeMode
@@ -36,18 +44,25 @@ import ru.schedulekemsu.app.ui.state.toCacheSettingsUiState
 import ru.schedulekemsu.app.ui.state.toProfileUiState
 import ru.schedulekemsu.app.ui.state.toScheduleUiState
 import ru.schedulekemsu.app.ui.state.toSearchUiState
-import ru.schedulekemsu.app.ui.state.withScheduleFailure
-import ru.schedulekemsu.app.ui.state.withDayResult
-import ru.schedulekemsu.app.ui.state.withRefreshWarning
 import ru.schedulekemsu.app.ui.state.withClosedSchedule
+import ru.schedulekemsu.app.ui.state.withDayResult
 import ru.schedulekemsu.app.ui.state.withOpenedSchedule
 import ru.schedulekemsu.app.ui.state.withOwnScheduleRestored
+import ru.schedulekemsu.app.ui.state.withRefreshWarning
+import ru.schedulekemsu.app.ui.state.withScheduleFailure
 
-internal class ScheduleViewModel(application: Application) : AndroidViewModel(application) {
-    private val runtime = ScheduleRuntime.get(application)
-    private val repository = runtime.repository
-  private val settingsRepository = runtime.settingsRepository
-    private val connectivity = runtime.connectivity
+internal class ScheduleViewModel(
+  private val repository: ScheduleRepository,
+  private val directoryRepository: DirectoryRepository,
+  private val profileRepository: ProfileRepository,
+  private val settingsRepository: SettingsRepository,
+  private val localSessionRestorer: LocalSessionRestorer,
+  private val network: NetworkCoordinator,
+  private val networkStatus: NetworkStatusProvider,
+  private val accountStorageContextProvider: () -> CoroutineContext = { EmptyCoroutineContext },
+  private val diagnosticLog: (String) -> Unit = {},
+  coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+) : ViewModel(coroutineScope) {
     private val screen = MutableStateFlow(ScreenState())
   private val composedState = combine(
     screen,
@@ -104,26 +119,26 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
     private var cachedAcademicPeriod: AcademicPeriod? = null
     private var cachedObservedWeeks = emptyMap<Int, ObservedAcademicWeek>()
 
-    private val connections = (connectivity?.scheduleConnections() ?: flowOf(ScheduleConnection()))
-        .stateIn(viewModelScope, SharingStarted.Eagerly, connectivity?.scheduleConnection() ?: ScheduleConnection())
+  private val connections = networkStatus.connections
+    .stateIn(viewModelScope, SharingStarted.Eagerly, networkStatus.current())
 
     private val scheduleSearch = ScheduleSearchController(
         screen = screen,
         scope = viewModelScope,
         repository = repository,
-        network = runtime.network,
-        accountContext = { runtime.accountStorageContext },
+    network = network,
+    accountContext = accountStorageContextProvider,
     online = { connections.value.online },
-    directoryRepository = runtime.directoryRepository,
+    directoryRepository = directoryRepository,
     )
 
     private val profileController = ProfileController(
         screen = screen,
         scope = viewModelScope,
         repository = repository,
-    profileRepository = runtime.profileRepository,
-        network = runtime.network,
-        accountContext = { runtime.accountStorageContext },
+    profileRepository = profileRepository,
+    network = network,
+    accountContext = accountStorageContextProvider,
         online = { connections.value.online },
         screenStarted = { screenStarted },
         onAccountChanged = { resetAccountLoadingOperations() }
@@ -182,7 +197,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         var savedSubgroups = emptyMap<Int, Int>()
         var observedWeeks = emptyMap<Int, ObservedAcademicWeek>()
         try {
-            repository.restoreLocalData()?.let { restored ->
+      localSessionRestorer.restoreLocalData()?.let { restored ->
                 if (screen.value.hasSession && !screen.value.hasSameAccount(restored.session) &&
                     !screen.value.resolvesStudent(restored.session)
                 ) resetAccountLoadingOperations()
@@ -247,7 +262,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         localApplication?.cancel()
         val account = repository.session ?: return
         val origin = screen.value
-        localApplication = viewModelScope.launch(runtime.accountStorageContext) {
+    localApplication = viewModelScope.launch(accountStorageContextProvider()) {
             try {
                 scheduleStorage.withLock {
                     val schedules = repository.mergeLocalSchedules(cachedSchedules) {
@@ -343,7 +358,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         val priority = if (userRequested) NetworkPriority.INTERACTIVE else NetworkPriority.SYNC
         val syncToken = Any()
         val job = viewModelScope.launch(
-            NetworkWork(priority, NetworkOperation.PERSONAL_SCHEDULE) + runtime.accountStorageContext,
+      NetworkWork(priority, NetworkOperation.PERSONAL_SCHEDULE) + accountStorageContextProvider(),
             start = CoroutineStart.LAZY
         ) {
             if (!isCurrentPersonalSync(syncToken) || !account.matchesScheduleAccount(repository.session) ||
@@ -829,7 +844,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
     fun loadCacheUsage() {
         if (screen.value.cacheClearing || cacheMeasurement?.isActive == true || screen.value.logoutPending) return
         val account = repository.session ?: return
-        cacheMeasurement = viewModelScope.launch(runtime.accountStorageContext) {
+    cacheMeasurement = viewModelScope.launch(accountStorageContextProvider()) {
             screen.update { it.copy(cacheUsageLoading = true) }
             try {
         val usage = settingsRepository.cacheUsage(account.login)
@@ -858,7 +873,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             scheduleSearch.cancelDirectories() + listOfNotNull(accountOperation, localApplication,
                 participantLookup) + profileController.activeRequests() + listOfNotNull(cacheMeasurement)).distinct()
         producers.forEach { it.cancel() }
-        cacheCleanup = viewModelScope.launch(runtime.accountStorageContext) {
+    cacheCleanup = viewModelScope.launch(accountStorageContextProvider()) {
             var message = "Кеш очищен. Личное расписание будет получено обычным обновлением."
             try {
                 producers.forEach { it.join() }
@@ -968,7 +983,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             !current.hasSession || current.logoutPending || groupId in subgroupWrites) return
         val group = current.personalSchedules.singleOrNull { it.choice.id == groupId } ?: return
         if (subgroupId != null && subgroupId !in group.subgroupNamesById) return
-        val job = viewModelScope.launch(runtime.accountStorageContext, start = CoroutineStart.LAZY) {
+    val job = viewModelScope.launch(accountStorageContextProvider(), start = CoroutineStart.LAZY) {
             screen.update { it.copy(subgroupWrites = it.subgroupWrites + groupId, subgroupMessage = null) }
             try {
                 scheduleStorage.withLock {
@@ -1115,7 +1130,8 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         }
         val operation = if (knownPersonal) NetworkOperation.PERSONAL_SCHEDULE else null
         val job = viewModelScope.launch(
-            NetworkWork(NetworkPriority.INTERACTIVE, operation) + runtime.accountStorageContext, start = CoroutineStart.LAZY
+      NetworkWork(NetworkPriority.INTERACTIVE, operation) + accountStorageContextProvider(),
+      start = CoroutineStart.LAZY,
         ) {
             if (!isCurrent()) return@launch
             localApplication?.cancel()
@@ -1140,18 +1156,15 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                     else -> cached ?: table
                 }
 
-                if (BuildConfig.DEBUG) {
-                    android.util.Log.d(
-                        "KemsuCheck",
-                        "SCHEDULE_DISPLAY kind=${choice.kind} " +
-                            "freshAvailable=${freshDay != null} " +
-                            "cachedAvailable=${cachedDay != null} " +
-                            "directAvailable=${freshDay != null} " +
-                            "selectedDay=$selectedDay targetMonday=${mondayOf(selectedDay)} " +
-                            "slot=$slot userRequested=$userRequested " +
-                            "weekCount=${table.snapshot.weekIds.size}"
-                    )
-                }
+        diagnosticLog(
+          "SCHEDULE_DISPLAY kind=${choice.kind} " +
+            "freshAvailable=${freshDay != null} " +
+            "cachedAvailable=${cachedDay != null} " +
+            "directAvailable=${freshDay != null} " +
+            "selectedDay=$selectedDay targetMonday=${mondayOf(selectedDay)} " +
+            "slot=$slot userRequested=$userRequested " +
+            "weekCount=${table.snapshot.weekIds.size}",
+        )
                 screen.update {
                     if (!isCurrent()) it
                     else it.copy(
@@ -1261,7 +1274,8 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         val token = Any()
         val ownerSection = current.section
         val job = viewModelScope.launch(
-            NetworkWork(NetworkPriority.PREFETCH) + runtime.accountStorageContext, start = CoroutineStart.LAZY
+      NetworkWork(NetworkPriority.PREFETCH) + accountStorageContextProvider(),
+      start = CoroutineStart.LAZY,
         ) {
             try {
                 val cached = cachedSchedules.firstOrNull { it.choice.key == key }
