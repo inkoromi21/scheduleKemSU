@@ -16,13 +16,44 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import ru.schedulekemsu.app.ui.state.ScheduleSection
 
-@Serializable
-internal data object OwnRoute
+internal sealed interface ScheduleRoute {
+  companion object {
+    fun forScheduleChoice(choice: Choice, day: Int?, visitId: Long): ScheduleRoute? {
+      if (choice.id <= 0) {
+        return null
+      }
+      val safeName = choice.name.trim()
+      val safeDay = sanitizeRouteDay(day)
+      val safeVisitId = sanitizeVisitId(visitId)
+      return when (choice.kind) {
+        ScheduleKind.GROUP -> GroupDestination(
+          id = choice.id,
+          name = safeName,
+          day = safeDay,
+          visitId = safeVisitId,
+        )
+
+        ScheduleKind.TEACHER -> TeacherDestination(
+          id = choice.id,
+          name = safeName,
+          day = safeDay,
+          visitId = safeVisitId,
+        )
+
+        else -> null
+      }
+    }
+  }
+}
 
 @Serializable
-internal data object SearchDestination
+internal data object OwnRoute : ScheduleRoute
+
+@Serializable
+internal data object SearchDestination : ScheduleRoute
 
 @Serializable
 internal data class GroupDestination(
@@ -30,7 +61,10 @@ internal data class GroupDestination(
   val name: String = "",
   val day: Int? = null,
   val visitId: Long = 0L,
-)
+) : ScheduleRoute {
+  fun toScheduleTarget(): ScheduleNavigationTarget? =
+    validatedScheduleTarget(ScheduleKind.GROUP, id, name, day, visitId)
+}
 
 @Serializable
 internal data class TeacherDestination(
@@ -38,18 +72,43 @@ internal data class TeacherDestination(
   val name: String = "",
   val day: Int? = null,
   val visitId: Long = 0L,
-)
+) : ScheduleRoute {
+  fun toScheduleTarget(): ScheduleNavigationTarget? =
+    validatedScheduleTarget(ScheduleKind.TEACHER, id, name, day, visitId)
+}
 
 @Serializable
-internal data object ProfileRoute
+internal data object ProfileRoute : ScheduleRoute
 
 @Serializable
-internal data object SettingsRoute
+internal data object SettingsRoute : ScheduleRoute
 
 internal data class ScheduleNavigationTarget(val choice: Choice, val day: Int?, val visitId: Long)
 
 internal sealed interface ScheduleNavigationRequest {
   data class OpenSchedule(val choice: Choice, val day: Int) : ScheduleNavigationRequest
+}
+
+internal fun sanitizeRouteDay(day: Int?): Int? =
+  day?.takeIf { value -> value in MIN_ROUTE_EPOCH_DAY..MAX_ROUTE_EPOCH_DAY }
+
+internal fun sanitizeVisitId(visitId: Long): Long = visitId.coerceAtLeast(0L)
+
+private fun validatedScheduleTarget(
+  kind: ScheduleKind,
+  id: Int,
+  name: String,
+  day: Int?,
+  visitId: Long,
+): ScheduleNavigationTarget? {
+  if (id <= 0) {
+    return null
+  }
+  return ScheduleNavigationTarget(
+    choice = Choice(id = id, name = name.trim(), kind = kind),
+    day = sanitizeRouteDay(day),
+    visitId = sanitizeVisitId(visitId),
+  )
 }
 
 @Composable
@@ -88,23 +147,7 @@ internal fun openScheduleDestination(
   visitId: Long,
   popSearch: Boolean = false,
 ): Boolean {
-  val destination: Any = when (choice.kind) {
-    ScheduleKind.GROUP -> GroupDestination(
-      id = choice.id,
-      name = choice.name,
-      day = day,
-      visitId = visitId,
-    )
-
-    ScheduleKind.TEACHER -> TeacherDestination(
-      id = choice.id,
-      name = choice.name,
-      day = day,
-      visitId = visitId,
-    )
-
-    else -> return false
-  }
+  val destination = ScheduleRoute.forScheduleChoice(choice, day, visitId) ?: return false
   navController.navigate(destination) {
     if (popSearch) {
       popUpTo<SearchDestination> { inclusive = true }
@@ -121,25 +164,20 @@ internal fun NavBackStackEntry.isScheduleDestination(): Boolean =
   destination.hasRoute<GroupDestination>() || destination.hasRoute<TeacherDestination>()
 
 internal fun NavBackStackEntry.toScheduleTarget(): ScheduleNavigationTarget? = when {
-  destination.hasRoute<GroupDestination>() -> {
-    val route = toRoute<GroupDestination>()
-    ScheduleNavigationTarget(
-      choice = Choice(route.id, route.name, ScheduleKind.GROUP),
-      day = route.day,
-      visitId = route.visitId,
-    )
-  }
+  destination.hasRoute<GroupDestination>() -> decodeRoute<GroupDestination>()?.toScheduleTarget()
 
-  destination.hasRoute<TeacherDestination>() -> {
-    val route = toRoute<TeacherDestination>()
-    ScheduleNavigationTarget(
-      choice = Choice(route.id, route.name, ScheduleKind.TEACHER),
-      day = route.day,
-      visitId = route.visitId,
-    )
-  }
+  destination.hasRoute<TeacherDestination>() ->
+    decodeRoute<TeacherDestination>()?.toScheduleTarget()
 
   else -> null
+}
+
+private inline fun <reified T : ScheduleRoute> NavBackStackEntry.decodeRoute(): T? = try {
+  toRoute<T>()
+} catch (_: SerializationException) {
+  null
+} catch (_: IllegalArgumentException) {
+  null
 }
 
 @Composable
@@ -164,8 +202,16 @@ internal fun ScheduleNavHost(
   ) {
     composable<OwnRoute> { own() }
     composable<SearchDestination> { search() }
-    composable<GroupDestination> { entry -> group(entry.toRoute<GroupDestination>()) }
-    composable<TeacherDestination> { entry -> teacher(entry.toRoute<TeacherDestination>()) }
+    composable<GroupDestination> { entry ->
+      entry.decodeRoute<GroupDestination>()
+        ?.takeIf { route -> route.toScheduleTarget() != null }
+        ?.let { route -> group(route) }
+    }
+    composable<TeacherDestination> { entry ->
+      entry.decodeRoute<TeacherDestination>()
+        ?.takeIf { route -> route.toScheduleTarget() != null }
+        ?.let { route -> teacher(route) }
+    }
     composable<ProfileRoute>(
       exitTransition = {
         if (targetState.destination.hasRoute<SettingsRoute>()) {
@@ -192,3 +238,5 @@ internal fun ScheduleNavHost(
 }
 
 private const val SETTINGS_TRANSITION_MILLIS = 150
+private const val MIN_ROUTE_EPOCH_DAY = 1
+private const val MAX_ROUTE_EPOCH_DAY = 100_000

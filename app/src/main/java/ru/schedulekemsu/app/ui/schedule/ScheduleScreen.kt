@@ -270,8 +270,13 @@ private fun ScheduleNavigationEffects(
 
       isSearch -> model.syncSectionFromNavigation(ScheduleSection.OWN)
 
-      isOpenedSchedule -> currentEntry.toScheduleTarget()?.let { target ->
-        model.syncScheduleDestination(target.choice, target.day, target.visitId)
+      isOpenedSchedule -> {
+        val target = currentEntry.toScheduleTarget()
+        if (target != null) {
+          model.syncScheduleDestination(target.choice, target.day, target.visitId)
+        } else {
+          returnToOwnDestination(navController)
+        }
       }
 
       else -> {
