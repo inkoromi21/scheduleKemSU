@@ -8,13 +8,13 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -31,6 +31,7 @@ import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AuthSessionState
 import ru.schedulekemsu.app.failureFor
 
 /**
@@ -71,8 +72,8 @@ internal class AuthViewModel(
   @Volatile
   private var pendingPassword: String? = null
 
-  private val recoveryNoticeEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
-  val recoveryNotices: SharedFlow<String> = recoveryNoticeEvents.asSharedFlow()
+  private val recoveryNoticeChannel = Channel<String>(Channel.CONFLATED)
+  val recoveryNotices: Flow<String> = recoveryNoticeChannel.receiveAsFlow()
 
   init {
     observeSessionState()
@@ -289,13 +290,8 @@ internal class AuthViewModel(
           previousAccount.sessionGeneration != currentAccount.sessionGeneration
         val externalSignIn = previousAccount == null && currentAccount != null
         observedAccount = currentAccount
-        state.update { current ->
-          current.copy(
-            authorization = sessionState.authorization,
-            account = currentAccount,
-          )
-        }
         handleSessionTransition(
+          sessionState = sessionState,
           accountCleared = accountCleared,
           accountSwitched = accountSwitched,
           externalSignIn = externalSignIn,
@@ -306,16 +302,29 @@ internal class AuthViewModel(
   }
 
   private fun handleSessionTransition(
+    sessionState: AuthSessionState,
     accountCleared: Boolean,
     accountSwitched: Boolean,
     externalSignIn: Boolean,
     phase: EiosAuthPhase,
   ) {
-    if (accountCleared || accountSwitched) {
+    val resetAccount = accountCleared || accountSwitched
+    val clearExternalLogin = !resetAccount &&
+      externalSignIn &&
+      !hasActiveOperation(OperationKind.LOGIN)
+    if (resetAccount) {
       cancelOperation(OperationKind.RECOVERY)
       pendingPassword = null
-      updateState { current ->
-        current.copy(
+    } else if (clearExternalLogin) {
+      pendingPassword = null
+    }
+    state.update { current ->
+      val synced = current.copy(
+        authorization = sessionState.authorization,
+        account = sessionState.account,
+      )
+      when {
+        resetAccount -> synced.copy(
           pendingLogin = null,
           message = null,
           codeError = null,
@@ -323,26 +332,26 @@ internal class AuthViewModel(
           recoveryDialogVisible = false,
           passwordDialogVisible = false,
         )
-      }
-      return
-    }
-    if (externalSignIn && !hasActiveOperation(OperationKind.LOGIN)) {
-      pendingPassword = null
-      updateState { current ->
-        current.copy(
+
+        clearExternalLogin -> synced.copy(
           login = "",
           pendingLogin = null,
           message = null,
           codeError = null,
           codeExpired = false,
+          recoveryDialogVisible = synced.recoveryDialogVisible &&
+            phase == EiosAuthPhase.CODE_REQUIRED,
+          passwordDialogVisible = synced.passwordDialogVisible &&
+            phase == EiosAuthPhase.PASSWORD_REQUIRED,
+        )
+
+        else -> synced.copy(
+          recoveryDialogVisible = synced.recoveryDialogVisible &&
+            phase == EiosAuthPhase.CODE_REQUIRED,
+          passwordDialogVisible = synced.passwordDialogVisible &&
+            phase == EiosAuthPhase.PASSWORD_REQUIRED,
         )
       }
-    }
-    if (phase != EiosAuthPhase.CODE_REQUIRED && state.value.recoveryDialogVisible) {
-      updateState { current -> current.copy(recoveryDialogVisible = false) }
-    }
-    if (phase != EiosAuthPhase.PASSWORD_REQUIRED && state.value.passwordDialogVisible) {
-      updateState { current -> current.copy(passwordDialogVisible = false) }
     }
   }
 
@@ -511,7 +520,7 @@ internal class AuthViewModel(
       )
     }
     if (emitRecoveryNotice && effectiveError != null) {
-      recoveryNoticeEvents.tryEmit(effectiveError)
+      recoveryNoticeChannel.trySend(effectiveError)
     }
   }
 

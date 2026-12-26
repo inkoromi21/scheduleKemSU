@@ -201,6 +201,7 @@ internal class AppContainer internal constructor(
         ScheduleViewModel(
           repository = legacyRepository,
           authRepository = authRepository,
+          scheduleRepository = scheduleRepository,
           directoryRepository = directoryRepository,
           profileRepository = profileRepository,
           settingsRepository = settingsRepository,
@@ -215,6 +216,7 @@ internal class AppContainer internal constructor(
         ScheduleViewModel(
           repository = legacyRepository,
           authRepository = authRepository,
+          scheduleRepository = scheduleRepository,
           directoryRepository = directoryRepository,
           profileRepository = profileRepository,
           settingsRepository = settingsRepository,

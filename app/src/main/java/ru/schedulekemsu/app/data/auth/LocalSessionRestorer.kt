@@ -57,6 +57,7 @@ internal class LocalSessionRestorer(
     if (!authorizedClient.isSameAccount(account)) {
       return null
     }
+    scheduleRepository.seedLocalCache(restored.schedules, calendar)
     return restored
   }
 }

@@ -1,9 +1,16 @@
 package ru.schedulekemsu.app.data.schedule
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
+import ru.schedulekemsu.app.AcademicPeriod
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheFreshness
 import ru.schedulekemsu.app.Catalog
@@ -54,6 +61,22 @@ import ru.schedulekemsu.app.requiredText
 import ru.schedulekemsu.app.strictOptionalText
 
 /**
+ * Immutable atomic snapshot of locally cached schedules and academic calendar owned by
+ * [ScheduleRepository]. Eliminates duplicated unsynchronized cache fields in presentation layers.
+ */
+internal data class LocalScheduleCache(
+  val schedules: List<TimeTable> = emptyList(),
+  val academicPeriod: AcademicPeriod? = null,
+  val observedWeeks: Map<Int, ObservedAcademicWeek> = emptyMap(),
+) {
+  val calendar: LocalAcademicCalendar
+    get() = LocalAcademicCalendar(academicPeriod, observedWeeks)
+
+  fun scheduleFor(key: Pair<ScheduleKind, Int>): TimeTable? =
+    schedules.firstOrNull { table -> table.choice.key == key }
+}
+
+/**
  * Owns schedule fetching, refreshing, caching policies, local persistence coordination,
  * and academic calendar anchor resolution for personal, group, teacher, and room schedules.
  */
@@ -68,6 +91,9 @@ internal class ScheduleRepository(
   private val diagnosticLog: (String) -> Unit = {},
 ) {
   private val freshness = CacheFreshness(policy)
+  private val storageLock = Mutex()
+  private val cacheState = MutableStateFlow(LocalScheduleCache())
+  val localCache: StateFlow<LocalScheduleCache> = cacheState.asStateFlow()
 
   @Volatile
   private var cacheEpoch: Any = Any()
@@ -84,7 +110,12 @@ internal class ScheduleRepository(
   fun onSessionChanged(event: SessionChangeEvent) {
     when (event) {
       SessionChangeEvent.STUDENT_ROLE_RESOLVED -> Unit
-      SessionChangeEvent.SESSION_REPLACED -> accountScheduleKeys = emptySet()
+
+      SessionChangeEvent.SESSION_REPLACED -> {
+        accountScheduleKeys = emptySet()
+        cacheState.value = LocalScheduleCache()
+      }
+
       SessionChangeEvent.LOGGED_OUT -> clearMemoryCache()
     }
   }
@@ -93,6 +124,120 @@ internal class ScheduleRepository(
     cacheEpoch = Any()
     semesterCalendar = null
     accountScheduleKeys = emptySet()
+    cacheState.value = LocalScheduleCache()
+  }
+
+  fun seedLocalCache(schedules: List<TimeTable>, calendar: LocalAcademicCalendar) {
+    cacheState.value = LocalScheduleCache(
+      schedules = schedules.toList(),
+      academicPeriod = calendar.period,
+      observedWeeks = calendar.observedWeeks.toMap(),
+    )
+  }
+
+  suspend fun <Result> withStorageLock(block: suspend () -> Result): Result =
+    storageLock.withLock { block() }
+
+  suspend fun persistSchedules(
+    fresh: List<TimeTable>,
+    stillCurrent: () -> Boolean = { true },
+    canWrite: () -> Boolean = { true },
+  ): List<TimeTable> = storageLock.withLock {
+    if (fresh.isEmpty() || !stillCurrent() || !canWrite()) {
+      return@withLock emptyList()
+    }
+    val updated = saveSchedules(fresh, stillCurrent, canWrite)
+    if (updated.isNotEmpty() && stillCurrent() && canWrite()) {
+      cacheState.update { current ->
+        current.copy(
+          schedules = (updated + current.schedules).distinctBy { table -> table.choice.key },
+        )
+      }
+      updated
+    } else {
+      emptyList()
+    }
+  }
+
+  suspend fun syncLocalSchedules(
+    choices: suspend () -> List<Choice>,
+    canPublish: () -> Boolean = { true },
+  ): LocalScheduleCache? = storageLock.withLock {
+    if (local == null) {
+      return@withLock null
+    }
+    val account = authorizedClient.currentAccount() ?: return@withLock null
+    val currentCache = cacheState.value
+    val schedules = mergeLocalSchedules(currentCache.schedules, choices)
+    val calendar = readLocalAcademicCalendar()
+    if (!authorizedClient.isSameAccount(account) || !canPublish()) {
+      return@withLock null
+    }
+    val snapshot = LocalScheduleCache(
+      schedules = schedules.toList(),
+      academicPeriod = calendar.period,
+      observedWeeks = calendar.observedWeeks.toMap(),
+    )
+    cacheState.value = snapshot
+    snapshot
+  }
+
+  suspend fun refreshLocalPersonalCache(
+    login: String,
+    canPublish: () -> Boolean = { true },
+  ): LocalScheduleCache? = storageLock.withLock {
+    val account = authorizedClient.currentAccount()
+      ?.takeIf { current -> current.login == login }
+      ?: return@withLock null
+    if (!canPublish()) {
+      return@withLock null
+    }
+    val refreshed = refreshLocalSchedules(login, cacheState.value.schedules)
+    if (!authorizedClient.isSameAccount(account) || !canPublish()) {
+      return@withLock null
+    }
+    cacheState.update { current -> current.copy(schedules = refreshed.toList()) }
+    cacheState.value
+  }
+
+  suspend fun refreshLocalCalendar(
+    stillCurrent: () -> Boolean = { true },
+  ): LocalAcademicCalendar? {
+    if (local == null) {
+      return null
+    }
+    val account = authorizedClient.currentAccount() ?: return null
+    val calendar = readLocalAcademicCalendar()
+    if (!stillCurrent() || !authorizedClient.isSameAccount(account)) {
+      return null
+    }
+    cacheState.update { current ->
+      current.copy(
+        academicPeriod = calendar.period,
+        observedWeeks = calendar.observedWeeks.toMap(),
+      )
+    }
+    return calendar
+  }
+
+  suspend fun loadOpenedFromStorage(
+    choice: Choice,
+    stillCurrent: () -> Boolean = { true },
+  ): TimeTable? = storageLock.withLock {
+    if (!stillCurrent()) {
+      return@withLock null
+    }
+    val account = authorizedClient.currentAccount() ?: return@withLock null
+    val loaded = readOpenedSchedule(choice, cacheState.value.schedules) ?: return@withLock null
+    if (!stillCurrent() || !authorizedClient.isSameAccount(account)) {
+      return@withLock null
+    }
+    cacheState.update { current ->
+      current.copy(
+        schedules = (listOf(loaded) + current.schedules).distinctBy { table -> table.choice.key },
+      )
+    }
+    loaded
   }
 
   fun invalidateSemesterCalendar() {

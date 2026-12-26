@@ -31,6 +31,7 @@ internal fun ScreenState.withOpenedSchedule(
     openedSchedule = choice,
     schedule = snapshot,
     message = null,
+  selectedDay = visit.selectedDay ?: selectedDay,
     scheduleVisit = visit,
     scheduleHistory = history,
     scheduleSearchVisible = false,

@@ -73,17 +73,30 @@ internal class AuthRepository(
       sessionManager.session = value
     }
 
-  suspend fun login(login: String, password: String): Session? =
-    sessionManager.login(login, password).also { signedIn ->
-      if (signedIn != null) {
+  suspend fun login(login: String, password: String): Session? {
+    val hadSession = sessionManager.session != null
+    if (!hadSession) {
+      // Clear caches before publishing the new session to avoid racing with post-login sync.
+      notifySessionChanged(SessionChangeEvent.SESSION_REPLACED)
+    }
+    return sessionManager.login(login, password).also { signedIn ->
+      if (signedIn != null && hadSession) {
         notifySessionChanged(SessionChangeEvent.SESSION_REPLACED)
       }
     }
+  }
 
-  suspend fun confirm(login: String, code: String, password: String): Session =
-    sessionManager.confirm(login, code, password).also {
+  suspend fun confirm(login: String, code: String, password: String): Session {
+    val hadSession = sessionManager.session != null
+    if (!hadSession) {
       notifySessionChanged(SessionChangeEvent.SESSION_REPLACED)
     }
+    return sessionManager.confirm(login, code, password).also {
+      if (hadSession) {
+        notifySessionChanged(SessionChangeEvent.SESSION_REPLACED)
+      }
+    }
+  }
 
   suspend fun confirmRecovery(code: String): Session = sessionManager.confirmRecovery(code)
 

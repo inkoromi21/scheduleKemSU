@@ -1,20 +1,15 @@
 package ru.schedulekemsu.app.ui.state
 
 import ru.schedulekemsu.app.AccountType
-import ru.schedulekemsu.app.AcademicPeriod
 import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.Catalog
-import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthState
-import ru.schedulekemsu.app.LocalAcademicCalendar
-import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.ProfileStudy
 import ru.schedulekemsu.app.ScheduleDirectoryEntry
-import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UserProfile
-import ru.schedulekemsu.app.matchesTeacher
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.ui.design.AppThemeMode
 import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
 
@@ -27,76 +22,6 @@ internal data class AppUiState(
   val sessionBusy: Boolean = false,
   val sessionMessage: String? = null,
 )
-
-internal data class ScheduleUiState(
-    val hasSession: Boolean,
-    val busy: Boolean,
-    val logoutPending: Boolean,
-    val cacheClearing: Boolean,
-    val accountType: AccountType?,
-    val teacherName: String?,
-    val section: ScheduleSection,
-    val message: String?,
-    val scheduleSearchVisible: Boolean,
-    val schedule: TimeTable?,
-    val saved: List<TimeTable>,
-    val authorization: EiosAuthState,
-    val preparingSchedule: Boolean,
-    val personalSyncActive: Boolean,
-    val personalScheduleError: String?,
-    val openedSchedule: Choice?,
-    val scheduleVisit: ScheduleVisit?,
-    val scheduleHistory: List<PreviousSchedule>,
-    val academicPeriod: AcademicPeriod?,
-    val observedWeeks: Map<Int, ObservedAcademicWeek>,
-    val refreshMessages: Map<Pair<ScheduleKind, Int>, String>,
-    val dayMessages: Map<ScheduleDayRequest, String>,
-    val refreshErrors: Set<Pair<ScheduleKind, Int>>,
-    val manualRefreshes: Map<Pair<ScheduleKind, Int>, ScheduleDayRequest>,
-    val openingSchedules: Set<Pair<ScheduleKind, Int>>,
-    val dayLoadFailures: Set<ScheduleDayRequest>,
-    val dayLoads: Map<Pair<ScheduleKind, Int>, ScheduleDayRequest>,
-    val offline: Boolean,
-    val partialScheduleUpdate: Boolean,
-    val subgroupWrites: Set<Int>,
-    val subgroupMessage: String?,
-    val savedSubgroups: Map<Int, Int>
-) {
-    val initialPersonalLoading: Boolean
-        get() = hasSession && section == ScheduleSection.OWN && openedSchedule == null &&
-            personalSyncActive && visibleSchedule == null && !authorization.phase.waitsForUser &&
-            !offline && personalScheduleError == null
-
-    val personalSchedules: List<TimeTable>
-        get() = when (accountType) {
-            AccountType.TEACHER -> {
-                val personal = saved.firstOrNull { table ->
-                    table.snapshot.personal && table.choice.kind == ScheduleKind.TEACHER &&
-                        teacherName?.let { table.choice.name.matchesTeacher(it) } == true
-                }
-                listOfNotNull(personal)
-            }
-            else -> saved.filter { it.choice.kind == ScheduleKind.GROUP && it.snapshot.personal }
-        }
-
-    val showScheduleSearch: Boolean
-        get() = section == ScheduleSection.OWN && scheduleSearchVisible
-
-    val visibleSchedule: TimeTable?
-        get() = schedule.takeIf { section == ScheduleSection.OWN }
-
-    val refreshableSchedule: Choice?
-        get() = openedSchedule ?: schedule?.choice
-
-    val academicCalendar: LocalAcademicCalendar
-        get() = LocalAcademicCalendar(academicPeriod, observedWeeks)
-
-    val personalStudentTimetable: TimeTable?
-        get() = schedule?.takeIf {
-            accountType == AccountType.STUDENT && section == ScheduleSection.OWN && openedSchedule == null &&
-                it.snapshot.personal && it.choice.kind == ScheduleKind.GROUP
-        }
-}
 
 internal data class SearchUiState(
     val directories: Map<Catalog, List<ScheduleDirectoryEntry>>,
@@ -164,6 +89,7 @@ internal fun ScreenState.toScheduleUiState() = ScheduleUiState(
     section = section,
     message = message,
     scheduleSearchVisible = scheduleSearchVisible,
+  selectedDay = selectedDay,
     schedule = schedule,
     saved = saved,
     authorization = authorization,

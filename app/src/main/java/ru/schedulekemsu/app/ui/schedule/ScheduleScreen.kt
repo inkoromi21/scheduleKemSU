@@ -65,13 +65,11 @@ import ru.schedulekemsu.app.ScheduleNavHost
 import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.SettingsRoute
 import ru.schedulekemsu.app.kemerovoDay
-import ru.schedulekemsu.app.academicWeekOn
-import ru.schedulekemsu.app.dayDataOn
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.navigateScheduleTab
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
 import ru.schedulekemsu.app.ui.state.ScheduleSection
-import ru.schedulekemsu.app.ui.state.ScheduleUiState
 import ru.schedulekemsu.app.ui.state.SearchUiState
 import ru.schedulekemsu.app.ui.state.isScheduleLoading
 import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
@@ -207,7 +205,8 @@ private fun ScheduleOwnContent(
                 selectedDay = selectedDay,
                 onDaySelected = { day ->
                     selectedDay = day
-                    visitId?.let { model.updateScheduleVisitDay(it, day) }
+          model.selectDay(day)
+          visitId?.let { model.updateScheduleVisitDay(it, day) }
                 },
                 daysState = daysState,
                 listState = listState,
@@ -384,14 +383,15 @@ private fun ScheduleContent(
     val refreshing = scheduleKey in state.manualRefreshes
     val calendar = state.academicCalendar
     val afterSemester = state.academicPeriod?.let { selectedDay > it.lastDay } == true
-    val missingDay = !afterSemester && refreshChoice != null && schedule?.dayDataOn(selectedDay, calendar) == null
-    val dayLoadFailed = scheduleKey?.let { ScheduleDayRequest(it, mondayOf(selectedDay)) } in state.dayLoadFailures
-    val checkingCache = scheduleKey in state.openingSchedules
-    val loadingDay = scheduleKey != null && scheduleKey in state.dayLoads
-    val scheduleLoading = state.isScheduleLoading(selectedDay)
-    val academicWeek = remember(schedule, selectedDay, calendar) {
-        schedule?.academicWeekOn(selectedDay, calendar)
-    }
+  val missingDay = !afterSemester && refreshChoice != null && !state.isDayCovered(selectedDay)
+  val dayLoadFailed =
+    scheduleKey?.let { ScheduleDayRequest(it, mondayOf(selectedDay)) } in state.dayLoadFailures
+  val checkingCache = scheduleKey in state.openingSchedules
+  val loadingDay = scheduleKey != null && scheduleKey in state.dayLoads
+  val scheduleLoading = state.isScheduleLoading(selectedDay)
+  val academicWeek = remember(schedule, selectedDay, calendar) {
+    state.academicWeek(selectedDay)
+  }
     val loadedContentReveal = rememberLoadingReveal(scheduleLoading)
     val refreshEnabled = !afterSemester && state.hasSession && !state.offline && !state.busy && !state.cacheClearing && !state.logoutPending &&
         (if (refreshChoice == null) !state.personalSyncActive else !checkingCache)

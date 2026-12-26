@@ -15,7 +15,8 @@ import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UserProfile
-import ru.schedulekemsu.app.dayDataOn
+import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
+import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.matchesTeacher
 import ru.schedulekemsu.app.ui.design.AppThemeMode
 import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
@@ -58,6 +59,7 @@ internal data class ScreenState(
     val scheduleSearchVisible: Boolean = false,
     val scheduleSearchQuery: String = "",
     val scheduleSearchCategory: ScheduleSearchCategory = ScheduleSearchCategory.TEACHERS,
+  val selectedDay: Int = kemerovoDay(),
     val schedule: TimeTable? = null,
     val saved: List<TimeTable> = emptyList(),
     val authStorageUnavailable: Boolean = false,
@@ -187,16 +189,30 @@ internal data class ScreenState(
     fun withScheduleSearchVisibility(visible: Boolean): ScreenState =
         if (scheduleSearchVisible == visible) this else copy(scheduleSearchVisible = visible)
 
-    fun withScheduleVisitDay(visitId: Long, day: Int): ScreenState {
-        val visit = scheduleVisit ?: return this
-        if (visit.id != visitId || visit.selectedDay == day) return this
-        return copy(scheduleVisit = visit.copy(selectedDay = day))
+  fun withSelectedDay(day: Int): ScreenState {
+    val updatedVisit = scheduleVisit?.let { visit ->
+      if (visit.selectedDay == day) visit else visit.copy(selectedDay = day)
     }
+    return if (selectedDay == day && updatedVisit == scheduleVisit) {
+      this
+    } else {
+      copy(selectedDay = day, scheduleVisit = updatedVisit)
+    }
+  }
+
+  fun withScheduleVisitDay(visitId: Long, day: Int): ScreenState {
+    val visit = scheduleVisit ?: return this
+    if (visit.id != visitId || (visit.selectedDay == day && selectedDay == day)) {
+      return this
+    }
+    return copy(selectedDay = day, scheduleVisit = visit.copy(selectedDay = day))
+  }
 
     fun withRestoredSchedule(previous: PreviousSchedule?, history: List<PreviousSchedule>): ScreenState = copy(
         schedule = previous?.table,
         openedSchedule = previous?.choice,
         message = null,
+    selectedDay = previous?.visit?.selectedDay ?: selectedDay,
         scheduleVisit = previous?.visit,
         scheduleHistory = history
     )
@@ -261,8 +277,12 @@ internal fun ScreenState.withDayResult(target: ScheduleDayRequest, warning: Stri
 internal fun ScreenState.withScheduleFailure(
     target: ScheduleDayRequest, selectedDay: Int, slot: ScheduleRefreshSlot, warning: String
 ): ScreenState = when {
-    refreshableSchedule?.key != target.key -> this
-    visibleSchedule?.dayDataOn(selectedDay, academicCalendar) == null -> withDayResult(target, warning)
-    slot == ScheduleRefreshSlot.MANUAL -> withRefreshWarning(target.key, warning)
-    else -> this
+  refreshableSchedule?.key != target.key -> this
+
+  !ScheduleDateQuery.isDayCovered(visibleSchedule, selectedDay, academicCalendar) ->
+    withDayResult(target, warning)
+
+  slot == ScheduleRefreshSlot.MANUAL -> withRefreshWarning(target.key, warning)
+
+  else -> this
 }

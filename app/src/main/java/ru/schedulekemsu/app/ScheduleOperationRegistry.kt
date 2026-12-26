@@ -70,10 +70,12 @@ internal class ScheduleOperations(private val screen: MutableStateFlow<ScreenSta
     val refresh = OwnedJobRegistry<ScheduleRefreshSlotKey>()
     val sync = OwnedJobRegistry<Unit>()
 
-    // Keep foreground precedence until this sync ends, even after the refresh completes.
-    private val foregroundKeys = mutableSetOf<Pair<ScheduleKind, Int>>()
+  // Keep foreground precedence until this sync ends, even after the refresh completes.
+  private val foregroundLock = Any()
+  private val foregroundKeys = mutableSetOf<Pair<ScheduleKind, Int>>()
 
-    fun syncCanPublish(key: Pair<ScheduleKind, Int>): Boolean = key !in foregroundKeys
+  fun syncCanPublish(key: Pair<ScheduleKind, Int>): Boolean =
+    synchronized(foregroundLock) { key !in foregroundKeys }
 
     fun ownsRefresh(
         key: ScheduleRefreshSlotKey, token: Any, account: Session, session: Session?,
@@ -91,7 +93,9 @@ internal class ScheduleOperations(private val screen: MutableStateFlow<ScreenSta
         key: ScheduleRefreshSlotKey, target: ScheduleDayRequest, userRequested: Boolean,
         token: Any, job: Job
     ) {
-        if (sync.contains(Unit)) foregroundKeys += key.scheduleKey
+    if (sync.contains(Unit)) {
+      synchronized(foregroundLock) { foregroundKeys += key.scheduleKey }
+    }
         val previous = refresh.register(key, token, job, onRegistered = {
             screen.update { it.withScheduleRefreshSlotStarted(key.scheduleKey, target, key.slot, userRequested) }
         }) {
@@ -128,8 +132,11 @@ internal class ScheduleOperations(private val screen: MutableStateFlow<ScreenSta
     }
 
     fun startSync(token: Any, job: Job) {
-        foregroundKeys.clear()
-        refresh.keys().mapTo(foregroundKeys) { it.scheduleKey }
+    val activeRefreshKeys = refresh.keys().map { key -> key.scheduleKey }
+    synchronized(foregroundLock) {
+      foregroundKeys.clear()
+      foregroundKeys.addAll(activeRefreshKeys)
+    }
         val previous = sync.register(Unit, token, job, onRegistered = {
             screen.update { it.copy(personalSyncActive = true, personalSyncOwner = token, personalScheduleError = null) }
         }) {
@@ -148,7 +155,7 @@ internal class ScheduleOperations(private val screen: MutableStateFlow<ScreenSta
 
     fun cancelAll(): List<Job> {
         val background = sync.clear()
-        foregroundKeys.clear()
+    synchronized(foregroundLock) { foregroundKeys.clear() }
         screen.update { it.copy(personalSyncActive = false, personalSyncOwner = null) }
         val visible = cancelVisible()
         background.forEach { it.cancel() }
@@ -162,4 +169,27 @@ internal suspend fun <T : Any> awaitScheduleResult(
     timeoutMillis: Long = 60_000L, load: suspend () -> T
 ): T = withTimeoutOrNull(timeoutMillis) { load() } ?: throw EiosTransientFailure().also {
     it.initCause(java.net.SocketTimeoutException())
+}
+
+internal fun <Key> MutableMap<Key, Any>.removeOwnedToken(key: Key, token: Any): Boolean {
+  if (this[key] !== token) {
+    return false
+  }
+  remove(key)
+  return true
+}
+
+internal fun <Key> removeOwnedScheduleRefresh(
+  key: Key,
+  token: Any,
+  job: Job,
+  tokens: MutableMap<Key, Any>,
+  requests: MutableMap<Key, Job>,
+): Boolean {
+  if (tokens[key] !== token || requests[key] !== job) {
+    return false
+  }
+  tokens.remove(key)
+  requests.remove(key)
+  return true
 }
