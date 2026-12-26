@@ -22,7 +22,6 @@ import ru.schedulekemsu.app.ui.auth.LoginCodeForm
 import ru.schedulekemsu.app.ui.auth.LoginPasswordDialog
 import ru.schedulekemsu.app.ui.auth.LoginScreen
 import ru.schedulekemsu.app.ui.design.ScheduleAppTheme
-import ru.schedulekemsu.app.ui.schedule.ScheduleScreen
 import ru.schedulekemsu.app.ui.state.AppUiState
 
 class MainActivity : ComponentActivity() {
@@ -68,7 +67,7 @@ class MainActivity : ComponentActivity() {
                     else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
         if (showSchedule && navController != null) {
-          ScheduleRoute(model, profileModel, searchModel, settingsModel, navController)
+          ScheduleAppNavigation(model, profileModel, searchModel, settingsModel, navController)
         }
         AuthRoute(
           authModel = authModel,
@@ -160,16 +159,4 @@ private fun AuthRoute(
       else -> Unit
     }
   }
-}
-
-@Composable
-private fun ScheduleRoute(
-  model: ScheduleViewModel,
-  profileModel: ProfileViewModel,
-  searchModel: SearchViewModel,
-  settingsModel: SettingsViewModel,
-  navController: androidx.navigation.NavHostController,
-) {
-  val schedule by model.scheduleState.collectAsStateWithLifecycle()
-  ScheduleScreen(schedule, model, profileModel, searchModel, settingsModel, navController)
 }

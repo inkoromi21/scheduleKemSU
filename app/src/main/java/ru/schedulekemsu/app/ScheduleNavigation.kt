@@ -5,18 +5,46 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.search.SearchViewModel
+import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
+import ru.schedulekemsu.app.ui.schedule.ProfilePage
+import ru.schedulekemsu.app.ui.schedule.ScheduleDestinationScreen
+import ru.schedulekemsu.app.ui.schedule.ScheduleDirectory
+import ru.schedulekemsu.app.ui.schedule.ScheduleScreenActions
+import ru.schedulekemsu.app.ui.schedule.ScheduleScreenTopBar
+import ru.schedulekemsu.app.ui.schedule.ScheduleTabs
+import ru.schedulekemsu.app.ui.schedule.rememberDirectoryState
 import ru.schedulekemsu.app.ui.state.ScheduleSection
 
 internal sealed interface ScheduleRoute {
@@ -178,6 +206,232 @@ private inline fun <reified T : ScheduleRoute> NavBackStackEntry.decodeRoute(): 
   null
 } catch (_: IllegalArgumentException) {
   null
+}
+
+@Composable
+internal fun ScheduleAppNavigation(
+  model: ScheduleViewModel,
+  profileModel: ProfileViewModel,
+  searchModel: SearchViewModel,
+  settingsModel: SettingsViewModel,
+  navController: NavHostController,
+) {
+  val state by model.scheduleState.collectAsStateWithLifecycle()
+  val search by searchModel.uiState.collectAsStateWithLifecycle()
+  val profile by profileModel.uiState.collectAsStateWithLifecycle()
+  val settings by settingsModel.uiState.collectAsStateWithLifecycle()
+  var searchSession by rememberSaveable { mutableIntStateOf(0) }
+  val directory = key(searchSession) { rememberDirectoryState(search.query, search.category) }
+  val entry by navController.currentBackStackEntryAsState()
+  val isSettings = entry?.destination?.hasRoute<SettingsRoute>() == true
+  val isProfile = entry?.destination?.hasRoute<ProfileRoute>() == true || isSettings
+  val isSearch = entry?.destination?.hasRoute<SearchDestination>() == true
+  val isOpenedSchedule = entry?.isScheduleDestination() == true
+  val canPopToPreviousSchedule = isOpenedSchedule &&
+    navController.previousBackStackEntry?.isScheduleDestination() == true
+
+  ScheduleNavigationEffects(
+    entry = entry,
+    state = state,
+    model = model,
+    searchModel = searchModel,
+    navController = navController,
+    isProfile = isProfile,
+    isSearch = isSearch,
+    isOpenedSchedule = isOpenedSchedule,
+  )
+  val onReturnToOwn: () -> Unit = {
+    searchSession++
+    returnToOwnDestination(navController)
+  }
+  val scheduleActions = remember(model, navController) {
+    ScheduleScreenActions(
+      onSelectDay = model::selectDay,
+      onRefreshVisibleSchedule = model::refreshVisibleSchedule,
+      onEnsureScheduleDay = model::ensureScheduleDay,
+      onRetryInitialSchedule = model::retryInitialSchedule,
+      onOpenLessonParticipant = model::openLessonParticipant,
+      onCancelParticipantLookup = model::cancelParticipantLookup,
+      onReturnToOwn = onReturnToOwn,
+    )
+  }
+
+  Scaffold(
+    Modifier.imePadding(),
+    topBar = {
+      ScheduleScreenTopBar(
+        state = state,
+        isSettings = isSettings,
+        isProfile = isProfile,
+        isSearch = isSearch,
+        canNavigateBack = canPopToPreviousSchedule,
+        onNavigateBack = { navController.popBackStack() },
+        onOpenProfileSettings = {
+          if (!isProfile) {
+            navController.navigate(ProfileRoute) { launchSingleTop = true }
+          } else {
+            navController.navigate(SettingsRoute) { launchSingleTop = true }
+          }
+        },
+        onOpenSearch = { openSearchDestination(navController) },
+      )
+    },
+    bottomBar = {
+      if (!isSettings) {
+        ScheduleTabs(
+          enabled = state.hasSession && !state.logoutPending,
+          isProfile = isProfile,
+          onSelectSection = { section -> navigateScheduleTab(navController, section, isProfile) },
+        )
+      }
+    },
+  ) { padding ->
+    val contentModifier = Modifier.padding(padding).consumeWindowInsets(padding)
+      .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+    ScheduleNavHost(
+      navController = navController,
+      own = {
+        ScheduleDestinationScreen(
+          state = state,
+          initialDay = state.selectedDay,
+          isActive = entry?.destination?.hasRoute<OwnRoute>() == true &&
+            state.openedSchedule == null,
+          actions = scheduleActions,
+          modifier = contentModifier,
+        )
+      },
+      search = {
+        ScheduleDirectory(
+          state = search,
+          directory = directory,
+          onQueryChange = searchModel::updateQuery,
+          onCategoryChange = searchModel::updateCategory,
+          onRetry = searchModel::retry,
+          onChoose = { choice ->
+            if (searchModel.chooseResult(choice)) {
+              openScheduleDestination(
+                navController = navController,
+                choice = choice,
+                day = state.selectedDay,
+                visitId = model.allocateVisitId(),
+                popSearch = true,
+              )
+            }
+          },
+          modifier = contentModifier,
+        )
+      },
+      group = { destination ->
+        ScheduleDestinationScreen(
+          state = state,
+          initialDay = destination.day ?: state.selectedDay,
+          isActive = entry?.destination?.hasRoute<GroupDestination>() == true &&
+            state.openedSchedule?.key == (ScheduleKind.GROUP to destination.id),
+          actions = scheduleActions,
+          modifier = contentModifier,
+        )
+      },
+      teacher = { destination ->
+        ScheduleDestinationScreen(
+          state = state,
+          initialDay = destination.day ?: state.selectedDay,
+          isActive = entry?.destination?.hasRoute<TeacherDestination>() == true &&
+            state.openedSchedule?.key == (ScheduleKind.TEACHER to destination.id),
+          actions = scheduleActions,
+          modifier = contentModifier,
+        )
+      },
+      profile = {
+        if (entry?.destination?.hasRoute<ProfileRoute>() == true) {
+          ProfilePage(
+            scheduleState = state,
+            profileState = profile,
+            settingsState = settings,
+            groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
+            settings = false,
+            onProfileVisible = profileModel::onProfileScreenVisible,
+            onRetryProfile = profileModel::retryProfile,
+            onSelectSubgroup = profileModel::selectSubgroup,
+            onSelectTheme = settingsModel::setTheme,
+            onLogout = model::logout,
+            modifier = contentModifier,
+          )
+        }
+      },
+      settings = {
+        ProfilePage(
+          scheduleState = state,
+          profileState = profile,
+          settingsState = settings,
+          groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
+          settings = true,
+          onProfileVisible = profileModel::onProfileScreenVisible,
+          onRetryProfile = profileModel::retryProfile,
+          onSelectSubgroup = profileModel::selectSubgroup,
+          onSelectTheme = settingsModel::setTheme,
+          onLogout = model::logout,
+          modifier = contentModifier,
+        )
+      },
+    )
+  }
+}
+
+@Composable
+private fun ScheduleNavigationEffects(
+  entry: NavBackStackEntry?,
+  state: ScheduleUiState,
+  model: ScheduleViewModel,
+  searchModel: SearchViewModel,
+  navController: NavHostController,
+  isProfile: Boolean,
+  isSearch: Boolean,
+  isOpenedSchedule: Boolean,
+) {
+  LaunchedEffect(model, navController) {
+    model.navigationRequests.collect { request ->
+      when (request) {
+        is ScheduleNavigationRequest.OpenSchedule -> openScheduleDestination(
+          navController = navController,
+          choice = request.choice,
+          day = request.day,
+          visitId = model.allocateVisitId(),
+        )
+      }
+    }
+  }
+  LaunchedEffect(entry, state.hasSession, state.logoutPending) {
+    if (!state.hasSession || state.logoutPending) {
+      return@LaunchedEffect
+    }
+    val currentEntry = entry ?: return@LaunchedEffect
+    when {
+      isProfile -> model.syncSectionFromNavigation(ScheduleSection.PROFILE)
+
+      isSearch -> model.syncSectionFromNavigation(ScheduleSection.OWN)
+
+      isOpenedSchedule -> {
+        val target = currentEntry.toScheduleTarget()
+        if (target != null) {
+          model.syncScheduleDestination(target.choice, target.day, target.visitId)
+        } else {
+          returnToOwnDestination(navController)
+        }
+      }
+
+      else -> {
+        model.syncSectionFromNavigation(ScheduleSection.OWN)
+        model.returnToOwnSchedule()
+      }
+    }
+  }
+  LaunchedEffect(isSearch) {
+    if (isSearch) {
+      searchModel.openSearch()
+    } else {
+      searchModel.closeSearch()
+    }
+  }
 }
 
 @Composable

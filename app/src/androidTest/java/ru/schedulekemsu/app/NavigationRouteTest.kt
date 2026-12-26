@@ -407,4 +407,47 @@ internal class NavigationRouteTest {
     assertTrue(controller.currentBackStackEntry?.destination?.hasRoute<OwnRoute>() == true)
     compose.onNodeWithText("own-screen").assertIsDisplayed()
   }
+
+  @Test
+  fun invalidScheduleRouteSafelyReturnsToOwnDestination() {
+    lateinit var controller: TestNavHostController
+
+    compose.setContent {
+      val nav = remember {
+        TestNavHostController(
+          androidx.test.core.app.ApplicationProvider.getApplicationContext(),
+        ).apply {
+          navigatorProvider.addNavigator(ComposeNavigator())
+        }
+      }
+      val entry by nav.currentBackStackEntryAsState()
+      LaunchedEffect(entry) {
+        val currentEntry = entry ?: return@LaunchedEffect
+        if (currentEntry.isScheduleDestination() && currentEntry.toScheduleTarget() == null) {
+          returnToOwnDestination(nav)
+        }
+      }
+      controller = nav
+      ScheduleNavHost(
+        navController = nav,
+        own = { Text("own-screen") },
+        group = { route -> Text("group:${route.id}") },
+        teacher = { route -> Text("teacher:${route.id}") },
+        profile = { Text("profile-screen") },
+        settings = { Text("settings-screen") },
+      )
+    }
+
+    compose.onNodeWithText("own-screen").assertIsDisplayed()
+
+    compose.runOnIdle { controller.navigate(GroupDestination(id = 0)) }
+    compose.waitForIdle()
+    assertTrue(controller.currentBackStackEntry?.destination?.hasRoute<OwnRoute>() == true)
+    compose.onNodeWithText("own-screen").assertIsDisplayed()
+
+    compose.runOnIdle { controller.navigate(TeacherDestination(id = -5)) }
+    compose.waitForIdle()
+    assertTrue(controller.currentBackStackEntry?.destination?.hasRoute<OwnRoute>() == true)
+    compose.onNodeWithText("own-screen").assertIsDisplayed()
+  }
 }
