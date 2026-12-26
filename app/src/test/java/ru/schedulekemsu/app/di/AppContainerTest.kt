@@ -34,6 +34,7 @@ import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.reply
 
 internal class AppContainerTest : EiosApiTestSupport() {
@@ -179,6 +180,19 @@ internal class AppContainerTest : EiosApiTestSupport() {
           container.profileViewModelFactory.create(DummyViewModel::class.java)
         }.exceptionOrNull()
         assertTrue(unsupportedProfile is IllegalArgumentException)
+
+        val searchViewModel = container.searchViewModelFactory.create(
+          SearchViewModel::class.java,
+        )
+        assertNotNull(searchViewModel)
+        assertEquals(
+          container.authRepository.authorization.value,
+          searchViewModel.uiState.value.authorization,
+        )
+        val unsupportedSearch = runCatching {
+          container.searchViewModelFactory.create(DummyViewModel::class.java)
+        }.exceptionOrNull()
+        assertTrue(unsupportedSearch is IllegalArgumentException)
       } finally {
         container.close()
       }

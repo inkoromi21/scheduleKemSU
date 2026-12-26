@@ -1,8 +1,9 @@
 package ru.schedulekemsu.app
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -14,15 +15,15 @@ import java.io.IOException
 import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
-import ru.schedulekemsu.app.presentation.ScheduleSearchController
-import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
-import ru.schedulekemsu.app.ui.schedule.directoryMatches
+import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
+import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
+import ru.schedulekemsu.app.presentation.search.SearchViewModel
+import ru.schedulekemsu.app.presentation.search.directoryMatches
 import ru.schedulekemsu.app.ui.state.PreviousSchedule
 import ru.schedulekemsu.app.ui.state.ScheduleSection
 import ru.schedulekemsu.app.ui.state.ScheduleVisit
 import ru.schedulekemsu.app.ui.state.ScreenState
-import ru.schedulekemsu.app.ui.state.toSearchUiState
-import kotlin.coroutines.EmptyCoroutineContext
 
 internal class ScheduleTest : EiosApiTestSupport() {
     @Test
@@ -659,40 +660,59 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: ${request.route}")
             }
         }
-        fixture.repo.session = Session("tester", "access", null, null, accountType = AccountType.STUDENT)
-        val screen = MutableStateFlow(ScreenState(ready = true, hasSession = true, section = ScheduleSection.OWN))
-        val controller = ScheduleSearchController(
-            screen = screen,
-            scope = CoroutineScope(coroutineContext),
-            repository = fixture.repo,
-            network = NetworkCoordinator(),
-            accountContext = { EmptyCoroutineContext },
-            online = { true }
-        )
+    val vmScope = CoroutineScope(
+      kotlinx.coroutines.SupervisorJob() + coroutineContext.minusKey(kotlinx.coroutines.Job),
+    )
+    val container = AppContainer(
+      policy = NetworkPolicy(),
+      clock = SystemNetworkClock,
+      network = NetworkCoordinator(),
+      networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = true)),
+      api = fixture.api,
+    )
+    container.authRepository.session =
+      Session("tester", "access", null, null, accountType = AccountType.STUDENT)
+    val viewModel = SearchViewModel(
+      directoryRepository = container.directoryRepository,
+      authRepository = container.authRepository,
+      network = container.network,
+      networkStatus = container.networkStatus,
+      coroutineScope = vmScope,
+    )
+    try {
+      assertTrue(fixture.requests.isEmpty())
 
-        assertTrue(fixture.requests.isEmpty())
+      viewModel.openSearch()
+      viewModel.activeRequests().forEach { it.join() }
+      kotlinx.coroutines.withTimeout(5_000L) {
+        viewModel.uiState.first { state ->
+          state.directoryLoading.isEmpty() &&
+            Catalog.TEACHERS in state.directories &&
+            Catalog.GROUPS in state.directories
+        }
+      }
 
-        controller.openScheduleSearch()
-        controller.activeRequests().forEach { it.join() }
+      assertEquals(3, fixture.requests.size)
+      assertEquals(
+        setOf("teacherList", "facultyList", "groupList?facultyId=8"),
+        fixture.requests.map { it.route }.toSet(),
+      )
+      assertEquals(
+        listOf("Иванов Иван Иванович"),
+        viewModel.uiState.value.directories[Catalog.TEACHERS]?.map { it.choice.name },
+      )
+      assertEquals(
+        listOf("ПИ-251"),
+        viewModel.uiState.value.directories[Catalog.GROUPS]?.map { it.choice.name },
+      )
 
-        assertEquals(3, fixture.requests.size)
-        assertEquals(
-            setOf("teacherList", "facultyList", "groupList?facultyId=8"),
-            fixture.requests.map { it.route }.toSet()
-        )
-        assertEquals(
-            listOf("Иванов Иван Иванович"),
-            screen.value.directories[Catalog.TEACHERS]?.map { it.choice.name }
-        )
-        assertEquals(
-            listOf("ПИ-251"),
-            screen.value.directories[Catalog.GROUPS]?.map { it.choice.name }
-        )
-
-        controller.closeScheduleSearch()
-        controller.openScheduleSearch()
-        controller.activeRequests().forEach { it.join() }
-        assertEquals(3, fixture.requests.size)
+      viewModel.closeSearch()
+      viewModel.openSearch()
+      viewModel.activeRequests().forEach { it.join() }
+      assertEquals(3, fixture.requests.size)
+    } finally {
+      vmScope.cancel()
+    }
     }
 
     @Test
@@ -911,9 +931,8 @@ internal class ScheduleTest : EiosApiTestSupport() {
         assertNull(employeeScreen.withSavedSchedules(listOf(otherTeacher, oldGroup)).visibleSchedule)
 
         for (table in listOf(otherTeacher, oldGroup)) {
-            val search = employeeScreen.copy(scheduleSearchVisible = true)
-            assertEquals(teacher, search.visibleSchedule)
-            val detail = search.copy(openedSchedule = table.choice, scheduleSearchVisible = false).withSavedSchedules(cache)
+      assertEquals(teacher, employeeScreen.visibleSchedule)
+      val detail = employeeScreen.copy(openedSchedule = table.choice).withSavedSchedules(cache)
             assertEquals(table, detail.visibleSchedule)
             assertEquals(listOf(teacher), detail.personalSchedules)
         }
@@ -927,17 +946,14 @@ internal class ScheduleTest : EiosApiTestSupport() {
         val history = listOf(PreviousSchedule(null, group, null))
         val profile = ScreenState(
             section = ScheduleSection.PROFILE,
-            scheduleSearchVisible = true,
             openedSchedule = teacher.choice,
             schedule = teacher,
             scheduleVisit = visit,
             scheduleHistory = history
         ).withSavedSchedules(listOf(group, teacher))
 
-        assertFalse(profile.showScheduleSearch)
         assertNull(profile.visibleSchedule)
         val returned = profile.copy(section = ScheduleSection.OWN)
-        assertTrue(returned.showScheduleSearch)
         assertEquals(teacher, returned.visibleSchedule)
         assertEquals(visit, returned.scheduleVisit)
         assertEquals(history, returned.scheduleHistory)
@@ -998,34 +1014,74 @@ internal class ScheduleTest : EiosApiTestSupport() {
         assertEquals(detail.id, detailState.withScheduleVisitDay(source.id, 20_817).scheduleVisit?.id)
     }
 
-    @Test
-    fun searchQueryAndCategorySurviveVisibilityAndScheduleNavigationChanges() {
-        val initial = ScreenState(hasSession = true)
-            .withScheduleSearchQuery("ПИ-251")
-            .withScheduleSearchCategory(ScheduleSearchCategory.GROUPS)
-            .withScheduleSearchVisibility(true)
-        val closed = initial.withScheduleSearchVisibility(false)
-        val selected = closed.copy(
-            openedSchedule = Choice(42, "ПИ-251", ScheduleKind.GROUP),
-            scheduleVisit = ScheduleVisit(7, 20_796),
-            scheduleSearchVisible = false
-        )
-        val profile = selected.withNavigationSection(ScheduleSection.PROFILE)
-        val returned = profile.withNavigationSection(ScheduleSection.OWN)
-            .withScheduleSearchVisibility(true)
-
-        for (state in listOf(initial, closed, selected, profile, returned)) {
-            val search = state.toSearchUiState()
-            assertEquals("ПИ-251", search.query)
-            assertEquals(ScheduleSearchCategory.GROUPS, search.category)
-        }
-        assertEquals(42, returned.openedSchedule?.id)
-        assertEquals(7L, returned.scheduleVisit?.id)
-
-        val reset = returned.resetScheduleSearchState()
-        assertEquals("", reset.scheduleSearchQuery)
-        assertEquals(ScheduleSearchCategory.TEACHERS, reset.scheduleSearchCategory)
+  @Test
+  fun searchQueryAndCategorySurviveVisibilityAndScheduleNavigationChanges() = runBlocking {
+    val fixture = Fixture { request ->
+      when (request.route) {
+        "teacherList" -> request.reply(200, """{"teacherList":[]}""")
+        "facultyList" -> request.reply(200, """{"result":[]}""")
+        else -> request.reply(200, """{"result":[]}""")
+      }
     }
+    val vmScope = CoroutineScope(
+      kotlinx.coroutines.SupervisorJob() + coroutineContext.minusKey(kotlinx.coroutines.Job),
+    )
+    val container = AppContainer(
+      policy = NetworkPolicy(),
+      clock = SystemNetworkClock,
+      network = NetworkCoordinator(),
+      networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = true)),
+      api = fixture.api,
+    )
+    container.authRepository.session =
+      Session("tester", "access", null, null, accountType = AccountType.STUDENT)
+    val viewModel = SearchViewModel(
+      directoryRepository = container.directoryRepository,
+      authRepository = container.authRepository,
+      network = container.network,
+      networkStatus = container.networkStatus,
+      coroutineScope = vmScope,
+    )
+    try {
+      viewModel.openSearch()
+      viewModel.updateQuery("ПИ-251")
+      viewModel.updateCategory(ScheduleSearchCategory.GROUPS)
+      viewModel.activeRequests().forEach { it.join() }
+
+      viewModel.closeSearch()
+      val selected = ScreenState(hasSession = true).copy(
+        openedSchedule = Choice(42, "ПИ-251", ScheduleKind.GROUP),
+        scheduleVisit = ScheduleVisit(7, 20_796),
+      )
+      val profile = selected.withNavigationSection(ScheduleSection.PROFILE)
+      val returned = profile.withNavigationSection(ScheduleSection.OWN)
+      viewModel.openSearch()
+      viewModel.activeRequests().forEach { it.join() }
+      kotlinx.coroutines.withTimeout(5_000L) {
+        viewModel.uiState.first { state ->
+          state.visible &&
+            state.query == "ПИ-251" &&
+            state.category == ScheduleSearchCategory.GROUPS
+        }
+      }
+
+      assertEquals("ПИ-251", viewModel.uiState.value.query)
+      assertEquals(ScheduleSearchCategory.GROUPS, viewModel.uiState.value.category)
+      assertEquals(42, returned.openedSchedule?.id)
+      assertEquals(7L, returned.scheduleVisit?.id)
+
+      viewModel.resetSearch()
+      kotlinx.coroutines.withTimeout(5_000L) {
+        viewModel.uiState.first { state ->
+          state.query == "" && state.category == ScheduleSearchCategory.TEACHERS
+        }
+      }
+      assertEquals("", viewModel.uiState.value.query)
+      assertEquals(ScheduleSearchCategory.TEACHERS, viewModel.uiState.value.category)
+    } finally {
+      vmScope.cancel()
+    }
+  }
 
     @Test
     fun directorySearchListsTeachersFirstAndGroupsOnlyStudyGroupsByInstitute() {
@@ -1189,10 +1245,10 @@ internal class ScheduleTest : EiosApiTestSupport() {
     private inner class Fixture(respond: (Request) -> Response) {
         val requests = mutableListOf<Request>()
         val savedSessions = mutableListOf<Session>()
-        private val api = testApi { request ->
-            requests += request
-            respond(request)
-        }
+    val api = testApi { request ->
+      requests += request
+      respond(request)
+    }
         val clock = TestTimeSource()
         val repo = scheduleRepository(
             api,

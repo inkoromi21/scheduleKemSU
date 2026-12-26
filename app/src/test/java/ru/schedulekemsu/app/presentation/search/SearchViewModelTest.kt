@@ -1,0 +1,540 @@
+package ru.schedulekemsu.app.presentation.search
+
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import ru.schedulekemsu.app.AccountType
+import ru.schedulekemsu.app.Catalog
+import ru.schedulekemsu.app.Choice
+import ru.schedulekemsu.app.EiosApi
+import ru.schedulekemsu.app.EiosApiTestSupport
+import ru.schedulekemsu.app.FakeNetworkClock
+import ru.schedulekemsu.app.NetworkCoordinator
+import ru.schedulekemsu.app.NetworkPolicy
+import ru.schedulekemsu.app.ScheduleConnection
+import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.ScheduleViewModel
+import ru.schedulekemsu.app.Session
+import ru.schedulekemsu.app.data.network.NetworkStatusProvider
+import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.kemerovoDay
+import ru.schedulekemsu.app.reply
+
+internal class SearchViewModelTest : EiosApiTestSupport() {
+  @Test
+  fun lazyLoadsDirectoriesOnlyOnOpenPreservesCompletenessAndFiltersCategories() = runBlocking {
+    val teacherCalls = AtomicInteger()
+    val facultyCalls = AtomicInteger()
+    val groupCalls = AtomicInteger()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList" -> {
+          teacherCalls.incrementAndGet()
+          request.reply(
+            200,
+            """{"teacherList":[
+              {"prepId":1,"fio":"Пирогова Мария"},
+              {"prepId":2,"fio":"Зотов Артём"},
+              {"prepId":3,"fio":"Петров П.П."}
+            ]}""",
+          )
+        }
+
+        "/api/schedule/integration/facultyList" -> {
+          facultyCalls.incrementAndGet()
+          request.reply(
+            200,
+            """{"result":[
+              {"Id":10,"Faculty":"Институт цифры"},
+              {"Id":20,"Faculty":"Институт биологии"}
+            ]}""",
+          )
+        }
+
+        "/api/schedule/integration/groupList" -> {
+          groupCalls.incrementAndGet()
+          when (request.url.parameters["facultyId"]) {
+            "10" -> request.reply(
+              200,
+              """{"result":[
+                {"Id":42,"GroupName":"ПИ-251"},
+                {"Id":43,"GroupName":"ПИ-252"}
+              ]}""",
+            )
+
+            "20" -> request.reply(
+              200,
+              """{"result":[{"Id":55,"GroupName":"БИ-251"}]}""",
+            )
+
+            else -> request.reply(404, "{}")
+          }
+        }
+
+        else -> request.reply(404, "{}")
+      }
+    }
+    val container = createContainer(api = api, clock = clock)
+    val store = ViewModelStore()
+    try {
+      container.authRepository.session = studentSession("student-search")
+      val viewModel = ViewModelProvider(store, container.searchViewModelFactory)[
+        SearchViewModel::class.java,
+      ]
+
+      // Lazy loading: no network calls until openSearch() is invoked.
+      assertEquals(0, teacherCalls.get() + facultyCalls.get() + groupCalls.get())
+      assertFalse(viewModel.uiState.value.visible)
+
+      viewModel.openSearch()
+      val loadedTeachers = viewModel.awaitState { state ->
+        state.visible &&
+          state.directoryLoading.isEmpty() &&
+          state.resultsReady &&
+          state.results.singleOrNull()?.flat?.size == 3
+      }
+      assertEquals(1, teacherCalls.get())
+      assertEquals(1, facultyCalls.get())
+      assertEquals(2, groupCalls.get())
+      assertEquals(
+        listOf("Зотов Артём", "Петров П.П.", "Пирогова Мария"),
+        loadedTeachers.results.single().flat.map { entry -> entry.choice.name },
+      )
+
+      // Yo/Ye and case-insensitive teacher filtering.
+      viewModel.updateQuery("артем")
+      val filteredTeacher = viewModel.awaitState { state ->
+        state.query == "артем" &&
+          state.resultsReady &&
+          state.results.singleOrNull()?.flat?.map { entry -> entry.choice.id } == listOf(2)
+      }
+      assertEquals("Зотов Артём", filteredTeacher.results.single().flat.single().choice.name)
+
+      // Switching category to GROUPS keeps groups grouped by institute and complete.
+      viewModel.updateQuery("")
+      viewModel.updateCategory(ScheduleSearchCategory.GROUPS)
+      val allGroups = viewModel.awaitState { state ->
+        state.category == ScheduleSearchCategory.GROUPS &&
+          state.resultsReady &&
+          state.results.singleOrNull()?.institutes?.size == 2
+      }
+      assertEquals(
+        listOf("Институт биологии", "Институт цифры"),
+        allGroups.results.single().institutes.keys.toList(),
+      )
+      assertEquals(
+        listOf("ПИ-251", "ПИ-252"),
+        allGroups.results.single().institutes.getValue("Институт цифры").map { entry ->
+          entry.choice.name
+        },
+      )
+
+      // Filter groups by space/hyphen tolerant query.
+      viewModel.updateQuery("пи 251")
+      val matchedGroup = viewModel.awaitState { state ->
+        state.query == "пи 251" &&
+          state.resultsReady &&
+          state.results.singleOrNull()?.institutes?.values?.flatten()?.size == 1
+      }
+      assertEquals(
+        42,
+        matchedGroup.results.single().institutes.getValue("Институт цифры").single().choice.id,
+      )
+
+      // Close and reopen within 24h TTL preserves query/category and issues 0 extra requests.
+      viewModel.closeSearch()
+      viewModel.awaitState { state -> !state.visible }
+      clock.advanceBy(23.hours)
+      viewModel.openSearch()
+      viewModel.awaitState { state -> state.visible && state.directoryLoading.isEmpty() }
+      assertEquals("пи 251", viewModel.uiState.value.query)
+      assertEquals(ScheduleSearchCategory.GROUPS, viewModel.uiState.value.category)
+      assertEquals(1, teacherCalls.get())
+      assertEquals(1, facultyCalls.get())
+      assertEquals(2, groupCalls.get())
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
+  @Test
+  fun errorsAndRetryRecoverDirectoryAndOfflineServesCache() = runBlocking<Unit> {
+    val teacherCalls = AtomicInteger()
+    val networkStatus = MutableNetworkStatusProvider(online = true)
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList" -> {
+          if (teacherCalls.incrementAndGet() == 1) {
+            request.reply(500, "{}")
+          } else {
+            request.reply(
+              200,
+              """{"teacherList":[{"prepId":7,"fio":"Иванов Иван"}]}""",
+            )
+          }
+        }
+
+        "/api/schedule/integration/facultyList" -> request.reply(200, """{"result":[]}""")
+
+        else -> request.reply(404, "{}")
+      }
+    }
+    val container = createContainer(api = api, clock = clock, networkStatus = networkStatus)
+    val store = ViewModelStore()
+    try {
+      container.authRepository.session = studentSession("student-retry")
+      val viewModel = ViewModelProvider(store, container.searchViewModelFactory)[
+        SearchViewModel::class.java,
+      ]
+      viewModel.openSearch()
+
+      val failed = viewModel.awaitState { state ->
+        state.directoryLoading.isEmpty() && Catalog.TEACHERS in state.directoryErrors
+      }
+      assertTrue(failed.error != null)
+      assertEquals(1, teacherCalls.get())
+
+      clock.advanceBy(2.minutes)
+      viewModel.retry(ScheduleSearchCategory.TEACHERS)
+      val recovered = viewModel.awaitState { state ->
+        state.directoryLoading.isEmpty() &&
+          state.directoryErrors.isEmpty() &&
+          state.resultsReady &&
+          state.results.singleOrNull()?.flat?.singleOrNull()?.choice?.id == 7
+      }
+      assertNull(recovered.error)
+      assertEquals(2, teacherCalls.get())
+
+      // Go offline and recreate SearchViewModel: cached directory is served without network.
+      store.clear()
+      networkStatus.online = false
+      val freshStore = ViewModelStore()
+      try {
+        val offlineVm = ViewModelProvider(freshStore, container.searchViewModelFactory)[
+          SearchViewModel::class.java,
+        ]
+        offlineVm.openSearch()
+        val offlineState = offlineVm.awaitState { state ->
+          state.offline &&
+            state.directoryLoading.isEmpty() &&
+            state.resultsReady &&
+            state.results.singleOrNull()?.flat?.singleOrNull()?.choice?.id == 7
+        }
+        assertEquals(2, teacherCalls.get())
+        assertTrue(offlineState.offline)
+        assertTrue(offlineState.directoryErrors.isEmpty())
+
+        // Reconnect after TTL expires triggers automatic refresh while visible.
+        clock.advanceBy(25.hours)
+        networkStatus.online = true
+        offlineVm.awaitState { state ->
+          !state.offline && state.directoryLoading.isEmpty() && teacherCalls.get() == 3
+        }
+      } finally {
+        freshStore.clear()
+      }
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
+  @Test
+  fun concurrentLoadsDeduplicateAndOnClearedCancelsActiveDirectoryRequests() = runBlocking {
+    val entered = CompletableDeferred<Unit>()
+    val calls = AtomicInteger()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList" -> {
+          calls.incrementAndGet()
+          entered.complete(Unit)
+          awaitCancellation()
+        }
+
+        "/api/schedule/integration/facultyList" -> request.reply(200, """{"result":[]}""")
+
+        else -> request.reply(404, "{}")
+      }
+    }
+    val container = createContainer(api = api, clock = clock)
+    val store = ViewModelStore()
+    try {
+      container.authRepository.session = studentSession("student-cancel")
+      val viewModel = ViewModelProvider(store, container.searchViewModelFactory)[
+        SearchViewModel::class.java,
+      ]
+      viewModel.openSearch()
+      entered.await()
+      val teacherJob = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      // Repeated opens and category switches reuse the single in-flight request.
+      viewModel.updateCategory(ScheduleSearchCategory.GROUPS)
+      viewModel.updateCategory(ScheduleSearchCategory.TEACHERS)
+      viewModel.openSearch()
+      assertEquals(1, calls.get())
+
+      store.clear()
+      teacherJob.join()
+      assertTrue(teacherJob.isCancelled)
+      assertTrue(viewModel.activeRequests().isEmpty())
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
+  @Test
+  fun accountSwitchAndLogoutResetSearchStateAndIsolateDirectories() = runBlocking {
+    val calls = AtomicInteger()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList" -> {
+          val id = calls.incrementAndGet()
+          request.reply(
+            200,
+            """{"teacherList":[{"prepId":$id,"fio":"Преподаватель $id"}]}""",
+          )
+        }
+
+        "/api/schedule/integration/facultyList" -> request.reply(200, """{"result":[]}""")
+
+        else -> request.reply(404, "{}")
+      }
+    }
+    val container = createContainer(api = api, clock = clock)
+    val store = ViewModelStore()
+    try {
+      container.authRepository.session = studentSession("account-a")
+      val viewModel = ViewModelProvider(store, container.searchViewModelFactory)[
+        SearchViewModel::class.java,
+      ]
+      viewModel.openSearch()
+      viewModel.updateQuery("Преподаватель")
+      viewModel.updateCategory(ScheduleSearchCategory.GROUPS)
+      viewModel.awaitState { state ->
+        state.directoryLoading.isEmpty() &&
+          state.directories[Catalog.TEACHERS]?.singleOrNull()?.choice?.id == 1
+      }
+
+      // Logout resets search visibility, query, category, and loaded directories.
+      container.authRepository.logout()
+      val signedOut = viewModel.awaitState { state ->
+        !state.visible && state.query.isEmpty() && state.directories.isEmpty()
+      }
+      assertEquals(ScheduleSearchCategory.TEACHERS, signedOut.category)
+      assertTrue(signedOut.results.isEmpty())
+
+      // Next account gets clean state and loads its own directory snapshot on open.
+      container.authRepository.session = studentSession("account-b")
+      viewModel.openSearch()
+      val nextAccount = viewModel.awaitState { state ->
+        state.visible &&
+          state.directoryLoading.isEmpty() &&
+          state.directories[Catalog.TEACHERS]?.singleOrNull()?.choice?.id == 2
+      }
+      assertEquals("", nextAccount.query)
+      assertEquals(ScheduleSearchCategory.TEACHERS, nextAccount.category)
+      assertEquals(2, calls.get())
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
+  @Test
+  fun choosingSearchResultOpensScheduleAndBackRestoresPreviousWithoutViewModelCoupling() =
+    runBlocking {
+      val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+      val api = testApi(coordinator = testCoordinator(clock)) { request ->
+        when (request.url.encodedPath) {
+          "/api/schedule/integration/teacherList" -> request.reply(
+            200,
+            """{"teacherList":[{"prepId":18,"fio":"Петров Пётр"}]}""",
+          )
+
+          "/api/schedule/integration/facultyList" -> request.reply(
+            200,
+            """{"result":[{"Id":8,"Faculty":"Институт цифры"}]}""",
+          )
+
+          "/api/schedule/integration/groupList" -> request.reply(
+            200,
+            """{"result":[{"Id":42,"GroupName":"ПИ-251"}]}""",
+          )
+
+          else -> request.reply(200, """{"success":true,"result":{}}""")
+        }
+      }
+      val container = createContainer(api = api, clock = clock)
+      val store = ViewModelStore()
+      try {
+        container.authRepository.session = studentSession("student-open")
+        val searchViewModel = ViewModelProvider(store, container.searchViewModelFactory)[
+          SearchViewModel::class.java,
+        ]
+        val scheduleViewModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
+          ScheduleViewModel::class.java,
+        ]
+        withTimeout(5_000L) {
+          scheduleViewModel.appState.first { app -> app.ready && app.hasSession }
+        }
+
+        // Unknown choice is rejected when search is closed or not present in directories.
+        val unknown = Choice(999, "Несуществующая", ScheduleKind.GROUP)
+        assertFalse(searchViewModel.chooseResult(unknown))
+
+        searchViewModel.openSearch()
+        searchViewModel.updateCategory(ScheduleSearchCategory.GROUPS)
+        searchViewModel.updateQuery("ПИ-251")
+        searchViewModel.awaitState { state ->
+          state.directoryLoading.isEmpty() &&
+            state.directories[Catalog.GROUPS]?.singleOrNull()?.choice?.id == 42
+        }
+        assertFalse(searchViewModel.chooseResult(unknown))
+
+        val groupChoice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+        val day = kemerovoDay()
+        assertTrue(searchViewModel.chooseResult(groupChoice))
+        // Search closes while keeping query and category intact.
+        val closedSearch = searchViewModel.awaitState { state -> !state.visible }
+        assertEquals("ПИ-251", closedSearch.query)
+        assertEquals(ScheduleSearchCategory.GROUPS, closedSearch.category)
+
+        // UI bridge forwards chosen schedule to ScheduleViewModel without VM-to-VM coupling.
+        scheduleViewModel.openScheduleFromSearch(groupChoice, day)
+        val opened = withTimeout(5_000L) {
+          scheduleViewModel.scheduleState.first { state -> state.openedSchedule?.id == 42 }
+        }
+        assertEquals(groupChoice, opened.openedSchedule)
+        assertEquals(1, opened.scheduleHistory.size)
+
+        // Back closes opened schedule and restores previous schedule state cleanly.
+        scheduleViewModel.closeSchedule()
+        val closed = withTimeout(5_000L) {
+          scheduleViewModel.scheduleState.first { state -> state.openedSchedule == null }
+        }
+        assertNull(closed.openedSchedule)
+        assertTrue(closed.scheduleHistory.isEmpty())
+      } finally {
+        store.clear()
+        container.close()
+      }
+    }
+
+  @Test
+  fun cacheClearResetsLoadedDirectoriesAndReloadsWhenSearchIsVisible() = runBlocking {
+    val teacherCalls = AtomicInteger()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList" -> {
+          val id = teacherCalls.incrementAndGet()
+          request.reply(200, """{"teacherList":[{"prepId":$id,"fio":"Преподаватель $id"}]}""")
+        }
+
+        "/api/schedule/integration/facultyList" -> request.reply(200, """{"result":[]}""")
+
+        else -> request.reply(404, "{}")
+      }
+    }
+    val container = createContainer(api = api, clock = clock)
+    val store = ViewModelStore()
+    try {
+      container.authRepository.session = studentSession("student-cache")
+      val viewModel = ViewModelProvider(store, container.searchViewModelFactory)[
+        SearchViewModel::class.java,
+      ]
+      viewModel.openSearch()
+      viewModel.awaitState { state ->
+        state.directoryLoading.isEmpty() &&
+          state.directories[Catalog.TEACHERS]?.singleOrNull()?.choice?.id == 1
+      }
+
+      container.settingsRepository.clearCachedData("student-cache")
+      val reloaded = viewModel.awaitState { state ->
+        state.directoryLoading.isEmpty() &&
+          state.directories[Catalog.TEACHERS]?.singleOrNull()?.choice?.id == 2
+      }
+      assertEquals(2, teacherCalls.get())
+      assertEquals(2, reloaded.directories.getValue(Catalog.TEACHERS).single().choice.id)
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
+  private suspend fun SearchViewModel.awaitState(
+    predicate: (SearchUiState) -> Boolean,
+  ): SearchUiState = withTimeout(5_000L) { uiState.first(predicate) }
+
+  private fun studentSession(login: String): Session = Session(
+    login = login,
+    access = "access-$login",
+    refresh = "refresh-$login",
+    teacherName = null,
+    accountType = AccountType.STUDENT,
+  )
+
+  private fun testCoordinator(clock: FakeNetworkClock): NetworkCoordinator = NetworkCoordinator(
+    policy = NetworkPolicy(maxConcurrentRequests = 4),
+    clock = clock,
+    jitter = { 0 },
+  )
+
+  private fun createContainer(
+    api: EiosApi,
+    clock: FakeNetworkClock,
+    networkStatus: NetworkStatusProvider = MutableNetworkStatusProvider(online = true),
+  ): AppContainer {
+    val policy = NetworkPolicy(maxConcurrentRequests = 4)
+    val network = NetworkCoordinator(policy = policy, clock = clock, jitter = { 0 })
+    return AppContainer(
+      policy = policy,
+      clock = clock,
+      network = network,
+      networkStatus = networkStatus,
+      api = api,
+      localData = null,
+      containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+      viewModelScopeFactory = { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
+    )
+  }
+
+  private class MutableNetworkStatusProvider(online: Boolean) : NetworkStatusProvider {
+    private val state = MutableStateFlow(ScheduleConnection(online = online))
+    override val connections: StateFlow<ScheduleConnection> = state.asStateFlow()
+    var online: Boolean
+      get() = state.value.online
+      set(value) {
+        state.value = ScheduleConnection(online = value)
+      }
+
+    override fun current(): ScheduleConnection = state.value
+  }
+
+  private companion object {
+    const val FIXED_NOW_MILLIS = 1_795_654_800_000L
+  }
+}

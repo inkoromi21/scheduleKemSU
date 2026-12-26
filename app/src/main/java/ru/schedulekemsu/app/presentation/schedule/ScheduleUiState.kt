@@ -33,7 +33,6 @@ internal data class ScheduleUiState(
   val teacherName: String? = null,
   val section: ScheduleSection = ScheduleSection.OWN,
   val message: String? = null,
-  val scheduleSearchVisible: Boolean = false,
   val selectedDay: Int = kemerovoDay(),
   val schedule: TimeTable? = null,
   val saved: List<TimeTable> = emptyList(),
@@ -83,9 +82,6 @@ internal data class ScheduleUiState(
       }
     }
 
-  val showScheduleSearch: Boolean
-    get() = section == ScheduleSection.OWN && scheduleSearchVisible
-
   val visibleSchedule: TimeTable?
     get() = schedule.takeIf { section == ScheduleSection.OWN }
 
@@ -132,7 +128,6 @@ internal data class ScheduleUiState(
   fun needsEnsureForDay(day: Int = selectedDay): Boolean {
     if (!hasSession ||
       section != ScheduleSection.OWN ||
-      scheduleSearchVisible ||
       offline ||
       authorization.phase.waitsForUser ||
       cacheClearing ||

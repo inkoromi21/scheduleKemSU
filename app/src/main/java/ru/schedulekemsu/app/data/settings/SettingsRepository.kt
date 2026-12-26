@@ -3,12 +3,15 @@ package ru.schedulekemsu.app.data.settings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.EiosSessionUnavailable
 import ru.schedulekemsu.app.LocalData
 import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.domain.model.AppThemeMode
+
+internal data class CacheClearState(val clearing: Boolean = false, val generation: Long = 0L)
 
 internal interface SettingsStorage {
   suspend fun selectedSubgroups(login: String): Map<Int, Int>
@@ -68,9 +71,11 @@ internal class SettingsRepository(
   )
 
   private val subgroupsState = MutableStateFlow<Map<Int, Int>>(emptyMap())
+  private val cacheClearStateFlow = MutableStateFlow(CacheClearState())
 
   val theme: StateFlow<AppThemeMode> = appearanceStore.theme
   val selectedSubgroups: StateFlow<Map<Int, Int>> = subgroupsState.asStateFlow()
+  val cacheClearState: StateFlow<CacheClearState> = cacheClearStateFlow.asStateFlow()
 
   fun onSessionChanged(event: SessionChangeEvent) {
     when (event) {
@@ -134,6 +139,7 @@ internal class SettingsRepository(
       ?: throw EiosSessionUnavailable()
     // Rotate in-memory epochs and cancel deduplicated requests before clearing disk storage so
     // concurrent repository writes cannot commit stale data after cleanup finishes.
+    cacheClearStateFlow.update { current -> current.copy(clearing = true) }
     clearMemoryCaches()
     try {
       storage?.clearCachedData(login)
@@ -142,6 +148,9 @@ internal class SettingsRepository(
       }
     } finally {
       clearMemoryCaches()
+      cacheClearStateFlow.update { current ->
+        CacheClearState(clearing = false, generation = current.generation + 1L)
+      }
     }
   }
 }

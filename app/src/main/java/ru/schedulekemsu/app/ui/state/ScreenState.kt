@@ -3,12 +3,10 @@ package ru.schedulekemsu.app.ui.state
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.AcademicPeriod
 import ru.schedulekemsu.app.CacheUsage
-import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.ObservedAcademicWeek
-import ru.schedulekemsu.app.ScheduleDirectoryEntry
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.TimeTable
@@ -16,7 +14,6 @@ import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.matchesTeacher
 import ru.schedulekemsu.app.ui.design.AppThemeMode
-import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
 
 internal enum class ScheduleSection(val title: String) {
     OWN("Расписание"),
@@ -45,9 +42,6 @@ internal data class ScreenState(
     val teacherName: String? = null,
     val section: ScheduleSection = ScheduleSection.OWN,
     val message: String? = null,
-    val scheduleSearchVisible: Boolean = false,
-    val scheduleSearchQuery: String = "",
-    val scheduleSearchCategory: ScheduleSearchCategory = ScheduleSearchCategory.TEACHERS,
   val selectedDay: Int = kemerovoDay(),
     val schedule: TimeTable? = null,
     val saved: List<TimeTable> = emptyList(),
@@ -61,9 +55,6 @@ internal data class ScreenState(
     val openedSchedule: Choice? = null,
     val scheduleVisit: ScheduleVisit? = null,
     val scheduleHistory: List<PreviousSchedule> = emptyList(),
-    val directories: Map<Catalog, List<ScheduleDirectoryEntry>> = emptyMap(),
-    val directoryLoading: Set<Catalog> = emptySet(),
-    val directoryErrors: Map<Catalog, String> = emptyMap(),
     val academicPeriod: AcademicPeriod? = null,
     val observedWeeks: Map<Int, ObservedAcademicWeek> = emptyMap(),
     val refreshMessages: Map<Pair<ScheduleKind, Int>, String> = emptyMap(),
@@ -95,9 +86,6 @@ internal data class ScreenState(
                 saved.filter { it.choice.kind == ScheduleKind.GROUP && it.snapshot.personal }
             }
         }
-
-    val showScheduleSearch: Boolean
-        get() = section == ScheduleSection.OWN && scheduleSearchVisible
 
     val visibleSchedule: TimeTable?
         get() = schedule.takeIf { section == ScheduleSection.OWN }
@@ -131,7 +119,6 @@ internal data class ScreenState(
             accountType = session?.role, teacherName = session?.teacherName,
             schedule = null, openedSchedule = null, scheduleVisit = null, scheduleHistory = emptyList(),
             refreshMessages = emptyMap(), dayMessages = emptyMap(),
-      directoryErrors = emptyMap(),
       message = null,
             refreshErrors = emptySet(), dayLoadFailures = emptySet(),
             manualRefreshes = emptyMap(), dayLoads = emptyMap(), openingSchedules = emptySet(),
@@ -165,15 +152,6 @@ internal data class ScreenState(
     fun withNavigationSection(section: ScheduleSection): ScreenState =
         if (this.section == section) this else copy(section = section)
 
-    fun withScheduleSearchQuery(query: String): ScreenState =
-        if (scheduleSearchQuery == query) this else copy(scheduleSearchQuery = query)
-
-    fun withScheduleSearchCategory(category: ScheduleSearchCategory): ScreenState =
-        if (scheduleSearchCategory == category) this else copy(scheduleSearchCategory = category)
-
-    fun withScheduleSearchVisibility(visible: Boolean): ScreenState =
-        if (scheduleSearchVisible == visible) this else copy(scheduleSearchVisible = visible)
-
   fun withSelectedDay(day: Int): ScreenState {
     val updatedVisit = scheduleVisit?.let { visit ->
       if (visit.selectedDay == day) visit else visit.copy(selectedDay = day)
@@ -201,9 +179,6 @@ internal data class ScreenState(
         scheduleVisit = previous?.visit,
         scheduleHistory = history
     )
-
-    fun resetScheduleSearchState(): ScreenState =
-        withScheduleSearchQuery("").withScheduleSearchCategory(ScheduleSearchCategory.TEACHERS)
 }
 
 internal fun ScreenState.withScheduleRefreshFinished(

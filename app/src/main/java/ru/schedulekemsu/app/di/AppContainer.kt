@@ -47,6 +47,7 @@ import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.search.SearchViewModel
 
 /**
  * Single process-level composition root creating and wiring shared infrastructure
@@ -226,6 +227,37 @@ internal class AppContainer internal constructor(
     }
   }
 
+  val searchViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <Model : ViewModel> create(modelClass: Class<Model>): Model {
+      require(modelClass.isAssignableFrom(SearchViewModel::class.java)) {
+        "Unsupported ViewModel class: ${modelClass.name}"
+      }
+      val injectedScope = viewModelScopeFactory?.invoke()
+      val viewModel = if (injectedScope != null) {
+        SearchViewModel(
+          directoryRepository = directoryRepository,
+          authRepository = authRepository,
+          network = network,
+          networkStatus = networkStatus,
+          cacheClearState = settingsRepository.cacheClearState,
+          accountStorageContextProvider = { accountStorageContext },
+          coroutineScope = injectedScope,
+        )
+      } else {
+        SearchViewModel(
+          directoryRepository = directoryRepository,
+          authRepository = authRepository,
+          network = network,
+          networkStatus = networkStatus,
+          cacheClearState = settingsRepository.cacheClearState,
+          accountStorageContextProvider = { accountStorageContext },
+        )
+      }
+      return viewModel as Model
+    }
+  }
+
   val scheduleViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -235,13 +267,11 @@ internal class AppContainer internal constructor(
       val injectedScope = viewModelScopeFactory?.invoke()
       val viewModel = if (injectedScope != null) {
         ScheduleViewModel(
-          repository = legacyRepository,
           authRepository = authRepository,
           scheduleRepository = scheduleRepository,
           directoryRepository = directoryRepository,
           settingsRepository = settingsRepository,
           localSessionRestorer = localSessionRestorer,
-          network = network,
           networkStatus = networkStatus,
           accountStorageContextProvider = { accountStorageContext },
           diagnosticLog = diagnosticLog,
@@ -249,13 +279,11 @@ internal class AppContainer internal constructor(
         )
       } else {
         ScheduleViewModel(
-          repository = legacyRepository,
           authRepository = authRepository,
           scheduleRepository = scheduleRepository,
           directoryRepository = directoryRepository,
           settingsRepository = settingsRepository,
           localSessionRestorer = localSessionRestorer,
-          network = network,
           networkStatus = networkStatus,
           accountStorageContextProvider = { accountStorageContext },
           diagnosticLog = diagnosticLog,

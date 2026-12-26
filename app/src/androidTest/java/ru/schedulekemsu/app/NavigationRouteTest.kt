@@ -21,12 +21,12 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
+import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
+import ru.schedulekemsu.app.presentation.search.SearchUiState
 import ru.schedulekemsu.app.ui.state.PreviousSchedule
 import ru.schedulekemsu.app.ui.state.ScheduleSection
 import ru.schedulekemsu.app.ui.state.ScheduleVisit
 import ru.schedulekemsu.app.ui.state.ScreenState
-import ru.schedulekemsu.app.ui.state.toSearchUiState
 
 internal class NavigationRouteTest {
     @get:Rule
@@ -168,8 +168,9 @@ internal class NavigationRouteTest {
     @Test
     fun searchStateSurvivesCloseReopenScheduleBackAndTabNavigation() {
         lateinit var controller: TestNavHostController
-        lateinit var screen: ScreenState
-        lateinit var closeSearch: () -> Unit
+    lateinit var screen: ScreenState
+    lateinit var search: SearchUiState
+    lateinit var closeSearch: () -> Unit
         lateinit var reopenSearch: () -> Unit
 
         compose.setContent {
@@ -193,11 +194,17 @@ internal class NavigationRouteTest {
                         scheduleVisit = ScheduleVisit(7, 20_796),
                         scheduleHistory = listOf(PreviousSchedule(null, group, null))
                     )
-                        .withScheduleSearchQuery("ПИ-251")
-                        .withScheduleSearchCategory(ScheduleSearchCategory.GROUPS)
-                        .withScheduleSearchVisibility(true)
-                )
-            }
+        )
+      }
+      var currentSearch by remember {
+        mutableStateOf(
+          SearchUiState(
+            visible = true,
+            query = "ПИ-251",
+            category = ScheduleSearchCategory.GROUPS,
+          ),
+        )
+      }
             val nav = remember {
                 TestNavHostController(androidx.test.core.app.ApplicationProvider.getApplicationContext()).apply {
                     navigatorProvider.addNavigator(ComposeNavigator())
@@ -213,16 +220,19 @@ internal class NavigationRouteTest {
             }
             controller = nav
             screen = currentScreen
-            closeSearch = { currentScreen = currentScreen.withScheduleSearchVisibility(false) }
-            reopenSearch = { currentScreen = currentScreen.withScheduleSearchVisibility(true) }
+      search = currentSearch
+      closeSearch = { currentSearch = currentSearch.copy(visible = false) }
+      reopenSearch = { currentSearch = currentSearch.copy(visible = true) }
             ScheduleNavHost(
                 navController = nav,
                 own = {
                     when {
                         entry?.destination?.hasRoute<GroupDestination>() == true ->
                             Text("group:${entry?.toRoute<GroupDestination>()?.id}")
-                        currentScreen.showScheduleSearch ->
-                            currentScreen.toSearchUiState().let { Text("search:${it.query}:${it.category}") }
+
+            !isProfile && currentSearch.visible ->
+              Text("search:${currentSearch.query}:${currentSearch.category}")
+
                         else -> Text("schedule")
                     }
                 },
@@ -252,8 +262,8 @@ internal class NavigationRouteTest {
             assertEquals(42, screen.schedule?.choice?.id)
         }
         compose.runOnIdle {
-            assertEquals("ПИ-251", screen.toSearchUiState().query)
-            assertEquals(ScheduleSearchCategory.GROUPS, screen.toSearchUiState().category)
+      assertEquals("ПИ-251", search.query)
+      assertEquals(ScheduleSearchCategory.GROUPS, search.category)
         }
 
         compose.runOnIdle {
@@ -288,8 +298,8 @@ internal class NavigationRouteTest {
         compose.waitForIdle()
         compose.onNodeWithText("settings-screen").assertIsDisplayed()
         compose.runOnIdle {
-            assertEquals("ПИ-251", screen.toSearchUiState().query)
-            assertEquals(ScheduleSearchCategory.GROUPS, screen.toSearchUiState().category)
+      assertEquals("ПИ-251", search.query)
+      assertEquals(ScheduleSearchCategory.GROUPS, search.category)
         }
         compose.runOnIdle { controller.popBackStack<ProfileRoute>(inclusive = false) }
         compose.waitForIdle()
@@ -300,8 +310,8 @@ internal class NavigationRouteTest {
         compose.waitForIdle()
         compose.onNodeWithText("search:ПИ-251:GROUPS").assertIsDisplayed()
         compose.runOnIdle {
-            assertEquals("ПИ-251", screen.toSearchUiState().query)
-            assertEquals(ScheduleSearchCategory.GROUPS, screen.toSearchUiState().category)
+      assertEquals("ПИ-251", search.query)
+      assertEquals(ScheduleSearchCategory.GROUPS, search.category)
         }
     }
 

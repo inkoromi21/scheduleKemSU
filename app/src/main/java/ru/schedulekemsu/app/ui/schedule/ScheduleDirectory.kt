@@ -22,10 +22,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,15 +47,13 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.intl.LocaleList
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.ScheduleDirectoryEntry
 import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.ScheduleViewModel
-import ru.schedulekemsu.app.ui.state.SearchUiState
-import ru.schedulekemsu.app.matchesNameQuery
+import ru.schedulekemsu.app.presentation.search.DirectoryMatches
+import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
+import ru.schedulekemsu.app.presentation.search.SearchUiState
 import ru.schedulekemsu.app.withSpacedInitials
 import ru.schedulekemsu.app.ui.design.DirectoryEntrySkeleton
 import ru.schedulekemsu.app.ui.design.DirectoryRow
@@ -73,39 +71,7 @@ import ru.schedulekemsu.app.ui.design.KemsuTextField
 import ru.schedulekemsu.app.ui.design.LocalKemsuColors
 import ru.schedulekemsu.app.ui.design.loadingSemantics
 
-internal enum class ScheduleSearchCategory(val title: String, val catalog: Catalog) {
-    ALL("Все", Catalog.TEACHERS),
-    TEACHERS("Преподаватели", Catalog.TEACHERS),
-    GROUPS("Группы", Catalog.GROUPS)
-}
-
 private val searchCategories = listOf(ScheduleSearchCategory.TEACHERS, ScheduleSearchCategory.GROUPS)
-
-internal data class DirectoryMatches(
-    val catalog: Catalog,
-    val institutes: Map<String, List<ScheduleDirectoryEntry>>,
-    val flat: List<ScheduleDirectoryEntry> = emptyList()
-)
-
-internal fun directoryMatches(
-    directories: Map<Catalog, List<ScheduleDirectoryEntry>>,
-    category: ScheduleSearchCategory,
-    query: String
-): List<DirectoryMatches> {
-    return listOf(category.catalog).mapNotNull { catalog ->
-        val entries = directories[catalog].orEmpty().filter { query.isBlank() || it.choice.matchesNameQuery(query) }
-        if (entries.isEmpty()) return@mapNotNull null
-        if (catalog == Catalog.TEACHERS) {
-            DirectoryMatches(catalog, emptyMap(), flat = entries)
-        } else {
-            val institutes = entries.groupBy { it.faculty?.trim()?.takeIf(String::isNotEmpty) }
-            val named = institutes.entries.filter { it.key != null }.sortedBy { it.key }
-                .associate { checkNotNull(it.key) to it.value }
-            val unspecified = institutes[null]
-            DirectoryMatches(catalog, if (unspecified == null) named else named + ("Институт не указан" to unspecified))
-        }
-    }
-}
 
 internal class DirectoryState(
     val expanded: MutableState<ArrayList<String>>,
@@ -125,148 +91,233 @@ internal fun rememberDirectoryState(query: String, category: ScheduleSearchCateg
 
 @Composable
 internal fun ScheduleDirectory(
-    state: SearchUiState,
-    model: ScheduleViewModel,
-    modifier: Modifier,
-    directory: DirectoryState,
-    onChoose: (Choice) -> Unit
+  state: SearchUiState,
+  directory: DirectoryState,
+  onQueryChange: (String) -> Unit,
+  onCategoryChange: (ScheduleSearchCategory) -> Unit,
+  onRetry: (ScheduleSearchCategory) -> Unit,
+  onChoose: (Choice) -> Unit,
+  modifier: Modifier = Modifier,
 ) {
-    val query = state.query
-    val category = state.category
-    var expanded by directory.expanded
-    var collapsedMatches by directory.collapsedMatches
-    val searching = query.isNotBlank()
-    val focus = LocalFocusManager.current
-    val listState = directory.listState
-    val directories = state.directories
-    var results by remember(directories, category, query) { mutableStateOf<List<DirectoryMatches>?>(null) }
-    LaunchedEffect(directories, category, query) {
-        results = withContext(Dispatchers.Default) { directoryMatches(directories, category, query) }
-    }
+  val focus = LocalFocusManager.current
+  val showSkeleton = state.isLoading && !state.offline && !state.needsAuth
+  val choose: (Choice) -> Unit = { choice ->
+    focus.clearFocus()
+    onChoose(choice)
+  }
 
-    val offline = state.offline
-    val hasEntries = !directories[category.catalog].isNullOrEmpty()
-    val pending = category.catalog in state.directoryLoading && !hasEntries
-    val failed = category.catalog in state.directoryErrors
-    val needsAuth = state.authorization.phase.waitsForUser
-    val showSkeleton = pending && !offline && !needsAuth
-    val choose: (Choice) -> Unit = {
-        focus.clearFocus()
-        onChoose(it)
+  Column(modifier.fillMaxSize()) {
+    DirectoryFilterHeader(
+      query = state.query,
+      category = state.category,
+      listState = directory.listState,
+      onQueryChange = onQueryChange,
+      onCategoryChange = onCategoryChange,
+      onClearFocus = { focus.clearFocus() },
+    )
+    // Wait for the saved query's matches before measuring the restored list position.
+    if (!state.resultsReady && state.hasEntries && state.results.isEmpty()) {
+      return@Column
     }
+    KemsuShimmer(active = showSkeleton) {
+      DirectoryResultsList(
+        state = state,
+        directory = directory,
+        showSkeleton = showSkeleton,
+        onRetry = { onRetry(state.category) },
+        onChoose = choose,
+        modifier = Modifier.fillMaxWidth().weight(1f),
+      )
+    }
+  }
+}
 
-    Column(modifier.fillMaxSize()) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // Reserve a result row even when the IME leaves little space for the filters.
-            val reserved = minOf(KemsuDimensions.DirectoryHeight, maxHeight / 2)
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = maxHeight - reserved)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = KemsuDimensions.ScreenInset)
-                    .padding(top = KemsuDimensions.ContentInset)
-            ) {
-                DirectorySearch(query, { newQuery ->
-                    if (query != newQuery) {
-                        listState.requestScrollToItem(0)
-                        model.updateScheduleSearchQuery(newQuery)
-                    }
-                }) { focus.clearFocus() }
-                KemsuSegmentedControl {
-                    for (option in searchCategories) {
-                        KemsuSegment(
-                            label = option.title,
-                            selected = option == category,
-                            onClick = {
-                                focus.clearFocus()
-                                if (category != option) {
-                                    listState.requestScrollToItem(0)
-                                    model.updateScheduleSearchCategory(option)
-                                }
-                            }
-                        )
-                    }
-                }
-            }
+@Composable
+private fun DirectoryFilterHeader(
+  query: String,
+  category: ScheduleSearchCategory,
+  listState: LazyListState,
+  onQueryChange: (String) -> Unit,
+  onCategoryChange: (ScheduleSearchCategory) -> Unit,
+  onClearFocus: () -> Unit,
+) {
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // Reserve a result row even when the IME leaves little space for the filters.
+    val reserved = minOf(KemsuDimensions.DirectoryHeight, maxHeight / 2)
+    Column(
+      Modifier
+        .fillMaxWidth()
+        .heightIn(max = maxHeight - reserved)
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = KemsuDimensions.ScreenInset)
+        .padding(top = KemsuDimensions.ContentInset),
+    ) {
+      DirectorySearch(
+        query = query,
+        search = { newQuery ->
+          if (query != newQuery) {
+            listState.requestScrollToItem(0)
+            onQueryChange(newQuery)
+          }
+        },
+        clearFocus = onClearFocus,
+      )
+      KemsuSegmentedControl {
+        for (option in searchCategories) {
+          KemsuSegment(
+            label = option.title,
+            selected = option == category,
+            onClick = {
+              onClearFocus()
+              if (category != option) {
+                listState.requestScrollToItem(0)
+                onCategoryChange(option)
+              }
+            },
+          )
         }
-
-        // Wait for the saved query's matches before measuring the restored list position.
-        if (results == null && hasEntries) return@Column
-        KemsuShimmer(active = showSkeleton) {
-            LazyColumn(
-                Modifier.fillMaxWidth().weight(1f).loadingSemantics(showSkeleton, "Загрузка справочника"),
-                state = listState,
-                contentPadding = PaddingValues(
-                    start = KemsuDimensions.ScreenInset, end = KemsuDimensions.ScreenInset,
-                    bottom = KemsuDimensions.SectionGap
-                )
-            ) {
-                if (offline) {
-                    item(key = "offline") {
-                        DirectoryStatus(
-                            if (hasEntries) "Нет сети · сохранённые данные" else "Справочник недоступен без сети",
-                            if (hasEntries) null else "На устройстве пока нет сохранённых записей.",
-                            titleColor = LocalKemsuColors.current.warning
-                        )
-                    }
-                }
-
-                for (section in results.orEmpty()) {
-                    items(section.flat, key = { "teacher:" + it.choice.id }) { entry ->
-                        DirectoryEntry(entry, query, showInstitute = true, onChoose = choose)
-                    }
-                    for ((institute, entries) in section.institutes) {
-                        val key = section.catalog.name + ":" + institute
-                        val open = if (searching) key !in collapsedMatches else key in expanded
-                        item(key = key) {
-                            InstituteHeader(institute, open) {
-                                if (searching) {
-                                    collapsedMatches = ArrayList(
-                                        if (open) collapsedMatches + key else collapsedMatches - key
-                                    )
-                                } else {
-                                    expanded = ArrayList(if (open) expanded - key else expanded + key)
-                                }
-                            }
-                        }
-                        if (open) {
-                            items(entries, key = { section.catalog.name + ":entry:" + it.choice.id }) { entry ->
-                                DirectoryEntry(entry, query, showInstitute = false, onChoose = choose)
-                            }
-                        }
-                    }
-                }
-
-                if (showSkeleton) {
-                    items(4, key = { "loading-" + it }) {
-                        DirectoryEntrySkeleton(institute = category.catalog == Catalog.GROUPS)
-                    }
-                } else if (needsAuth && !offline) {
-                    item(key = "authorization") {
-                        DirectoryStatus(
-                            "Обновите расписание, чтобы восстановить вход в ЭИОС.",
-                            titleColor = LocalKemsuColors.current.warning
-                        )
-                    }
-                } else if (failed && !offline) {
-                    item(key = "error") {
-                        DirectoryStatus(
-                            if (hasEntries) "Справочник обновлён не полностью" else "Не удалось загрузить справочник",
-                            state.directoryErrors[category.catalog],
-                            titleColor = MaterialTheme.colorScheme.error,
-                            onRetry = { model.retryDirectories(category) }
-                        )
-                    }
-                } else if (results?.isEmpty() == true && (!offline || hasEntries)) {
-                    item(key = "empty") {
-                        DirectoryStatus(
-                            if (searching) "Ничего не найдено" else "Справочник пока пуст",
-                            if (searching) "Проверьте запрос или смените фильтр." else null
-                        )
-                    }
-                }
-            }
-        }
+      }
     }
+  }
+}
+
+@Composable
+private fun DirectoryResultsList(
+  state: SearchUiState,
+  directory: DirectoryState,
+  showSkeleton: Boolean,
+  onRetry: () -> Unit,
+  onChoose: (Choice) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var expanded by directory.expanded
+  var collapsedMatches by directory.collapsedMatches
+  val searching = state.query.isNotBlank()
+
+  LazyColumn(
+    modifier.loadingSemantics(showSkeleton, "Загрузка справочника"),
+    state = directory.listState,
+    contentPadding = PaddingValues(
+      start = KemsuDimensions.ScreenInset,
+      end = KemsuDimensions.ScreenInset,
+      bottom = KemsuDimensions.SectionGap,
+    ),
+  ) {
+    if (state.offline) {
+      item(key = "offline") {
+        DirectoryStatus(
+          title = if (state.hasEntries) {
+            "Нет сети · сохранённые данные"
+          } else {
+            "Справочник недоступен без сети"
+          },
+          detail = if (state.hasEntries) {
+            null
+          } else {
+            "На устройстве пока нет сохранённых записей."
+          },
+          titleColor = LocalKemsuColors.current.warning,
+        )
+      }
+    }
+
+    directorySections(
+      results = state.results,
+      query = state.query,
+      searching = searching,
+      expanded = expanded,
+      collapsedMatches = collapsedMatches,
+      onToggleInstitute = { key, open ->
+        if (searching) {
+          collapsedMatches = ArrayList(if (open) collapsedMatches + key else collapsedMatches - key)
+        } else {
+          expanded = ArrayList(if (open) expanded - key else expanded + key)
+        }
+      },
+      onChoose = onChoose,
+    )
+
+    directoryFooter(
+      state = state,
+      showSkeleton = showSkeleton,
+      searching = searching,
+      onRetry = onRetry,
+    )
+  }
+}
+
+private fun LazyListScope.directorySections(
+  results: List<DirectoryMatches>,
+  query: String,
+  searching: Boolean,
+  expanded: List<String>,
+  collapsedMatches: List<String>,
+  onToggleInstitute: (String, Boolean) -> Unit,
+  onChoose: (Choice) -> Unit,
+) {
+  for (section in results) {
+    items(section.flat, key = { entry -> "teacher:" + entry.choice.id }) { entry ->
+      DirectoryEntry(entry, query, showInstitute = true, onChoose = onChoose)
+    }
+    for ((institute, entries) in section.institutes) {
+      val key = section.catalog.name + ":" + institute
+      val open = if (searching) key !in collapsedMatches else key in expanded
+      item(key = key) {
+        InstituteHeader(institute, open) { onToggleInstitute(key, open) }
+      }
+      if (open) {
+        items(
+          entries,
+          key = { entry -> section.catalog.name + ":entry:" + entry.choice.id },
+        ) { entry ->
+          DirectoryEntry(entry, query, showInstitute = false, onChoose = onChoose)
+        }
+      }
+    }
+  }
+}
+
+private fun LazyListScope.directoryFooter(
+  state: SearchUiState,
+  showSkeleton: Boolean,
+  searching: Boolean,
+  onRetry: () -> Unit,
+) {
+  val failed = state.error != null
+  when {
+    showSkeleton -> items(4, key = { index -> "loading-$index" }) {
+      DirectoryEntrySkeleton(institute = state.activeCatalog == Catalog.GROUPS)
+    }
+
+    state.needsAuth && !state.offline -> item(key = "authorization") {
+      DirectoryStatus(
+        title = "Обновите расписание, чтобы восстановить вход в ЭИОС.",
+        titleColor = LocalKemsuColors.current.warning,
+      )
+    }
+
+    failed && !state.offline -> item(key = "error") {
+      DirectoryStatus(
+        title = if (state.hasEntries) {
+          "Справочник обновлён не полностью"
+        } else {
+          "Не удалось загрузить справочник"
+        },
+        detail = state.error,
+        titleColor = MaterialTheme.colorScheme.error,
+        onRetry = onRetry,
+      )
+    }
+
+    state.resultsReady && state.results.isEmpty() && (!state.offline || state.hasEntries) -> {
+      item(key = "empty") {
+        DirectoryStatus(
+          title = if (searching) "Ничего не найдено" else "Справочник пока пуст",
+          detail = if (searching) "Проверьте запрос или смените фильтр." else null,
+        )
+      }
+    }
+  }
 }
 
 @Composable

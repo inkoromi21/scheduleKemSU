@@ -2,7 +2,6 @@ package ru.schedulekemsu.app
 
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -139,7 +138,6 @@ internal class ScheduleVisitStateTest {
             openedSchedule = current.choice,
             scheduleVisit = currentVisit,
             scheduleHistory = existingHistory,
-            scheduleSearchVisible = true,
             message = "ошибка",
             dayLoadFailures = setOf(
                 ScheduleDayRequest(target.choice.key, 20_810),
@@ -159,7 +157,6 @@ internal class ScheduleVisitStateTest {
         assertEquals(target, opened.schedule)
         assertEquals(newVisit, opened.scheduleVisit)
         assertEquals(history, opened.scheduleHistory)
-        assertFalse(opened.scheduleSearchVisible)
         assertNull(opened.message)
         assertEquals(setOf(ScheduleDayRequest(current.choice.key, 20_810)), opened.dayLoadFailures)
     }
@@ -177,7 +174,6 @@ internal class ScheduleVisitStateTest {
             scheduleHistory = listOf(
                 PreviousSchedule(null, table(1), ScheduleVisit(1, 20_796))
             ),
-            scheduleSearchVisible = true,
             dayLoadFailures = setOf(ScheduleDayRequest(target.choice.key, 20_810))
         )
         val newVisit = ScheduleVisit(8, 20_810)
@@ -190,7 +186,6 @@ internal class ScheduleVisitStateTest {
         assertEquals(target, opened.schedule)
         assertEquals(newVisit, opened.scheduleVisit)
         assertEquals(emptyList<PreviousSchedule>(), opened.scheduleHistory)
-        assertFalse(opened.scheduleSearchVisible)
         assertTrue(opened.dayLoadFailures.isEmpty())
     }
 }

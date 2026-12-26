@@ -71,9 +71,11 @@ import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.navigateScheduleTab
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
+import ru.schedulekemsu.app.presentation.search.SearchUiState
+import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
 import ru.schedulekemsu.app.ui.state.ScheduleSection
-import ru.schedulekemsu.app.ui.state.SearchUiState
 import ru.schedulekemsu.app.ui.state.isScheduleLoading
 import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
 import ru.schedulekemsu.app.withSpacedInitials
@@ -99,10 +101,11 @@ internal fun ScheduleScreen(
   state: ScheduleUiState,
   model: ScheduleViewModel,
   profileModel: ProfileViewModel,
+  searchModel: SearchViewModel,
   navController: NavHostController,
 ) {
     val tabState = rememberSaveableStateHolder()
-    val search by model.searchState.collectAsStateWithLifecycle()
+  val search by searchModel.uiState.collectAsStateWithLifecycle()
     var searchSession by rememberSaveable { mutableIntStateOf(0) }
     val directory = key(searchSession) { rememberDirectoryState(search.query, search.category) }
     val entry by navController.currentBackStackEntryAsState()
@@ -129,16 +132,26 @@ internal fun ScheduleScreen(
                 isSettings -> KemsuTopBar("Настройки", leading = {
                     KemsuIconButton(KemsuIcon.Back, "К профилю", { navController.popBackStack() }, onHeader = true)
                 })
-                state.showScheduleSearch && !isProfile -> KemsuTopBar("Поиск расписания", leading = {
-                    KemsuIconButton(KemsuIcon.Back, "К расписанию", model::closeScheduleSearch, onHeader = true)
-                })
+
+        !isProfile && search.visible -> KemsuTopBar(
+          "Поиск расписания",
+          leading = {
+            KemsuIconButton(
+              KemsuIcon.Back,
+              "К расписанию",
+              searchModel::closeSearch,
+              onHeader = true,
+            )
+          },
+        )
+
                 else -> ScheduleTopBar(
                     state, model,
                     openProfileSettings = {
                         if (!isProfile) navController.navigate(ProfileRoute)
                         else navController.navigate(SettingsRoute)
                     },
-                    onSearch = { model.openScheduleSearch() }
+          onSearch = searchModel::openSearch
                 )
             }
         },
@@ -151,6 +164,15 @@ internal fun ScheduleScreen(
             own = {
                 if (!isProfile) ScheduleOwnContent(
                     state, search, model, contentModifier, tabState, directory, isActive = true,
+          onCloseSearch = searchModel::closeSearch,
+          onSearchQueryChange = searchModel::updateQuery,
+          onSearchCategoryChange = searchModel::updateCategory,
+          onRetrySearch = searchModel::retry,
+          onChooseSearchResult = { choice, day ->
+            if (searchModel.chooseResult(choice)) {
+              model.openScheduleFromSearch(choice, day)
+            }
+          },
                     onReturnToOwn = {
                         searchSession++
                         model.returnToOwnSchedule()
@@ -162,7 +184,7 @@ internal fun ScheduleScreen(
           ProfilePage(
             modifier = contentModifier,
             scheduleState = state,
-            searchState = search,
+            groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
             model = model,
             profileModel = profileModel,
             settings = false,
@@ -173,7 +195,7 @@ internal fun ScheduleScreen(
         ProfilePage(
           modifier = contentModifier,
           scheduleState = state,
-          searchState = search,
+          groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
           model = model,
           profileModel = profileModel,
           settings = true,
@@ -192,6 +214,11 @@ private fun ScheduleOwnContent(
     tabState: androidx.compose.runtime.saveable.SaveableStateHolder,
     directory: DirectoryState,
     isActive: Boolean,
+  onCloseSearch: () -> Unit,
+  onSearchQueryChange: (String) -> Unit,
+  onSearchCategoryChange: (ScheduleSearchCategory) -> Unit,
+  onRetrySearch: (ScheduleSearchCategory) -> Unit,
+  onChooseSearchResult: (Choice, Int) -> Unit,
     onReturnToOwn: () -> Unit
 ) {
         val contentKey = state.scheduleVisit?.id ?: ScheduleSection.OWN.name
@@ -216,10 +243,18 @@ private fun ScheduleOwnContent(
             }
             model.refreshVisibleSchedule(today, missingDay = false)
         }
-        if (state.showScheduleSearch) {
-            BackHandler(enabled = isActive, onBack = model::closeScheduleSearch)
-            ScheduleDirectory(searchState, model, modifier, directory) { choice -> model.chooseSearchResult(choice, selectedDay) }
-        } else {
+    if (searchState.visible) {
+      BackHandler(enabled = isActive, onBack = onCloseSearch)
+      ScheduleDirectory(
+        state = searchState,
+        directory = directory,
+        onQueryChange = onSearchQueryChange,
+        onCategoryChange = onSearchCategoryChange,
+        onRetry = onRetrySearch,
+        onChoose = { choice -> onChooseSearchResult(choice, selectedDay) },
+        modifier = modifier,
+      )
+    } else {
             ScheduleContent(
                 state, model, modifier,
                 selectedDay = selectedDay,
@@ -243,7 +278,7 @@ private fun ScheduleOwnContent(
 private fun ProfilePage(
   modifier: Modifier,
   scheduleState: ScheduleUiState,
-  searchState: SearchUiState,
+  groupsDirectoryLoading: Boolean,
   model: ScheduleViewModel,
   profileModel: ProfileViewModel,
   settings: Boolean,
@@ -281,7 +316,7 @@ private fun ProfilePage(
           cacheClearing = scheduleState.cacheClearing,
           logoutPending = scheduleState.logoutPending,
           personalSyncActive = scheduleState.personalSyncActive,
-          groupsDirectoryLoading = Catalog.GROUPS in searchState.directoryLoading,
+          groupsDirectoryLoading = groupsDirectoryLoading,
         )
       }
     }
@@ -293,7 +328,7 @@ private fun ScheduleTopBar(
     state: ScheduleUiState,
     model: ScheduleViewModel,
     openProfileSettings: () -> Unit,
-    onSearch: (() -> Unit)? = null
+  onSearch: () -> Unit
 ) {
     val focus = LocalFocusManager.current
     val auth = state.authorization
@@ -320,7 +355,7 @@ private fun ScheduleTopBar(
         KemsuTopBar(title = state.section.title, leading = back, action = {
             when (state.section) {
                 ScheduleSection.OWN ->
-                    KemsuIconButton(KemsuIcon.Search, "Поиск расписания", onSearch ?: model::openScheduleSearch, onHeader = true)
+          KemsuIconButton(KemsuIcon.Search, "Поиск расписания", onSearch, onHeader = true)
                 ScheduleSection.PROFILE ->
                     KemsuIconButton(KemsuIcon.Settings, "Настройки", openProfileSettings, onHeader = true)
             }
@@ -447,7 +482,7 @@ private fun ScheduleContent(
         (if (refreshChoice == null) !state.personalSyncActive else !checkingCache)
     LaunchedEffect(
         scheduleKey, state.scheduleVisit, selectedDay, state.offline, state.authorization.phase.waitsForUser,
-        state.cacheClearing, state.logoutPending, state.hasSession, state.section, state.scheduleSearchVisible,
+    state.cacheClearing, state.logoutPending, state.hasSession, state.section,
         checkingCache, loadingDay, refreshing, dayLoadFailed, state.dayLoadFailures, state.dayLoads, schedule,
         state.academicPeriod, state.observedWeeks
     ) {
@@ -455,6 +490,10 @@ private fun ScheduleContent(
             refreshChoice?.let { model.ensureScheduleDay(it, selectedDay) }
         }
     }
+  DisposableEffect(model) {
+    onDispose { model.cancelParticipantLookup() }
+  }
+
     val focus = LocalFocusManager.current
     BackHandler(enabled = isActive && opened != null) {
         focus.clearFocus()

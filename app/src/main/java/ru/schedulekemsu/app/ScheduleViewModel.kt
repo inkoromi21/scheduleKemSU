@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
@@ -33,9 +34,7 @@ import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleRangeResult
 import ru.schedulekemsu.app.domain.model.AccountIdentity
-import ru.schedulekemsu.app.presentation.ScheduleSearchController
 import ru.schedulekemsu.app.ui.design.AppThemeMode
-import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
 import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlot
 import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlotKey
@@ -47,7 +46,6 @@ import ru.schedulekemsu.app.ui.state.toAppUiState
 import ru.schedulekemsu.app.ui.state.toCacheSettingsUiState
 import ru.schedulekemsu.app.ui.state.toProfileSettingsUiState
 import ru.schedulekemsu.app.ui.state.toScheduleUiState
-import ru.schedulekemsu.app.ui.state.toSearchUiState
 import ru.schedulekemsu.app.ui.state.withClosedSchedule
 import ru.schedulekemsu.app.ui.state.withDayResult
 import ru.schedulekemsu.app.ui.state.withOpenedSchedule
@@ -56,13 +54,11 @@ import ru.schedulekemsu.app.ui.state.withRefreshWarning
 import ru.schedulekemsu.app.ui.state.withScheduleFailure
 
 internal class ScheduleViewModel(
-  private val repository: ScheduleRepository,
   private val authRepository: AuthRepository,
   private val scheduleRepository: DomainScheduleRepository,
   private val directoryRepository: DirectoryRepository,
   private val settingsRepository: SettingsRepository,
   private val localSessionRestorer: LocalSessionRestorer,
-  private val network: NetworkCoordinator,
   private val networkStatus: NetworkStatusProvider,
   private val accountStorageContextProvider: () -> CoroutineContext = { EmptyCoroutineContext },
   private val diagnosticLog: (String) -> Unit = {},
@@ -87,8 +83,6 @@ internal class ScheduleViewModel(
     .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toAppUiState())
   val scheduleState = composedState.map(ScreenState::toScheduleUiState).distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toScheduleUiState())
-  val searchState = composedState.map(ScreenState::toSearchUiState).distinctUntilChanged()
-    .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toSearchUiState())
   val profileSettingsState = composedState
     .map(ScreenState::toProfileSettingsUiState)
     .distinctUntilChanged()
@@ -134,16 +128,6 @@ internal class ScheduleViewModel(
 
   private val connections = networkStatus.connections
     .stateIn(viewModelScope, SharingStarted.Eagerly, networkStatus.current())
-
-  private val scheduleSearch = ScheduleSearchController(
-    screen = screen,
-    scope = viewModelScope,
-    repository = repository,
-    network = network,
-    accountContext = accountStorageContextProvider,
-    online = { connections.value.online },
-    directoryRepository = directoryRepository,
-  )
 
   private val networkTriggers = ScheduleNetworkTriggers(
     synchronizeSchedule = { synchronizeInBackground() },
@@ -194,7 +178,6 @@ internal class ScheduleViewModel(
           reconnectSyncJob?.cancel()
           reconnectSyncJob = null
         } else if (reconnected && screen.value.hasSession) {
-          scheduleSearch.refreshVisibleDirectories()
           scheduleReconnectSync()
         }
       }
@@ -433,7 +416,6 @@ internal class ScheduleViewModel(
   }
 
   private fun resetAccountLoadingOperations() {
-    scheduleSearch.cancelDirectories()
     interruptedScheduleRequest = null
     warmedVisitId = null
     reconnectSyncJob?.cancel()
@@ -879,7 +861,7 @@ internal class ScheduleViewModel(
   }
 
   private fun canRefreshSchedule(state: ScreenState): Boolean =
-    state.hasSession && state.section == ScheduleSection.OWN && !state.scheduleSearchVisible &&
+    state.hasSession && state.section == ScheduleSection.OWN &&
       !state.busy && !state.cacheClearing && !state.logoutPending && connections.value.online
 
   private fun restoreSessionForRefresh(resume: suspend () -> Unit): Boolean {
@@ -918,9 +900,6 @@ internal class ScheduleViewModel(
       screen.update { it.withAccount(session) }
     }
     screen.update { it.copy(message = null).withAccount(session) }
-    if (connections.value.online) {
-      scheduleSearch.refreshVisibleDirectories()
-    }
     val resume = interruptedScheduleRequest
     interruptedScheduleRequest = null
     if (resume != null) {
@@ -972,7 +951,6 @@ internal class ScheduleViewModel(
     startupSyncJob?.cancel()
     startupSyncJob = null
     val requests = loadingJobs +
-      scheduleSearch.cancelDirectories() +
       listOfNotNull(cacheCleanup, cacheMeasurement)
     participantLookup?.cancel()
     localApplication?.cancel()
@@ -1016,8 +994,8 @@ internal class ScheduleViewModel(
         val current = screen.value
         if (!current.hasSession || current.logoutPending) return
         if (current.section == section) {
-            if (section == ScheduleSection.OWN && !current.showScheduleSearch) closeSchedule()
-            return
+      if (section == ScheduleSection.OWN) closeSchedule()
+      return
         }
         updateSection(section)
     }
@@ -1035,12 +1013,12 @@ internal class ScheduleViewModel(
 
     fun loadCacheUsage() {
         if (screen.value.cacheClearing || cacheMeasurement?.isActive == true || screen.value.logoutPending) return
-        val account = repository.session ?: return
+    val account = authRepository.session ?: return
     cacheMeasurement = viewModelScope.launch(accountStorageContextProvider()) {
             screen.update { it.copy(cacheUsageLoading = true) }
             try {
         val usage = settingsRepository.cacheUsage(account.login)
-        if (!screen.value.logoutPending && repository.session?.login == account.login) {
+        if (!screen.value.logoutPending && authRepository.session?.login == account.login) {
           screen.update { it.copy(cacheUsage = usage) }
         }
             } catch (cancelled: CancellationException) {
@@ -1055,14 +1033,19 @@ internal class ScheduleViewModel(
 
     fun clearCache() {
         val current = screen.value
-        val account = repository.session ?: return
-        if (!current.hasSession || current.busy || current.logoutPending || current.cacheClearing) return
+    val account = authRepository.session ?: return
+    if (!current.hasSession ||
+      current.busy ||
+      current.logoutPending ||
+      current.cacheClearing
+    ) {
+      return
+    }
         screen.update { it.copy(cacheClearing = true, busy = true, cacheMessage = null) }
         val loadingJobs = loads.cancelAll()
         warmedVisitId = null
     val producers = (
       loadingJobs +
-        scheduleSearch.cancelDirectories() +
         listOfNotNull(accountOperation, localApplication, participantLookup, cacheMeasurement)
       ).distinct()
     producers.forEach { it.cancel() }
@@ -1088,9 +1071,6 @@ internal class ScheduleViewModel(
                       openedSchedule = null,
                       scheduleHistory = emptyList(),
                       scheduleVisit = null,
-                      directories = emptyMap(),
-                      directoryLoading = emptySet(),
-                      directoryErrors = emptyMap(),
                       academicPeriod = null,
                       observedWeeks = emptyMap(),
                       refreshMessages = emptyMap(),
@@ -1119,37 +1099,12 @@ internal class ScheduleViewModel(
                 if (!screen.value.logoutPending) {
                     screen.update { it.copy(cacheClearing = false, busy = false, cacheMessage = message) }
                     loadCacheUsage()
-                    if (repository.session?.login == account.login) {
-                        synchronizeInBackground()
-                        if (screen.value.scheduleSearchVisible) scheduleSearch.openScheduleSearch()
-                    }
+          if (authRepository.session?.login == account.login) {
+            synchronizeInBackground()
+          }
                 }
             }
         }
-    }
-
-    fun openScheduleSearch() {
-        scheduleSearch.openScheduleSearch()
-    }
-
-    fun closeScheduleSearch() {
-        scheduleSearch.closeScheduleSearch()
-    }
-
-    fun updateScheduleSearchQuery(query: String) {
-        scheduleSearch.updateScheduleSearchQuery(query)
-    }
-
-    fun updateScheduleSearchCategory(category: ScheduleSearchCategory) {
-        scheduleSearch.updateScheduleSearchCategory(category)
-    }
-
-    fun resetScheduleSearch() {
-        scheduleSearch.resetScheduleSearch()
-    }
-
-    fun retryDirectories(category: ScheduleSearchCategory) {
-        scheduleSearch.retryDirectories(category)
     }
 
   fun closeSchedule() {
@@ -1171,19 +1126,24 @@ internal class ScheduleViewModel(
     screen.update { it.withScheduleVisitDay(visitId, day) }
   }
 
-  fun chooseSearchResult(choice: Choice, day: Int) {
+  fun openScheduleFromSearch(choice: Choice, day: Int) {
     val current = screen.value
-    if (!current.showScheduleSearch) {
+    if (!current.hasSession ||
+      current.logoutPending ||
+      current.cacheClearing ||
+      current.section != ScheduleSection.OWN
+    ) {
       return
     }
-    val catalog = when (choice.kind) {
-      ScheduleKind.TEACHER -> Catalog.TEACHERS
-      ScheduleKind.GROUP -> Catalog.GROUPS
-      else -> return
+    if (choice.kind != ScheduleKind.TEACHER && choice.kind != ScheduleKind.GROUP) {
+      return
     }
-    if (current.directories[catalog]?.any { it.choice.key == choice.key } == true) {
-      navigateToSchedule(choice, day)
-    }
+    navigateToSchedule(choice, day)
+  }
+
+  fun cancelParticipantLookup() {
+    participantLookup?.cancel()
+    participantLookup = null
   }
 
   fun openLessonParticipant(source: Choice, name: String, day: Int, kind: ScheduleKind) {
@@ -1199,7 +1159,7 @@ internal class ScheduleViewModel(
     participantLookup?.cancel()
     participantLookup = viewModelScope.launch {
       val choices = try {
-        scheduleSearch.lookupParticipant(kind) {
+        lookupParticipant(account, kind) {
           val cached = scheduleRepository.localCache.value.schedules
           directoryRepository.relatedSchedules(name, kind, origin.saved + cached)
         }
@@ -1213,7 +1173,6 @@ internal class ScheduleViewModel(
       if (!account.matchesScheduleAccount(authRepository.session) ||
         !current.hasSameAccount(account) ||
         current.logoutPending ||
-        current.scheduleSearchVisible ||
         current.section != origin.section ||
         current.scheduleVisit != origin.scheduleVisit ||
         current.visibleSchedule?.choice?.key != source.key
@@ -1227,6 +1186,36 @@ internal class ScheduleViewModel(
         screen.update {
           it.copy(message = "Не удалось однозначно определить расписание для «$name».")
         }
+      }
+    }
+  }
+
+  private suspend fun lookupParticipant(
+    account: Session,
+    kind: ScheduleKind,
+    matches: suspend () -> List<Choice>,
+  ): List<Choice> = awaitScheduleResult {
+    val local = matches()
+    if (local.isNotEmpty() ||
+      !connections.value.online ||
+      authRepository.authorization.value.phase.waitsForUser
+    ) {
+      local
+    } else {
+      val catalog = if (kind == ScheduleKind.GROUP) Catalog.GROUPS else Catalog.TEACHERS
+      if (!account.matchesScheduleAccount(authRepository.session)) {
+        return@awaitScheduleResult emptyList()
+      }
+      withContext(NetworkWork(NetworkPriority.INTERACTIVE) + accountStorageContextProvider()) {
+        directoryRepository.loadScheduleDirectory(
+          catalog = catalog,
+          online = { connections.value.online },
+        )
+      }
+      if (account.matchesScheduleAccount(authRepository.session)) {
+        matches()
+      } else {
+        emptyList()
       }
     }
   }
@@ -1250,7 +1239,6 @@ internal class ScheduleViewModel(
     val key = choice.key
     if (!current.hasSession ||
       current.section != ScheduleSection.OWN ||
-      current.scheduleSearchVisible ||
       current.cacheClearing ||
       current.logoutPending ||
       current.refreshableSchedule?.key != key ||

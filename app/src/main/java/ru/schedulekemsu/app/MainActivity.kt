@@ -16,6 +16,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.ui.auth.LoginCodeForm
 import ru.schedulekemsu.app.ui.auth.LoginPasswordDialog
 import ru.schedulekemsu.app.ui.auth.LoginScreen
@@ -30,6 +31,9 @@ class MainActivity : ComponentActivity() {
   }
   private val profileModel by lazy {
     ViewModelProvider(this, appContainer.profileViewModelFactory)[ProfileViewModel::class.java]
+  }
+  private val searchModel by lazy {
+    ViewModelProvider(this, appContainer.searchViewModelFactory)[SearchViewModel::class.java]
   }
   private val model by lazy {
     ViewModelProvider(this, appContainer.scheduleViewModelFactory)[ScheduleViewModel::class.java]
@@ -60,7 +64,7 @@ class MainActivity : ComponentActivity() {
                     else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
         if (showSchedule && navController != null) {
-          ScheduleRoute(model, profileModel, navController)
+          ScheduleRoute(model, profileModel, searchModel, navController)
         }
         AuthRoute(
           authModel = authModel,
@@ -158,8 +162,9 @@ private fun AuthRoute(
 private fun ScheduleRoute(
   model: ScheduleViewModel,
   profileModel: ProfileViewModel,
+  searchModel: SearchViewModel,
   navController: androidx.navigation.NavHostController,
 ) {
   val schedule by model.scheduleState.collectAsStateWithLifecycle()
-  ScheduleScreen(schedule, model, profileModel, navController)
+  ScheduleScreen(schedule, model, profileModel, searchModel, navController)
 }

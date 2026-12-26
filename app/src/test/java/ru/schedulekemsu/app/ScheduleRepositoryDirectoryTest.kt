@@ -1,420 +1,616 @@
 package ru.schedulekemsu.app
 
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.time.Duration.Companion.hours
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlinx.serialization.SerializationException
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.presentation.ScheduleSearchController
-import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
-import ru.schedulekemsu.app.ui.state.ScheduleSection
-import ru.schedulekemsu.app.ui.state.ScreenState
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.time.Duration.Companion.hours
+import ru.schedulekemsu.app.data.network.NetworkStatusProvider
+import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
+import ru.schedulekemsu.app.presentation.search.SearchUiState
+import ru.schedulekemsu.app.presentation.search.SearchViewModel
 
 internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
-    private val account = Session("tester", "access", null, null, accountType = AccountType.STUDENT)
-    private val clock = FakeNetworkClock(1_000_000)
-    private val network = NetworkCoordinator(clock = clock, jitter = { 0 })
-    private val screen = MutableStateFlow(
-        ScreenState(ready = true, hasSession = true, section = ScheduleSection.OWN).withAccount(account)
+  private val account = Session("tester", "access", null, null, accountType = AccountType.STUDENT)
+  private val clock = FakeNetworkClock(1_000_000)
+  private val network = NetworkCoordinator(clock = clock, jitter = { 0 })
+  private val networkStatus = MutableNetworkStatusProvider(online = true)
+  private var online: Boolean
+    get() = networkStatus.online
+    set(value) {
+      networkStatus.online = value
+    }
+  private val faculties = (1..5).joinToString(",", """{"result":[""", "]}") { id ->
+    """{"Id":$id,"Faculty":"И-$id"}"""
+  }
+
+  private class MutableNetworkStatusProvider(online: Boolean) : NetworkStatusProvider {
+    private val state = MutableStateFlow(ScheduleConnection(online = online))
+    override val connections: StateFlow<ScheduleConnection> = state.asStateFlow()
+    var online: Boolean
+      get() = state.value.online
+      set(value) {
+        state.value = ScheduleConnection(online = value)
+      }
+
+    override fun current(): ScheduleConnection = state.value
+  }
+
+  private fun container(handler: suspend (Request) -> Response): AppContainer = AppContainer(
+    policy = NetworkPolicy(),
+    clock = clock,
+    network = network,
+    networkStatus = networkStatus,
+    api = testApi(coordinator = network, responder = handler),
+  ).also { appContainer ->
+    appContainer.authRepository.session = account
+  }
+
+  private fun detachedScope(context: CoroutineContext): CoroutineScope =
+    CoroutineScope(SupervisorJob() + context.minusKey(Job))
+
+  private fun createSearch(
+    scope: CoroutineScope,
+    appContainer: AppContainer,
+    readLocal: suspend (ScheduleKind) -> List<ScheduleDirectoryEntry> =
+      appContainer.directoryRepository::scheduleDirectory,
+  ): SearchViewModel = SearchViewModel(
+    directoryRepository = appContainer.directoryRepository,
+    authRepository = appContainer.authRepository,
+    network = appContainer.network,
+    networkStatus = appContainer.networkStatus,
+    cacheClearState = appContainer.settingsRepository.cacheClearState,
+    accountStorageContextProvider = { EmptyCoroutineContext },
+    readLocal = readLocal,
+    coroutineScope = scope,
+  )
+
+  private suspend fun SearchViewModel.finish() {
+    while (activeRequests().isNotEmpty()) {
+      activeRequests().forEach { job -> job.join() }
+      yield()
+    }
+    awaitUi { state -> state.directoryLoading.isEmpty() }
+  }
+
+  private suspend fun SearchViewModel.awaitUi(
+    predicate: (SearchUiState) -> Boolean,
+  ): SearchUiState = withTimeout(5_000L) { uiState.first(predicate) }
+
+  @Test
+  fun participantBudgetIncludesLocalLookupAndLeavesSharedJobRunning() = runBlocking {
+    val timer = DeadlineDispatcher(coroutineContext)
+    val vmScope = detachedScope(timer)
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val appContainer = container {
+      entered.complete(Unit)
+      release.await()
+      Response(200, """{"teacherList":[]}""")
+    }
+    try {
+      val viewModel = createSearch(vmScope, appContainer)
+      val producer = viewModel.loadDirectory(Catalog.TEACHERS, NetworkPriority.SYNC)!!
+      entered.await()
+      val waiting = CompletableDeferred<Unit>()
+      val lookup = async(timer) {
+        runCatching {
+          awaitScheduleResult {
+            timer.advanceBy(40_000)
+            waiting.complete(Unit)
+            appContainer.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS)
+          }
+        }.exceptionOrNull()
+      }
+      waiting.await()
+      timer.advanceBy(20_000)
+      assertTrue(lookup.await() is EiosTransientFailure)
+      assertTrue(producer.isActive)
+      release.complete(Unit)
+      producer.join()
+      viewModel.finish()
+      assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+    } finally {
+      vmScope.cancel()
+    }
+  }
+
+  @Test
+  fun foregroundTimeoutKeepsCompletedFacultiesAndRetryFinishesSnapshot() = runBlocking {
+    val timer = DeadlineDispatcher(coroutineContext)
+    val vmScope = detachedScope(timer)
+    val blocked = CompletableDeferred<Unit>()
+    val calls = ConcurrentLinkedQueue<Int>()
+    val appContainer = container { request ->
+      val id = request.url.parameters["facultyId"]?.toInt()
+      if (id == null) {
+        Response(200, faculties)
+      } else {
+        calls.add(id)
+        if (id == 5 && blocked.complete(Unit)) {
+          awaitCancellation()
+        }
+        Response(200, """{"result":[{"Id":$id,"GroupName":"Г-$id"}]}""")
+      }
+    }
+    try {
+      val viewModel = createSearch(vmScope, appContainer)
+      val job = viewModel.loadDirectory(Catalog.GROUPS)!!
+      blocked.await()
+      timer.advanceBy(59_999)
+      assertTrue(job.isActive)
+      timer.advanceBy(1)
+      job.join()
+      viewModel.finish()
+      assertEquals(
+        NetworkFailureKind.TIMEOUT,
+        NetworkFailure.classify(viewModel.lastFailure(Catalog.GROUPS)!!).kind,
+      )
+      assertTrue(
+        viewModel.uiState.value.directories.getValue(Catalog.GROUPS)
+          .any { entry -> entry.choice.id == 1 },
+      )
+      viewModel.loadDirectory(Catalog.GROUPS)!!.join()
+      viewModel.finish()
+      assertEquals(1, calls.count { id -> id == 1 })
+      assertEquals(2, calls.count { id -> id == 5 })
+      assertEquals(5, viewModel.uiState.value.directories.getValue(Catalog.GROUPS).size)
+      assertFalse(appContainer.directoryRepository.loadScheduleDirectory(Catalog.GROUPS))
+    } finally {
+      vmScope.cancel()
+    }
+  }
+
+  @Test
+  fun interactiveDeadlineDoesNotCancelBackgroundOwner() = runBlocking {
+    val timer = DeadlineDispatcher(coroutineContext)
+    val vmScope = detachedScope(timer)
+    val entered = CompletableDeferred<Unit>()
+    val calls = AtomicInteger()
+    val appContainer = container {
+      calls.incrementAndGet()
+      entered.complete(Unit)
+      awaitCancellation()
+    }
+    try {
+      val viewModel = createSearch(vmScope, appContainer)
+      val producer = viewModel.loadDirectory(Catalog.TEACHERS, NetworkPriority.SYNC)!!
+      entered.await()
+      val waiter = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      yield()
+      timer.advanceBy(60_000)
+      waiter.join()
+      assertTrue(producer.isActive)
+      viewModel.awaitUi { state ->
+        state.directoryLoading.isEmpty() && Catalog.TEACHERS in state.directoryErrors
+      }
+      timer.advanceBy(119_999)
+      assertTrue(producer.isActive)
+      timer.advanceBy(1)
+      producer.join()
+      assertEquals(1, calls.get())
+      assertEquals(
+        NetworkFailureKind.TIMEOUT,
+        NetworkFailure.classify(viewModel.lastFailure(Catalog.TEACHERS)!!).kind,
+      )
+      assertTrue(viewModel.activeRequests().isEmpty())
+    } finally {
+      vmScope.cancel()
+    }
+  }
+
+  @Test
+  fun diagnosticsOnlyExposeKnownShapeAndCounts() {
+    val json = kotlinx.serialization.json.Json.parseToJsonElement(
+      """{"success":true,"SyntheticUser_123":"secret","result":[{"SyntheticUser_123":1,"message":"secret"}]}""",
+    ) as kotlinx.serialization.json.JsonObject
+    val summary = diagnosticSummary(json)
+    val shape = diagnosticShape(json).joinToString()
+    assertTrue(summary.contains("success"))
+    assertTrue(summary.contains("unknown=1"))
+    assertTrue(shape.contains("root.result[].message: primitive"))
+    assertFalse((summary + shape).contains("SyntheticUser_123"))
+    assertFalse((summary + shape).contains("secret"))
+  }
+
+  @Test
+  fun reconnectDuringFailedPublicationRetriesOnce() = verifyReconnect(false)
+
+  @Test
+  fun reconnectDuringSuccessfulPublicationDoesNotReload() = verifyReconnect(true)
+
+  @Test
+  fun accountChangeDropsPendingReconnect() = verifyReconnect(false, switchAccount = true)
+
+  private fun verifyReconnect(success: Boolean, switchAccount: Boolean = false) = runBlocking {
+    val vmScope = detachedScope(coroutineContext)
+    val publishing = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val calls = AtomicInteger()
+    val appContainer = container { request ->
+      if (request.url.encodedPath.endsWith("/facultyList")) {
+        Response(200, """{"result":[]}""")
+      } else if (calls.incrementAndGet() == 1 && !success) {
+        Response(200, "{}")
+      } else {
+        Response(200, """{"teacherList":[]}""")
+      }
+    }
+    var reads = 0
+    try {
+      val viewModel = createSearch(
+        scope = vmScope,
+        appContainer = appContainer,
+        readLocal = { kind ->
+          if (kind == ScheduleKind.TEACHER && ++reads == 2) {
+            online = false
+            publishing.complete(Unit)
+            release.await()
+          }
+          appContainer.directoryRepository.scheduleDirectory(kind)
+        },
+      )
+      viewModel.openSearch()
+      publishing.await()
+      val first = viewModel.activeRequests()
+      online = true
+      repeat(2) { viewModel.refreshVisibleDirectories() }
+      assertEquals(1, calls.get())
+      if (switchAccount) {
+        viewModel.cancelDirectories()
+        appContainer.authRepository.session =
+          Session("other", "next", null, null, accountType = AccountType.STUDENT)
+      }
+      release.complete(Unit)
+      first.forEach { job -> job.join() }
+      viewModel.finish()
+      assertEquals(if (success || switchAccount) 1 else 2, calls.get())
+      assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+    } finally {
+      vmScope.cancel()
+    }
+  }
+
+  @Test
+  fun failedForcedUpdateSurvivesCacheHitUntilSuccessfulRetry() = runBlocking {
+    val vmScope = detachedScope(coroutineContext)
+    val calls = AtomicInteger()
+    val appContainer = container {
+      if (calls.incrementAndGet() == 2) {
+        Response(200, "{}")
+      } else {
+        Response(200, """{"teacherList":[{"prepId":7,"fio":"Test"}]}""")
+      }
+    }
+    try {
+      val viewModel = createSearch(vmScope, appContainer)
+      val catalog = Catalog.TEACHERS
+      viewModel.loadDirectory(catalog)!!.join()
+      viewModel.loadDirectory(catalog, force = true)!!.join()
+      viewModel.finish()
+      val warning = viewModel.uiState.value.directoryErrors.getValue(catalog)
+      assertEquals("Не удалось получить данные ЭИОС.", warning)
+      assertEquals(7, viewModel.uiState.value.directories.getValue(catalog).single().choice.id)
+      clock.advanceBy(1.hours)
+      viewModel.loadDirectory(catalog)!!.join()
+      viewModel.finish()
+      assertEquals(2, calls.get())
+      assertEquals(warning, viewModel.uiState.value.directoryErrors[catalog])
+      viewModel.retry(ScheduleSearchCategory.TEACHERS)
+      viewModel.finish()
+      assertNull(viewModel.lastFailure(catalog))
+      assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+      assertEquals(3, calls.get())
+    } finally {
+      vmScope.cancel()
+    }
+  }
+
+  @Test
+  fun partialLoadPublishesLastBatchAndOnlyRetriesMissingFaculty() = runBlocking {
+    val vmScope = detachedScope(coroutineContext)
+    val calls = ConcurrentLinkedQueue<Int>()
+    val appContainer = container { request ->
+      val id = request.url.parameters["facultyId"]?.toInt()
+      if (id == null) {
+        Response(200, faculties)
+      } else {
+        calls.add(id)
+        if (id == 2 && calls.count { called -> called == 2 } == 1) {
+          Response(200, "{}")
+        } else {
+          Response(200, """{"result":[{"Id":$id,"GroupName":"Г-$id"}]}""")
+        }
+      }
+    }
+    try {
+      val viewModel = createSearch(vmScope, appContainer)
+      viewModel.loadDirectory(Catalog.GROUPS)!!.join()
+      viewModel.finish()
+      val partial = viewModel.uiState.value.directories.getValue(Catalog.GROUPS)
+      assertEquals(setOf(1, 3, 4, 5), partial.map { entry -> entry.choice.id }.toSet())
+      assertTrue(partial.all { entry -> entry.faculty == "И-${entry.choice.id}" })
+      assertTrue(viewModel.lastFailure(Catalog.GROUPS)?.cause is SerializationException)
+      assertTrue(Catalog.GROUPS in viewModel.uiState.value.directoryErrors)
+      viewModel.retry(ScheduleSearchCategory.GROUPS)
+      viewModel.finish()
+      assertEquals(listOf(1, 2, 2, 3, 4, 5), calls.sorted())
+      assertEquals(5, viewModel.uiState.value.directories.getValue(Catalog.GROUPS).size)
+      assertNull(viewModel.lastFailure(Catalog.GROUPS))
+      assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+      assertFalse(appContainer.directoryRepository.loadScheduleDirectory(Catalog.GROUPS))
+    } finally {
+      vmScope.cancel()
+    }
+  }
+
+  @Test
+  fun reopeningRecoversTeachersAndHonorsEmptyGroupsAndTtl() = runBlocking {
+    val vmScope = detachedScope(coroutineContext)
+    val secondScope = detachedScope(coroutineContext)
+    val teachers = AtomicInteger()
+    val institutes = AtomicInteger()
+    val appContainer = container { request ->
+      when (request.url.encodedPath.substringAfterLast('/')) {
+        "teacherList" -> when (teachers.incrementAndGet()) {
+          1, 3 -> Response(200, "{}")
+          2 -> Response(200, """{"teacherList":[{"prepId":7,"fio":"Иванов"}]}""")
+          else -> Response(200, """{"teacherList":[]}""")
+        }
+
+        "facultyList" -> {
+          institutes.incrementAndGet()
+          Response(200, """{"result":[]}""")
+        }
+
+        else -> error("Unexpected directory request")
+      }
+    }
+    try {
+      var viewModel = createSearch(vmScope, appContainer)
+      assertEquals(0, teachers.get() + institutes.get())
+      suspend fun reopen(target: SearchViewModel = viewModel) {
+        target.closeSearch()
+        target.openSearch()
+        target.finish()
+      }
+      reopen()
+      assertEquals(setOf(Catalog.TEACHERS), viewModel.uiState.value.directoryErrors.keys)
+      assertTrue(viewModel.uiState.value.directories.getValue(Catalog.GROUPS).isEmpty())
+      viewModel.updateQuery("Ива")
+      reopen()
+      assertEquals("Ива", viewModel.uiState.value.query)
+      assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+      clock.advanceBy(23.hours)
+      reopen()
+      assertEquals(2, teachers.get())
+      assertEquals(1, institutes.get())
+      clock.advanceBy(1.hours)
+      online = false
+      // Simulate a fresh SearchViewModel reading cached directories offline.
+      vmScope.cancel()
+      viewModel = createSearch(secondScope, appContainer)
+      reopen()
+      assertEquals(2, teachers.get())
+      assertEquals(
+        7,
+        viewModel.uiState.value.directories.getValue(Catalog.TEACHERS).single().choice.id,
+      )
+      online = true
+      viewModel.refreshVisibleDirectories()
+      viewModel.finish()
+      assertEquals(3, teachers.get())
+      assertTrue(Catalog.TEACHERS in viewModel.uiState.value.directoryErrors)
+      assertEquals(
+        7,
+        viewModel.uiState.value.directories.getValue(Catalog.TEACHERS).single().choice.id,
+      )
+      reopen()
+      assertTrue(viewModel.uiState.value.directories.getValue(Catalog.TEACHERS).isEmpty())
+      assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+      assertEquals(4, teachers.get())
+      assertEquals(2, institutes.get())
+    } finally {
+      vmScope.cancel()
+      secondScope.cancel()
+    }
+  }
+
+  @Test
+  fun restoredSessionOnlyRefreshesVisibleSearch() = runBlocking {
+    val vmScope = detachedScope(coroutineContext)
+    val calls = AtomicInteger()
+    val appContainer = container {
+      calls.incrementAndGet()
+      Response(200, """{"teacherList":[],"result":[]}""")
+    }
+    try {
+      val viewModel = createSearch(vmScope, appContainer)
+      appContainer.authRepository.session = account.withPasswordRejected()
+      yield()
+      viewModel.openSearch()
+      viewModel.finish()
+      assertEquals(0, calls.get())
+      viewModel.closeSearch()
+      appContainer.authRepository.session = account
+      yield()
+      viewModel.refreshVisibleDirectories()
+      viewModel.finish()
+      assertEquals(0, calls.get())
+      viewModel.openSearch()
+      viewModel.finish()
+      assertEquals(2, calls.get())
+      assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+    } finally {
+      vmScope.cancel()
+    }
+  }
+
+  @Test
+  fun signedOutAccountCannotPublishLateFailure() = runBlocking {
+    val vmScope = detachedScope(coroutineContext)
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val appContainer = container {
+      entered.complete(Unit)
+      release.await()
+      Response(200, """{"teacherList":[{"prepId":1,"fio":"Старый"}]}""")
+    }
+    try {
+      val viewModel = createSearch(vmScope, appContainer)
+      val job = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      entered.await()
+      appContainer.authRepository.session = null
+      yield()
+      release.complete(Unit)
+      job.join()
+      viewModel.finish()
+      assertTrue(viewModel.uiState.value.directories.isEmpty())
+      assertTrue(viewModel.uiState.value.directoryLoading.isEmpty())
+      assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+    } finally {
+      vmScope.cancel()
+    }
+  }
+
+  @Test
+  fun forbiddenStopsBeforeNextFacultyBatch() = runBlocking {
+    val ids = ConcurrentLinkedQueue<Int>()
+    val appContainer = container { request ->
+      val id = request.url.parameters["facultyId"]?.toInt()
+      if (id == null) {
+        Response(200, faculties)
+      } else {
+        ids.add(id)
+        Response(403, "{}")
+      }
+    }
+    val error = runCatching {
+      appContainer.directoryRepository.loadScheduleDirectory(Catalog.GROUPS)
+    }.exceptionOrNull()
+    assertTrue(error is EiosError)
+    assertTrue(ids.isNotEmpty() && ids.all { id -> id <= 3 })
+  }
+
+  @Test
+  fun rateLimitBlocksFurtherDirectoryRequests() = runBlocking {
+    val calls = AtomicInteger()
+    val appContainer = container {
+      calls.incrementAndGet()
+      Response(429, "{}", retryAfter = "900")
+    }
+    assertTrue(
+      runCatching {
+        appContainer.directoryRepository.loadScheduleDirectory(Catalog.GROUPS)
+      }.isFailure,
     )
-    private var online = true
-    private val faculties = (1..5).joinToString(",", """{"result":[""", "]}") {
-        """{"Id":$it,"Faculty":"И-$it"}"""
+    val failure = runCatching {
+      appContainer.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS)
+    }.exceptionOrNull()
+    assertTrue(failure is NetworkPaused)
+    assertEquals(1, calls.get())
+  }
+
+  @Test
+  fun tabsAndRepeatedLoadShareJobAndCancellationReleasesIt() = runBlocking {
+    val vmScope = detachedScope(coroutineContext)
+    val entered = CompletableDeferred<Unit>()
+    val calls = AtomicInteger()
+    val appContainer = container {
+      calls.incrementAndGet()
+      entered.complete(Unit)
+      awaitCancellation()
     }
-
-    private fun repository(handler: suspend (Request) -> Response) =
-        scheduleRepository(testApi(coordinator = network, responder = handler), clock = clock)
-            .also { it.session = account }
-
-    private fun CoroutineScope.search(repo: ScheduleRepository) =
-        ScheduleSearchController(screen, this, repo, network, { EmptyCoroutineContext }, { online })
-
-    private suspend fun ScheduleSearchController.finish() {
-        activeRequests().forEach { it.join() }
-        assertTrue(screen.value.directoryLoading.isEmpty())
+    try {
+      val viewModel = createSearch(vmScope, appContainer)
+      val job = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      entered.await()
+      viewModel.updateCategory(ScheduleSearchCategory.GROUPS)
+      viewModel.updateCategory(ScheduleSearchCategory.TEACHERS)
+      viewModel.closeSearch()
+      assertSame(job, viewModel.loadDirectory(Catalog.TEACHERS))
+      job.cancelAndJoin()
+      viewModel.finish()
+      assertEquals(1, calls.get())
+      assertTrue(viewModel.activeRequests().isEmpty())
+      assertTrue(viewModel.uiState.value.directoryLoading.isEmpty())
+      assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+    } finally {
+      vmScope.cancel()
     }
+  }
 
-    @Test fun participantBudgetIncludesLocalLookupAndLeavesSharedJobRunning() = runBlocking {
-        val timer = DeadlineDispatcher(coroutineContext)
-        val entered = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val repo = repository {
-            entered.complete(Unit)
-            release.await()
-            Response(200, """{"teacherList":[]}""")
-        }
-        val controller = CoroutineScope(coroutineContext + timer).search(repo)
-        val producer = controller.loadDirectory(Catalog.TEACHERS, NetworkPriority.SYNC)!!
-        entered.await()
-        val waiting = CompletableDeferred<Unit>()
-        val lookup = async(timer) {
-            runCatching {
-                controller.lookupParticipant(ScheduleKind.TEACHER) {
-                    timer.advanceBy(40_000)
-                    waiting.complete(Unit)
-                    emptyList()
-                }
-            }.exceptionOrNull()
-        }
-        waiting.await()
-        timer.advanceBy(20_000)
-        assertTrue(lookup.await() is EiosTransientFailure)
-        assertTrue(producer.isActive)
-        release.complete(Unit)
-        producer.join()
-        assertTrue(screen.value.directoryErrors.isEmpty())
+  @Test
+  fun cancelledParentNeverStartsOrLeavesLoading() = runBlocking {
+    val appContainer = container { error("No request expected") }
+    val cancelledScope = CoroutineScope(Job().apply { cancel() })
+    val viewModel = createSearch(cancelledScope, appContainer)
+    val job = viewModel.loadDirectory(Catalog.TEACHERS)!!
+    job.join()
+    assertTrue(job.isCancelled)
+    assertTrue(viewModel.activeRequests().isEmpty())
+    assertTrue(viewModel.uiState.value.directoryLoading.isEmpty())
+  }
+
+  @Test
+  fun accountChangeRejectsLatePublicationAndOldCleanup() = runBlocking {
+    val vmScope = detachedScope(coroutineContext)
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val calls = AtomicInteger()
+    val appContainer = container {
+      if (calls.incrementAndGet() == 1) {
+        entered.complete(Unit)
+        release.await()
+      }
+      Response(200, """{"teacherList":[{"prepId":7,"fio":"Иванов"}]}""")
     }
-
-    @Test fun foregroundTimeoutKeepsCompletedFacultiesAndRetryFinishesSnapshot() = runBlocking {
-        val timer = DeadlineDispatcher(coroutineContext)
-        val blocked = CompletableDeferred<Unit>()
-        val calls = ConcurrentLinkedQueue<Int>()
-        val repo = repository { request ->
-            val id = request.url.parameters["facultyId"]?.toInt()
-            if (id == null) Response(200, faculties) else {
-                calls.add(id)
-                if (id == 5 && blocked.complete(Unit)) awaitCancellation()
-                Response(200, """{"result":[{"Id":$id,"GroupName":"Г-$id"}]}""")
-            }
-        }
-        val controller = CoroutineScope(coroutineContext + timer).search(repo)
-        val job = controller.loadDirectory(Catalog.GROUPS)!!
-        blocked.await()
-        timer.advanceBy(59_999)
-        assertTrue(job.isActive)
-        timer.advanceBy(1)
-        job.join()
-        assertTrue(screen.value.directoryLoading.isEmpty())
-        assertEquals(NetworkFailureKind.TIMEOUT, NetworkFailure.classify(controller.lastFailure(Catalog.GROUPS)!!).kind)
-        assertTrue(screen.value.directories.getValue(Catalog.GROUPS).any { it.choice.id == 1 })
-        controller.loadDirectory(Catalog.GROUPS)!!.join()
-        assertEquals(1, calls.count { it == 1 })
-        assertEquals(2, calls.count { it == 5 })
-        assertEquals(5, screen.value.directories.getValue(Catalog.GROUPS).size)
-        assertFalse(repo.loadScheduleDirectory(Catalog.GROUPS))
+    try {
+      val viewModel = createSearch(vmScope, appContainer)
+      val old = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      entered.await()
+      viewModel.cancelDirectories()
+      appContainer.authRepository.session =
+        Session("second", "next", null, null, accountType = AccountType.STUDENT)
+      yield()
+      val replacement = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      release.complete(Unit)
+      old.join()
+      replacement.join()
+      viewModel.finish()
+      assertTrue(old.isCancelled)
+      assertEquals(2, calls.get())
+      assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+      assertTrue(viewModel.uiState.value.directoryLoading.isEmpty())
+      assertEquals(
+        7,
+        viewModel.uiState.value.directories.getValue(Catalog.TEACHERS).single().choice.id,
+      )
+    } finally {
+      vmScope.cancel()
     }
-
-    @Test fun interactiveDeadlineDoesNotCancelBackgroundOwner() = runBlocking {
-        val timer = DeadlineDispatcher(coroutineContext)
-        val entered = CompletableDeferred<Unit>()
-        val calls = AtomicInteger()
-        val repo = repository {
-            calls.incrementAndGet()
-            entered.complete(Unit)
-            awaitCancellation()
-        }
-        val controller = CoroutineScope(coroutineContext + timer).search(repo)
-        val producer = controller.loadDirectory(Catalog.TEACHERS, NetworkPriority.SYNC)!!
-        entered.await()
-        val waiter = controller.loadDirectory(Catalog.TEACHERS)!!
-        kotlinx.coroutines.yield()
-        timer.advanceBy(60_000)
-        waiter.join()
-        assertTrue(producer.isActive)
-        assertTrue(screen.value.directoryLoading.isEmpty())
-        assertTrue(Catalog.TEACHERS in screen.value.directoryErrors)
-        timer.advanceBy(119_999)
-        assertTrue(producer.isActive)
-        timer.advanceBy(1)
-        producer.join()
-        assertEquals(1, calls.get())
-        assertEquals(NetworkFailureKind.TIMEOUT, NetworkFailure.classify(controller.lastFailure(Catalog.TEACHERS)!!).kind)
-        assertTrue(controller.activeRequests().isEmpty())
-    }
-
-    @Test fun diagnosticsOnlyExposeKnownShapeAndCounts() {
-        val json = kotlinx.serialization.json.Json.parseToJsonElement(
-            """{"success":true,"SyntheticUser_123":"secret","result":[{"SyntheticUser_123":1,"message":"secret"}]}"""
-        ) as kotlinx.serialization.json.JsonObject
-        val summary = diagnosticSummary(json)
-        val shape = diagnosticShape(json).joinToString()
-        assertTrue(summary.contains("success"))
-        assertTrue(summary.contains("unknown=1"))
-        assertTrue(shape.contains("root.result[].message: primitive"))
-        assertFalse((summary + shape).contains("SyntheticUser_123"))
-        assertFalse((summary + shape).contains("secret"))
-    }
-
-    @Test fun reconnectDuringFailedPublicationRetriesOnce() = reconnectDuringPublication(false)
-
-    @Test fun reconnectDuringSuccessfulPublicationDoesNotReload() = reconnectDuringPublication(true)
-
-    @Test fun accountChangeDropsPendingReconnect() = reconnectDuringPublication(false, switchAccount = true)
-
-    private fun reconnectDuringPublication(success: Boolean, switchAccount: Boolean = false) = runBlocking {
-        val publishing = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val calls = AtomicInteger()
-        val repo = repository { request ->
-            if (request.url.encodedPath.endsWith("/facultyList")) Response(200, """{"result":[]}""")
-            else if (calls.incrementAndGet() == 1 && !success) Response(200, "{}")
-            else Response(200, """{"teacherList":[]}""")
-        }
-        var reads = 0
-        val controller = ScheduleSearchController(screen, this, repo, network, { EmptyCoroutineContext }, { online },
-            readLocal = { kind ->
-                if (kind == ScheduleKind.TEACHER && ++reads == 2) {
-                    online = false
-                    publishing.complete(Unit)
-                    release.await()
-                }
-                repo.scheduleDirectory(kind)
-            })
-        controller.openScheduleSearch()
-        publishing.await()
-        val first = controller.activeRequests()
-        online = true
-        repeat(2) { controller.refreshVisibleDirectories() }
-        assertEquals(1, calls.get())
-        if (switchAccount) {
-            controller.cancelDirectories()
-            repo.session = Session("other", "next", null, null, accountType = AccountType.STUDENT)
-            screen.value = screen.value.withAccount(repo.session)
-        }
-        release.complete(Unit)
-        first.forEach { it.join() }
-        controller.finish()
-        assertEquals(if (success || switchAccount) 1 else 2, calls.get())
-        assertTrue(screen.value.directoryErrors.isEmpty())
-    }
-
-    @Test fun failedForcedUpdateSurvivesCacheHitUntilSuccessfulRetry() = runBlocking {
-        val calls = AtomicInteger()
-        val repo = repository {
-            if (calls.incrementAndGet() == 2) Response(200, "{}")
-            else Response(200, """{"teacherList":[{"prepId":7,"fio":"Test"}]}""")
-        }
-        val controller = search(repo)
-        val catalog = Catalog.TEACHERS
-        controller.loadDirectory(catalog)!!.join()
-        controller.loadDirectory(catalog, force = true)!!.join()
-        val warning = screen.value.directoryErrors.getValue(catalog)
-        assertEquals("Не удалось получить данные ЭИОС.", warning)
-        assertEquals(7, screen.value.directories.getValue(catalog).single().choice.id)
-        clock.advanceBy(1.hours)
-        controller.loadDirectory(catalog)!!.join()
-        assertEquals(2, calls.get())
-        assertEquals(warning, screen.value.directoryErrors[catalog])
-        controller.retryDirectories(ScheduleSearchCategory.TEACHERS)
-        controller.finish()
-        assertNull(controller.lastFailure(catalog))
-        assertTrue(screen.value.directoryErrors.isEmpty())
-        assertEquals(3, calls.get())
-    }
-
-    @Test fun partialLoadPublishesLastBatchAndOnlyRetriesMissingFaculty() = runBlocking {
-        val calls = ConcurrentLinkedQueue<Int>()
-        val repo = repository { request ->
-            val id = request.url.parameters["facultyId"]?.toInt()
-            if (id == null) Response(200, faculties) else {
-                calls.add(id)
-                if (id == 2 && calls.count { it == 2 } == 1) Response(200, "{}")
-                else Response(200, """{"result":[{"Id":$id,"GroupName":"Г-$id"}]}""")
-            }
-        }
-        val controller = search(repo)
-        controller.loadDirectory(Catalog.GROUPS)!!.join()
-        val partial = screen.value.directories.getValue(Catalog.GROUPS)
-        assertEquals(setOf(1, 3, 4, 5), partial.map { it.choice.id }.toSet())
-        assertTrue(partial.all { it.faculty == "И-${it.choice.id}" })
-        assertTrue(controller.lastFailure(Catalog.GROUPS)?.cause is SerializationException)
-        assertTrue(Catalog.GROUPS in screen.value.directoryErrors)
-        controller.retryDirectories(ScheduleSearchCategory.GROUPS)
-        controller.finish()
-        assertEquals(listOf(1, 2, 2, 3, 4, 5), calls.sorted())
-        assertEquals(5, screen.value.directories.getValue(Catalog.GROUPS).size)
-        assertNull(controller.lastFailure(Catalog.GROUPS))
-        assertTrue(screen.value.directoryErrors.isEmpty())
-        assertFalse(repo.loadScheduleDirectory(Catalog.GROUPS))
-    }
-
-    @Test fun reopeningRecoversTeachersAndHonorsEmptyGroupsAndTtl() = runBlocking {
-        val teachers = AtomicInteger()
-        val institutes = AtomicInteger()
-        val repo = repository { request ->
-            when (request.url.encodedPath.substringAfterLast('/')) {
-                "teacherList" -> when (teachers.incrementAndGet()) {
-                    1, 3 -> Response(200, "{}")
-                    2 -> Response(200, """{"teacherList":[{"prepId":7,"fio":"Иванов"}]}""")
-                    else -> Response(200, """{"teacherList":[]}""")
-                }
-                "facultyList" -> {
-                    institutes.incrementAndGet()
-                    Response(200, """{"result":[]}""")
-                }
-                else -> error("Unexpected directory request")
-            }
-        }
-        val controller = search(repo)
-        assertEquals(0, teachers.get() + institutes.get())
-        suspend fun reopen() {
-            controller.closeScheduleSearch()
-            controller.openScheduleSearch()
-            controller.finish()
-        }
-        reopen()
-        assertEquals(setOf(Catalog.TEACHERS), screen.value.directoryErrors.keys)
-        assertTrue(screen.value.directories.getValue(Catalog.GROUPS).isEmpty())
-        controller.updateScheduleSearchQuery("Ива")
-        reopen()
-        assertEquals("Ива", screen.value.scheduleSearchQuery)
-        assertTrue(screen.value.directoryErrors.isEmpty())
-        clock.advanceBy(23.hours)
-        reopen()
-        assertEquals(2, teachers.get())
-        assertEquals(1, institutes.get())
-        clock.advanceBy(1.hours)
-        online = false
-        screen.value = screen.value.copy(directories = emptyMap())
-        reopen()
-        assertEquals(2, teachers.get())
-        assertEquals(7, screen.value.directories.getValue(Catalog.TEACHERS).single().choice.id)
-        online = true
-        controller.refreshVisibleDirectories()
-        controller.finish()
-        assertEquals(3, teachers.get())
-        assertTrue(Catalog.TEACHERS in screen.value.directoryErrors)
-        assertEquals(7, screen.value.directories.getValue(Catalog.TEACHERS).single().choice.id)
-        reopen()
-        assertTrue(screen.value.directories.getValue(Catalog.TEACHERS).isEmpty())
-        assertTrue(screen.value.directoryErrors.isEmpty())
-        assertEquals(4, teachers.get())
-        assertEquals(2, institutes.get())
-    }
-
-    @Test fun restoredSessionOnlyRefreshesVisibleSearch() = runBlocking {
-        val calls = AtomicInteger()
-        val repo = repository {
-            calls.incrementAndGet()
-            Response(200, """{"teacherList":[],"result":[]}""")
-        }
-        val controller = search(repo)
-        repo.session = account.withPasswordRejected()
-        controller.openScheduleSearch()
-        controller.finish()
-        assertEquals(0, calls.get())
-        controller.closeScheduleSearch()
-        repo.session = account
-        controller.refreshVisibleDirectories()
-        controller.finish()
-        assertEquals(0, calls.get())
-        controller.openScheduleSearch()
-        controller.finish()
-        assertEquals(2, calls.get())
-        assertTrue(screen.value.directoryErrors.isEmpty())
-    }
-
-    @Test fun signedOutAccountCannotPublishLateFailure() = runBlocking {
-        val entered = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val repo = repository {
-            entered.complete(Unit)
-            release.await()
-            Response(200, """{"teacherList":[{"prepId":1,"fio":"Старый"}]}""")
-        }
-        val controller = search(repo)
-        val job = controller.loadDirectory(Catalog.TEACHERS)!!
-        entered.await()
-        repo.session = null
-        screen.value = ScreenState(ready = true)
-        release.complete(Unit)
-        job.join()
-        assertEquals(ScreenState(ready = true), screen.value)
-    }
-
-    @Test fun forbiddenStopsBeforeNextFacultyBatch() = runBlocking {
-        val ids = ConcurrentLinkedQueue<Int>()
-        val repo = repository { request ->
-            val id = request.url.parameters["facultyId"]?.toInt()
-            if (id == null) Response(200, faculties) else {
-                ids.add(id)
-                Response(403, "{}")
-            }
-        }
-        val error = runCatching { repo.loadScheduleDirectory(Catalog.GROUPS) }.exceptionOrNull()
-        assertTrue(error is EiosError)
-        assertTrue(ids.isNotEmpty() && ids.all { it <= 3 })
-    }
-
-    @Test fun rateLimitBlocksFurtherDirectoryRequests() = runBlocking {
-        val calls = AtomicInteger()
-        val repo = repository {
-            calls.incrementAndGet()
-            Response(429, "{}", retryAfter = "900")
-        }
-        assertTrue(runCatching { repo.loadScheduleDirectory(Catalog.GROUPS) }.isFailure)
-        val failure = runCatching { repo.loadScheduleDirectory(Catalog.TEACHERS) }.exceptionOrNull()
-        assertTrue(failure is NetworkPaused)
-        assertEquals(1, calls.get())
-    }
-
-    @Test fun tabsAndRepeatedLoadShareJobAndCancellationReleasesIt() = runBlocking {
-        val entered = CompletableDeferred<Unit>()
-        val calls = AtomicInteger()
-        val repo = repository {
-            calls.incrementAndGet()
-            entered.complete(Unit)
-            awaitCancellation()
-        }
-        val controller = search(repo)
-        val job = controller.loadDirectory(Catalog.TEACHERS)!!
-        entered.await()
-        controller.updateScheduleSearchCategory(ScheduleSearchCategory.GROUPS)
-        controller.updateScheduleSearchCategory(ScheduleSearchCategory.TEACHERS)
-        controller.closeScheduleSearch()
-        assertSame(job, controller.loadDirectory(Catalog.TEACHERS))
-        job.cancelAndJoin()
-        assertEquals(1, calls.get())
-        assertTrue(controller.activeRequests().isEmpty())
-        assertTrue(screen.value.directoryLoading.isEmpty())
-        assertTrue(screen.value.directoryErrors.isEmpty())
-    }
-
-    @Test fun cancelledParentNeverStartsOrLeavesLoading() = runBlocking {
-        val repo = repository { error("No request expected") }
-        val controller = CoroutineScope(Job().apply { cancel() }).search(repo)
-        val job = controller.loadDirectory(Catalog.TEACHERS)!!
-        job.join()
-        assertTrue(job.isCancelled)
-        assertTrue(controller.activeRequests().isEmpty())
-        assertTrue(screen.value.directoryLoading.isEmpty())
-    }
-
-    @Test fun accountChangeRejectsLatePublicationAndOldCleanup() = runBlocking {
-        val entered = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val calls = AtomicInteger()
-        val repo = repository {
-            if (calls.incrementAndGet() == 1) {
-                entered.complete(Unit)
-                release.await()
-            }
-            Response(200, """{"teacherList":[{"prepId":7,"fio":"Иванов"}]}""")
-        }
-        val controller = search(repo)
-        val old = controller.loadDirectory(Catalog.TEACHERS)!!
-        entered.await()
-        controller.cancelDirectories()
-        repo.session = Session("second", "next", null, null, accountType = AccountType.STUDENT)
-        screen.value = screen.value.withAccount(repo.session).copy(directories = emptyMap())
-        val replacement = controller.loadDirectory(Catalog.TEACHERS)!!
-        release.complete(Unit)
-        old.join()
-        replacement.join()
-        assertTrue(old.isCancelled)
-        assertEquals(2, calls.get())
-        assertTrue(screen.value.directoryErrors.isEmpty())
-        assertTrue(screen.value.directoryLoading.isEmpty())
-        assertEquals(7, screen.value.directories.getValue(Catalog.TEACHERS).single().choice.id)
-    }
+  }
 }

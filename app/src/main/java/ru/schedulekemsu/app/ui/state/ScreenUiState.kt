@@ -1,14 +1,10 @@
 package ru.schedulekemsu.app.ui.state
 
 import ru.schedulekemsu.app.CacheUsage
-import ru.schedulekemsu.app.Catalog
-import ru.schedulekemsu.app.EiosAuthState
-import ru.schedulekemsu.app.ScheduleDirectoryEntry
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.ui.design.AppThemeMode
-import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
 
 internal data class AppUiState(
   val ready: Boolean,
@@ -18,16 +14,6 @@ internal data class AppUiState(
   val authStorageUnavailable: Boolean,
   val sessionBusy: Boolean = false,
   val sessionMessage: String? = null,
-)
-
-internal data class SearchUiState(
-    val directories: Map<Catalog, List<ScheduleDirectoryEntry>>,
-    val directoryLoading: Set<Catalog>,
-    val directoryErrors: Map<Catalog, String>,
-    val query: String,
-    val category: ScheduleSearchCategory,
-    val offline: Boolean,
-    val authorization: EiosAuthState
 )
 
 internal data class ProfileSettingsUiState(
@@ -68,7 +54,6 @@ internal fun ScreenState.toScheduleUiState() = ScheduleUiState(
     teacherName = teacherName,
     section = section,
     message = message,
-    scheduleSearchVisible = scheduleSearchVisible,
   selectedDay = selectedDay,
     schedule = schedule,
     saved = saved,
@@ -90,16 +75,6 @@ internal fun ScreenState.toScheduleUiState() = ScheduleUiState(
     offline = offline,
     partialScheduleUpdate = partialScheduleUpdate,
     savedSubgroups = savedSubgroups
-)
-
-internal fun ScreenState.toSearchUiState() = SearchUiState(
-    directories = directories,
-    directoryLoading = directoryLoading,
-    directoryErrors = directoryErrors,
-    query = scheduleSearchQuery,
-    category = scheduleSearchCategory,
-    offline = offline,
-    authorization = authorization
 )
 
 internal fun ScreenState.toProfileSettingsUiState() = ProfileSettingsUiState(
