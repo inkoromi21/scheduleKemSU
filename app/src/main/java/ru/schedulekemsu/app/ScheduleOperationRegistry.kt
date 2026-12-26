@@ -7,13 +7,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.withPersonalSyncFinished
+import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshFinished
+import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshSlotStarted
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
 import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlotKey
 import ru.schedulekemsu.app.ui.state.ScheduleSection
-import ru.schedulekemsu.app.ui.state.ScreenState
-import ru.schedulekemsu.app.ui.state.withPersonalSyncFinished
-import ru.schedulekemsu.app.ui.state.withScheduleRefreshFinished
-import ru.schedulekemsu.app.ui.state.withScheduleRefreshSlotStarted
 
 internal class OwnedJobRegistry<K> {
     private val lock = Any()
@@ -65,7 +65,7 @@ internal class OwnedJobRegistry<K> {
 // Navigation, registration and publication run on viewModelScope's Main dispatcher.
 // Completion can run on any thread. Its only UI mutation is the matching slot release,
 // serialized with the next registration even for an already cancelled lazy Job.
-internal class ScheduleOperations(private val screen: MutableStateFlow<ScreenState>) {
+internal class ScheduleOperations(private val screen: MutableStateFlow<ScheduleUiState>) {
     val opening = OwnedJobRegistry<Pair<ScheduleKind, Int>>()
     val refresh = OwnedJobRegistry<ScheduleRefreshSlotKey>()
     val sync = OwnedJobRegistry<Unit>()
@@ -105,7 +105,7 @@ internal class ScheduleOperations(private val screen: MutableStateFlow<ScreenSta
         job.start()
     }
 
-    suspend fun readOpeningCache(isCurrent: (ScreenState) -> Boolean, read: suspend () -> Unit) {
+  suspend fun readOpeningCache(isCurrent: (ScheduleUiState) -> Boolean, read: suspend () -> Unit) {
         try {
             awaitScheduleResult { read() }
         } catch (cancelled: CancellationException) {

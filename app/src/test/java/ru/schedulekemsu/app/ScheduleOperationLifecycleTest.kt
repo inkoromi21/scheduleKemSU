@@ -14,18 +14,17 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.time.Duration.Companion.seconds
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.withPersonalSyncFinished
+import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshFinished
+import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshSlotStarted
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
 import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlot
 import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlotKey
 import ru.schedulekemsu.app.ui.state.ScheduleSection
 import ru.schedulekemsu.app.ui.state.ScheduleVisit
 import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
-import ru.schedulekemsu.app.ui.state.toScheduleUiState
 import ru.schedulekemsu.app.ui.state.withOpenedSchedule
-import ru.schedulekemsu.app.ui.state.ScreenState
-import ru.schedulekemsu.app.ui.state.withPersonalSyncFinished
-import ru.schedulekemsu.app.ui.state.withScheduleRefreshFinished
-import ru.schedulekemsu.app.ui.state.withScheduleRefreshSlotStarted
 
 internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     private val schedule = ScheduleKind.GROUP to 41
@@ -33,17 +32,17 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     private val account = Session("student-a", "access", "refresh", null, accountType = AccountType.STUDENT)
 
     private fun startedState(slot: ScheduleRefreshSlot = ScheduleRefreshSlot.MANUAL) =
-        ScreenState(hasSession = true).withAccount(account)
+    ScheduleUiState(hasSession = true).withAccount(account)
             .withScheduleRefreshSlotStarted(schedule, target, slot, userRequested = true)
 
-    private fun registryFor(
-        state: () -> ScreenState,
-        update: (ScreenState) -> Unit,
+  private fun registryFor(
+    state: () -> ScheduleUiState,
+    update: (ScheduleUiState) -> Unit,
         slot: ScheduleRefreshSlot = ScheduleRefreshSlot.MANUAL,
         key: Pair<ScheduleKind, Int> = schedule,
         ownerAccount: Session? = account,
         currentAccount: () -> Session? = { account }
-    ): Pair<OwnedJobRegistry<ScheduleRefreshSlotKey>, (Job, Any) -> Unit> {
+  ): Pair<OwnedJobRegistry<ScheduleRefreshSlotKey>, (Job, Any) -> Unit> {
         val registry = OwnedJobRegistry<ScheduleRefreshSlotKey>()
         val slotKey = ScheduleRefreshSlotKey(key, slot)
         val register: (Job, Any) -> Unit = { job, token ->
@@ -215,7 +214,7 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     fun personalSyncCompletionOnlyClearsItsOwner() {
         val oldOwner = Any()
         val newOwner = Any()
-        val oldState = ScreenState(personalSyncActive = true, personalSyncOwner = oldOwner)
+    val oldState = ScheduleUiState(personalSyncActive = true, personalSyncOwner = oldOwner)
         val newer = oldState.copy(personalSyncOwner = newOwner)
         assertSame(newer, newer.withPersonalSyncFinished(oldOwner))
         val finished = newer.withPersonalSyncFinished(newOwner)
@@ -242,7 +241,7 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
         assertEquals(429, transport.send("/limit").status)
         assertEquals(900_000L, coordinator.paused()?.remainingMillis)
 
-        val screen = MutableStateFlow(ScreenState(hasSession = true).withAccount(account))
+    val screen = MutableStateFlow(ScheduleUiState(hasSession = true).withAccount(account))
         val loads = ScheduleOperations(screen)
         val key = ScheduleRefreshSlotKey(schedule, ScheduleRefreshSlot.MANUAL)
         val blocked = async(start = CoroutineStart.LAZY) {
@@ -261,7 +260,7 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     private val dayKey = ScheduleRefreshSlotKey(schedule, ScheduleRefreshSlot.DAY)
 
     private fun opened() = MutableStateFlow(
-        ScreenState(hasSession = true).withAccount(account).withOpenedSchedule(
+    ScheduleUiState(hasSession = true).withAccount(account).withOpenedSchedule(
             Choice(41, "A", ScheduleKind.GROUP), null, ScheduleVisit(1, 700), emptyList()
         )
     )
@@ -280,7 +279,7 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
         operations.readOpeningCache({ true }) { throw error }
         assertEquals(NetworkFailureKind.IO, error.cacheReadFailure(false).category)
         assertEquals("Не удалось прочитать сохранённое расписание.", screen.value.scheduleVisit?.cacheReadWarning)
-        assertTrue(screen.value.toScheduleUiState().shouldEnsureScheduleDay(700))
+    assertTrue(screen.value.shouldEnsureScheduleDay(700))
     }
 
     @Test fun openingDeadlineReleasesOwnerWhileCancellationStaysSilent() = runBlocking {
@@ -306,7 +305,7 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
         read.join()
         assertTrue(screen.value.openingSchedules.isEmpty())
         assertEquals("Истекло время чтения сохранённого расписания.", screen.value.scheduleVisit?.cacheReadWarning)
-        assertTrue(screen.value.toScheduleUiState().shouldEnsureScheduleDay(700))
+    assertTrue(screen.value.shouldEnsureScheduleDay(700))
     }
 
     @Test

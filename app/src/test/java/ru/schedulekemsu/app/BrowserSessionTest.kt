@@ -14,10 +14,9 @@ import org.junit.Test
 import kotlinx.coroutines.flow.MutableStateFlow
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
 import ru.schedulekemsu.app.ui.state.ScheduleVisit
-import ru.schedulekemsu.app.ui.state.ScreenState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.withDayResult
 import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
-import ru.schedulekemsu.app.ui.state.toScheduleUiState
-import ru.schedulekemsu.app.ui.state.withDayResult
 import ru.schedulekemsu.app.ui.state.withOpenedSchedule
 
 internal class BrowserSessionTest : EiosApiTestSupport() {
@@ -229,11 +228,13 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
         repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
         val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
         val day = mondayOf(today) + 21
-        val screen = MutableStateFlow(ScreenState(hasSession = true).withAccount(repo.session)
-            .withOpenedSchedule(choice, null, ScheduleVisit(1, day), emptyList()))
+    val screen = MutableStateFlow(
+      ScheduleUiState(hasSession = true).withAccount(repo.session)
+        .withOpenedSchedule(choice, null, ScheduleVisit(1, day), emptyList()),
+    )
         ScheduleOperations(screen).readOpeningCache({ true }) { throw java.io.IOException() }
         assertNotNull(screen.value.scheduleVisit?.cacheReadWarning)
-        assertTrue(screen.value.toScheduleUiState().shouldEnsureScheduleDay(day))
+    assertTrue(screen.value.shouldEnsureScheduleDay(day))
         val table = repo.loadRequestedSchedule(choice, false, day)
         assertNotNull(table.dayDataOn(day, LocalAcademicCalendar(null, table.observedWeeks())))
         val restored = screen.value.copy(schedule = table).withDayResult(ScheduleDayRequest(choice.key, mondayOf(day)), null)

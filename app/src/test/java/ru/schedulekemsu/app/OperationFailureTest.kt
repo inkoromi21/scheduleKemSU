@@ -5,6 +5,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.*
 import org.junit.Test
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.withDayResult
+import ru.schedulekemsu.app.presentation.schedule.withRefreshWarning
+import ru.schedulekemsu.app.presentation.schedule.withScheduleFailure
+import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshFinished
+import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshSlotStarted
 import ru.schedulekemsu.app.ui.state.*
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -83,13 +89,16 @@ internal class OperationFailureTest {
         val key = table.choice.key
         val target = ScheduleDayRequest(key, mondayOf(day))
         val other = ScheduleKind.GROUP to 12
-        val screen = ScreenState(hasSession = true, section = ScheduleSection.OWN).withAccount(account)
+    val screen = ScheduleUiState(
+      hasSession = true,
+      section = ScheduleSection.OWN,
+    ).withAccount(account)
             .copy(schedule = table, saved = listOf(table), openedSchedule = table.choice.takeUnless { personal })
             .withRefreshWarning(other, "other")
             .withScheduleRefreshSlotStarted(key, target, ScheduleRefreshSlot.MANUAL, true)
         val failed = screen.withScheduleFailure(target, day, ScheduleRefreshSlot.MANUAL, "failed")
             .withScheduleRefreshFinished(key, target, ScheduleRefreshSlot.MANUAL)
-        val ui = failed.toScheduleUiState()
+    val ui = failed
         assertSame(table, ui.visibleSchedule)
         assertEquals(123L, ui.saved.single().snapshot.receivedAt)
         assertEquals("failed", ui.refreshMessages[key])
@@ -111,11 +120,14 @@ internal class OperationFailureTest {
         val choice = Choice(1, "Group", ScheduleKind.GROUP)
         val target = ScheduleDayRequest(choice.key, mondayOf(day))
         val next = target.copy(weekStart = target.weekStart + 7)
-        val state = ScreenState(hasSession = true, section = ScheduleSection.OWN).withAccount(account)
+    val state = ScheduleUiState(
+      hasSession = true,
+      section = ScheduleSection.OWN,
+    ).withAccount(account)
             .withOpenedSchedule(choice, null, ScheduleVisit(1, day), emptyList())
             .withScheduleFailure(target, day, ScheduleRefreshSlot.DAY, "missing")
-        assertFalse(state.toScheduleUiState().shouldEnsureScheduleDay(day))
-        assertTrue(state.toScheduleUiState().shouldEnsureScheduleDay(day + 7))
+    assertFalse(state.shouldEnsureScheduleDay(day))
+    assertTrue(state.shouldEnsureScheduleDay(day + 7))
         assertEquals("missing", state.dayMessages[target])
         assertTrue(state.refreshErrors.isEmpty())
         assertEquals(mapOf(next to "next"), state.withDayResult(next, "next").withDayResult(target, null).dayMessages)

@@ -54,7 +54,6 @@ import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.reply
-import ru.schedulekemsu.app.ui.state.ScreenState
 
 internal class ScheduleViewModelTest : EiosApiTestSupport() {
   @Test
@@ -634,7 +633,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
 
   @Test
   fun scheduleOperationsForegroundKeysAreThreadSafeAcrossConcurrentAccess() = runBlocking {
-    val screen = MutableStateFlow(ScreenState(hasSession = true))
+    val screen = MutableStateFlow(ScheduleUiState(hasSession = true))
     val operations = ScheduleOperations(screen)
     val key = GROUP_CHOICE.key
     val job = launch { Unit }
@@ -642,6 +641,61 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
     assertTrue(operations.syncCanPublish(key))
     operations.cancelAll()
     assertTrue(operations.syncCanPublish(key))
+  }
+
+  @Test
+  fun appStateTracksSessionLifecycleWithoutChangingOnScheduleSelection() = runBlocking {
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(coordinator = testCoordinator(clock)) { req ->
+      when (req.url.encodedPath) {
+        "/api/schedule/integration/currentGroupList" -> req.reply(200, OWN_GROUPS)
+        "/api/schedule/integration/currentDayInfo" -> req.reply(200, CURRENT_DAY_INFO)
+        "/api/schedule/integration/weekList" -> req.reply(200, WEEK_LIST)
+        "/api/schedule/integration/getGroupSheduleTable" -> req.reply(200, GROUP_RESPONSE)
+        else -> req.reply(503, """{"message":"unmocked:${req.url.encodedPath}"}""")
+      }
+    }
+    val container = createContainer(
+      api = api,
+      clock = clock,
+      readStoredSession = { studentSession("student-state") },
+    )
+    val store = ViewModelStore()
+    try {
+      val model = ViewModelProvider(store, container.scheduleViewModelFactory)[
+        ScheduleViewModel::class.java,
+      ]
+      model.onScreenStarted()
+      model.awaitSchedule { it.hasSession && it.visibleSchedule != null && !it.preparingSchedule }
+
+      val beforeSelect = model.appState.value
+      assertTrue(beforeSelect.ready)
+      assertTrue(beforeSelect.hasSession)
+      assertFalse(beforeSelect.preparingSchedule)
+      assertFalse(beforeSelect.logoutPending)
+      assertFalse(beforeSelect.authStorageUnavailable)
+
+      val nextDay = model.scheduleState.value.selectedDay + 1
+      model.selectDay(nextDay)
+      val afterSelect = model.awaitSchedule { it.selectedDay == nextDay }
+      assertEquals(nextDay, afterSelect.selectedDay)
+      assertEquals(beforeSelect, model.appState.value)
+
+      model.showRecoveryNotice("Требуется повторный вход")
+      val afterNotice = model.awaitSchedule { it.message == "Требуется повторный вход" }
+      assertEquals("Требуется повторный вход", afterNotice.message)
+      assertEquals("Требуется повторный вход", model.appState.value.sessionMessage)
+
+      model.logout()
+      model.awaitSchedule { !it.hasSession && !it.logoutPending }
+      assertTrue(model.appState.value.ready)
+      assertFalse(model.appState.value.hasSession)
+      assertFalse(model.appState.value.logoutPending)
+      assertNull(model.appState.value.sessionMessage)
+    } finally {
+      store.clear()
+      container.close()
+    }
   }
 
   private suspend fun ScheduleViewModel.awaitSchedule(

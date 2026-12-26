@@ -5,10 +5,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.ui.state.PreviousSchedule
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
 import ru.schedulekemsu.app.ui.state.ScheduleVisit
-import ru.schedulekemsu.app.ui.state.ScreenState
 import ru.schedulekemsu.app.ui.state.scheduleHistoryForVisit
 import ru.schedulekemsu.app.ui.state.withClosedSchedule
 import ru.schedulekemsu.app.ui.state.withOpenedSchedule
@@ -35,7 +35,7 @@ internal class ScheduleVisitStateTest {
         val other = table(3)
         val ownVisit = ScheduleVisit(1, 20_796)
         val groupVisit = ScheduleVisit(2, 20_803)
-        val state = ScreenState(
+    val state = ScheduleUiState(
             hasSession = true,
             schedule = other,
             openedSchedule = other.choice,
@@ -60,7 +60,7 @@ internal class ScheduleVisitStateTest {
     fun closingScheduleWithoutUsablePreviousRestoresSavedPersonalSchedule() {
         val own = table(1, personal = true)
         val group = table(2)
-        val state = ScreenState(
+    val state = ScheduleUiState(
             hasSession = true,
             schedule = group,
             openedSchedule = group.choice,
@@ -81,7 +81,7 @@ internal class ScheduleVisitStateTest {
         val group = table(2)
         val other = table(3)
         val ownVisit = ScheduleVisit(1, 20_796)
-        val state = ScreenState(
+    val state = ScheduleUiState(
             hasSession = true,
             schedule = other,
             openedSchedule = other.choice,
@@ -107,7 +107,7 @@ internal class ScheduleVisitStateTest {
     fun returningToOwnScheduleFallsBackToSavedPersonalSchedule() {
         val own = table(1, personal = true)
         val group = table(2)
-        val state = ScreenState(
+    val state = ScheduleUiState(
             hasSession = true,
             schedule = group,
             openedSchedule = group.choice,
@@ -131,7 +131,7 @@ internal class ScheduleVisitStateTest {
         val currentVisit = ScheduleVisit(7, 20_803)
         val newVisit = ScheduleVisit(8, 20_810)
         val existingHistory = listOf(PreviousSchedule(null, own, ScheduleVisit(1, 20_796)))
-        val state = ScreenState(
+    val state = ScheduleUiState(
             hasSession = true,
             saved = listOf(own, current, target),
             schedule = current,
@@ -165,7 +165,7 @@ internal class ScheduleVisitStateTest {
     fun openingScheduleWithoutDayResetsHistoryForNewVisit() {
         val current = table(2)
         val target = table(3)
-        val state = ScreenState(
+    val state = ScheduleUiState(
             hasSession = true,
             saved = listOf(current, target),
             schedule = current,

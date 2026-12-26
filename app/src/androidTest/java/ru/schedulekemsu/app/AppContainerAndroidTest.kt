@@ -12,6 +12,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.domain.model.AppThemeMode
+import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
 
 @RunWith(AndroidJUnit4::class)
 internal class AppContainerAndroidTest {
@@ -42,8 +43,8 @@ internal class AppContainerAndroidTest {
         val originalTheme = container.settingsRepository.theme.value
         try {
           val firstStore = ViewModelStore()
-          val firstVm = ViewModelProvider(firstStore, container.scheduleViewModelFactory)[
-            ScheduleViewModel::class.java,
+          val firstVm = ViewModelProvider(firstStore, container.settingsViewModelFactory)[
+            SettingsViewModel::class.java,
           ]
           container.settingsRepository.setTheme(AppThemeMode.DARK)
           assertEquals(AppThemeMode.DARK, firstVm.theme.value)
@@ -51,8 +52,8 @@ internal class AppContainerAndroidTest {
           // Simulating Activity recreation with a fresh ViewModelStore over the SAME AppContainer.
           firstStore.clear()
           val secondStore = ViewModelStore()
-          val secondVm = ViewModelProvider(secondStore, container.scheduleViewModelFactory)[
-            ScheduleViewModel::class.java,
+          val secondVm = ViewModelProvider(secondStore, container.settingsViewModelFactory)[
+            SettingsViewModel::class.java,
           ]
           assertEquals(AppThemeMode.DARK, secondVm.theme.value)
           secondStore.clear()

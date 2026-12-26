@@ -2,8 +2,9 @@ package ru.schedulekemsu.app.ui.state
 
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.TimeTable
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 
-internal fun ScreenState.withClosedSchedule(cachedSchedules: List<TimeTable>): ScreenState {
+internal fun ScheduleUiState.withClosedSchedule(cachedSchedules: List<TimeTable>): ScheduleUiState {
     val previous = scheduleHistory.lastOrNull()
     val restored = withRestoredSchedule(previous, scheduleHistory.dropLast(1))
     return if (previous == null || (previous.choice == null && previous.table == null)) {
@@ -11,23 +12,25 @@ internal fun ScreenState.withClosedSchedule(cachedSchedules: List<TimeTable>): S
     } else restored
 }
 
-internal fun ScreenState.withOwnScheduleRestored(cachedSchedules: List<TimeTable>): ScreenState {
+internal fun ScheduleUiState.withOwnScheduleRestored(
+  cachedSchedules: List<TimeTable>,
+): ScheduleUiState {
     val previousOwn = scheduleHistory.firstOrNull { previous -> previous.choice == null }
     val own = withRestoredSchedule(previousOwn, emptyList())
     return if (previousOwn?.table != null) own
     else own.withSavedSchedules(if (own.personalSchedules.isEmpty()) cachedSchedules else own.saved)
 }
 
-internal fun ScreenState.scheduleHistoryForVisit(day: Int?): List<PreviousSchedule> =
+internal fun ScheduleUiState.scheduleHistoryForVisit(day: Int?): List<PreviousSchedule> =
     if (day == null) emptyList()
     else scheduleHistory + PreviousSchedule(openedSchedule, visibleSchedule, scheduleVisit)
 
-internal fun ScreenState.withOpenedSchedule(
+internal fun ScheduleUiState.withOpenedSchedule(
     choice: Choice,
     snapshot: TimeTable?,
     visit: ScheduleVisit,
     history: List<PreviousSchedule>
-): ScreenState = copy(
+): ScheduleUiState = copy(
     openedSchedule = choice,
     schedule = snapshot,
     message = null,
