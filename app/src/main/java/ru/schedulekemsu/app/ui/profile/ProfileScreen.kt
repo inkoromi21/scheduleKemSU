@@ -41,14 +41,14 @@ import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.schedulekemsu.app.AccountType
-import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.ProfileDiagnostics
 import ru.schedulekemsu.app.ProfileRequest
-import ru.schedulekemsu.app.ScheduleViewModel
+import ru.schedulekemsu.app.ProfileStudy
 import ru.schedulekemsu.app.decodeProfileBitmap
+import ru.schedulekemsu.app.presentation.profile.ProfileUiState
 import ru.schedulekemsu.app.subgroupLabel
-import ru.schedulekemsu.app.ui.state.ProfileUiState
 import ru.schedulekemsu.app.ui.design.AppThemeMode
+import ru.schedulekemsu.app.ui.state.ProfileSettingsUiState
 import ru.schedulekemsu.app.ui.design.KemsuButton
 import ru.schedulekemsu.app.ui.design.KemsuCard
 import ru.schedulekemsu.app.ui.design.KemsuChoiceMenu
@@ -64,164 +64,349 @@ import ru.schedulekemsu.app.ui.design.loadingSemantics
 import ru.schedulekemsu.app.ui.design.rememberLoadingReveal
 
 @Composable
-internal fun ProfileSettingsContent(state: ProfileUiState, model: ScheduleViewModel) {
-    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.LogoutGap)) {
-        ProfileThemeSettings(state, model)
-        ProfileLogout(state, model::logout)
-    }
+internal fun ProfileSettingsContent(
+  state: ProfileSettingsUiState,
+  onSelectTheme: (AppThemeMode) -> Unit,
+  onLogout: () -> Unit,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.LogoutGap)) {
+    ProfileThemeSettings(state, onSelectTheme)
+    ProfileLogout(state, onLogout)
+  }
+}
+
+private data class ProfileDisplayModel(
+  val name: String?,
+  val photo: String?,
+  val role: AccountType?,
+  val studies: List<ProfileStudy>,
+  val departments: List<String>,
+  val waitingForName: Boolean,
+  val waitingForPhoto: Boolean,
+  val waitingForFields: Boolean,
+  val loadingInstitute: Boolean,
+) {
+  val showSkeleton: Boolean
+    get() = waitingForName || waitingForPhoto || waitingForFields || loadingInstitute
+
+  val isEmpty: Boolean
+    get() = name == null && photo.isNullOrBlank() && studies.isEmpty() && departments.isEmpty()
+}
+
+private fun isWaitingForName(
+  state: ProfileUiState,
+  pending: Set<ProfileRequest>,
+  name: String?,
+  loaded: Boolean,
+): Boolean {
+  if (name != null || loaded) {
+    return false
+  }
+  return state.profileLoading ||
+    state.profileCacheReading ||
+    ProfileRequest.IDENTITY in pending ||
+    state.profileMessage == null
+}
+
+private fun isWaitingForPhoto(
+  state: ProfileUiState,
+  pending: Set<ProfileRequest>,
+  photo: String?,
+  loaded: Boolean,
+): Boolean {
+  if (!photo.isNullOrBlank() || loaded || state.profileMessage != null) {
+    return false
+  }
+  return state.profileLoading ||
+    state.profileCacheReading ||
+    ProfileRequest.USER_INFO in pending
+}
+
+private fun isLoadingStudentStudies(
+  state: ProfileUiState,
+  pending: Set<ProfileRequest>,
+  canShowStudies: Boolean,
+  personalSyncActive: Boolean,
+): Boolean {
+  if (!canShowStudies) {
+    return false
+  }
+  val syncActive = personalSyncActive &&
+    !state.offline &&
+    !state.authorization.phase.waitsForUser
+  return state.profileStudies == null ||
+    state.profileStudiesLoading ||
+    ProfileRequest.OWN_GROUPS in pending ||
+    syncActive
+}
+
+private fun isWaitingForProfileFields(
+  state: ProfileUiState,
+  pending: Set<ProfileRequest>,
+  role: AccountType?,
+  studies: List<ProfileStudy>,
+  departments: List<String>,
+  loaded: Boolean,
+  loadingStudies: Boolean,
+): Boolean {
+  if (state.profileMessage != null || loaded) {
+    return false
+  }
+  return when (role) {
+    AccountType.STUDENT -> studies.isEmpty() && loadingStudies
+
+    AccountType.TEACHER -> departments.isEmpty() &&
+      (state.profileLoading || ProfileRequest.EMPLOYEE_INFO in pending)
+
+    null -> state.profileLoading
+  }
+}
+
+private fun buildProfileDisplayModel(
+  state: ProfileUiState,
+  cacheClearing: Boolean,
+  logoutPending: Boolean,
+  personalSyncActive: Boolean,
+  groupsDirectoryLoading: Boolean,
+): ProfileDisplayModel {
+  val profile = state.profile
+  val photo = profile?.photo
+  val name = profile?.name?.takeIf(String::isNotBlank)
+  val departments = if (profile?.role == AccountType.TEACHER) {
+    profile.departments.filter(String::isNotBlank)
+  } else {
+    emptyList()
+  }
+  val pending = if (state.authorization.phase.waitsForUser || state.profileMessage != null) {
+    emptySet()
+  } else {
+    state.pendingProfileParts
+  }
+  val role = profile?.role ?: state.accountType
+  val canShowStudies = state.accountType == AccountType.STUDENT &&
+    !cacheClearing &&
+    !logoutPending
+  val studies = if (canShowStudies) state.profileStudies.orEmpty() else emptyList()
+  val loaded = profile != null || studies.isNotEmpty() || departments.isNotEmpty()
+  val waitingForName = isWaitingForName(state, pending, name, loaded)
+  val waitingForPhoto = isWaitingForPhoto(state, pending, photo, loaded)
+  val loadingStudies = isLoadingStudentStudies(state, pending, canShowStudies, personalSyncActive)
+  val waitingForFields = isWaitingForProfileFields(
+    state = state,
+    pending = pending,
+    role = role,
+    studies = studies,
+    departments = departments,
+    loaded = loaded,
+    loadingStudies = loadingStudies,
+  )
+  val loadingInstitute = studies.any { study -> study.institute.isNullOrBlank() } &&
+    (loadingStudies || groupsDirectoryLoading)
+  return ProfileDisplayModel(
+    name = name,
+    photo = photo,
+    role = role,
+    studies = studies,
+    departments = departments,
+    waitingForName = waitingForName,
+    waitingForPhoto = waitingForPhoto,
+    waitingForFields = waitingForFields,
+    loadingInstitute = loadingInstitute,
+  )
 }
 
 @Composable
-internal fun ProfileContent(state: ProfileUiState, model: ScheduleViewModel) {
-    val profile = state.profile
-    val photo = profile?.photo
-    val bitmap by key(photo) {
-        produceState<ImageBitmap?>(null) {
-            if (photo != null) {
-                value = withContext(Dispatchers.Default) {
-                    try {
-                        val bytes = Base64.decode(photo, Base64.NO_WRAP)
-                        ProfileDiagnostics.log("photo_decode", "base64_decoded")
-                        decodeProfileBitmap(bytes)?.asImageBitmap()
-                    } catch (_: IllegalArgumentException) {
-                        ProfileDiagnostics.log("photo_decode", "invalid_argument")
-                        null
-                    }
-                }
-            }
+private fun rememberProfilePhoto(photo: String?): ImageBitmap? {
+  val bitmap by key(photo) {
+    produceState<ImageBitmap?>(null) {
+      if (photo != null) {
+        value = withContext(Dispatchers.Default) {
+          try {
+            val bytes = Base64.decode(photo, Base64.NO_WRAP)
+            ProfileDiagnostics.log("photo_decode", "base64_decoded")
+            decodeProfileBitmap(bytes)?.asImageBitmap()
+          } catch (_: IllegalArgumentException) {
+            ProfileDiagnostics.log("photo_decode", "invalid_argument")
+            null
+          }
         }
+      }
     }
-    val name = profile?.name?.takeIf(String::isNotBlank)
-    val departments = if (profile?.role == AccountType.TEACHER) {
-        profile.departments.filter(String::isNotBlank)
-    } else emptyList()
+  }
+  return bitmap
+}
 
-    val pending = if (state.authorization.phase.waitsForUser || state.profileMessage != null) {
-        emptySet()
-    } else state.pendingProfileParts
-    val role = profile?.role ?: state.accountType
-    val canShowStudies = state.accountType == AccountType.STUDENT && !state.cacheClearing && !state.logoutPending
-    val studies = if (canShowStudies) state.profileStudies.orEmpty() else emptyList()
-    val loaded = state.profile != null || studies.isNotEmpty() || departments.isNotEmpty()
-    val waitingForName = name == null && !loaded && (state.profileLoading || state.profileCacheReading ||
-        ProfileRequest.IDENTITY in pending || state.profileMessage == null)
-    val waitingForPhoto = photo.isNullOrBlank() && !loaded && state.profileMessage == null &&
-        (state.profileLoading || state.profileCacheReading || ProfileRequest.USER_INFO in pending)
-    val loadingStudies = canShowStudies && (state.profileStudies == null || state.profileStudiesLoading ||
-        ProfileRequest.OWN_GROUPS in pending ||
-        state.personalSyncActive && !state.offline && !state.authorization.phase.waitsForUser)
-    val waitingForFields = state.profileMessage == null && !loaded && when (role) {
-        AccountType.STUDENT -> studies.isEmpty() && loadingStudies
-        AccountType.TEACHER -> departments.isEmpty() && (state.profileLoading || ProfileRequest.EMPLOYEE_INFO in pending)
-        null -> state.profileLoading
-    }
-    val loadingInstitute = studies.any { it.institute.isNullOrBlank() } &&
-        (loadingStudies || Catalog.GROUPS in state.directoryLoading)
-    val showSkeleton = waitingForName || waitingForPhoto || waitingForFields || loadingInstitute
-    val revealName = rememberLoadingReveal(waitingForName)
-    val revealPhoto = rememberLoadingReveal(waitingForPhoto)
+@Composable
+internal fun ProfileContent(
+  state: ProfileUiState,
+  onRetry: () -> Unit,
+  onSelectSubgroup: (Int, Int?) -> Unit,
+  cacheClearing: Boolean = false,
+  logoutPending: Boolean = false,
+  personalSyncActive: Boolean = false,
+  groupsDirectoryLoading: Boolean = false,
+) {
+  val display = buildProfileDisplayModel(
+    state = state,
+    cacheClearing = cacheClearing,
+    logoutPending = logoutPending,
+    personalSyncActive = personalSyncActive,
+    groupsDirectoryLoading = groupsDirectoryLoading,
+  )
+  val bitmap = rememberProfilePhoto(display.photo)
 
-    KemsuShimmer(active = showSkeleton) {
-        val density = LocalDensity.current
-        KemsuCard(
-            Modifier.fillMaxWidth().loadingSemantics(showSkeleton, "Загрузка профиля"),
-            contentPadding = PaddingValues(KemsuDimensions.ProfileCardInset),
-            verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileDividerGap)
-        ) {
-            state.profileMessage?.let {
-                ProfileNote(
-                    it, announce = true,
-                    color = if (state.offline || state.authorization.phase.waitsForUser) LocalKemsuColors.current.warning
-                        else MaterialTheme.colorScheme.error
-                )
-            }
-            if (state.profileRetryable) {
-                KemsuButton("Повторить", model::retryProfile, Modifier.fillMaxWidth(), enabled = !state.profileLoading)
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (waitingForPhoto) {
-                    KemsuSkeleton(Modifier.size(KemsuDimensions.ProfileAvatar), CircleShape)
-                } else {
-                    ProfileAvatar(bitmap, revealPhoto)
-                }
-                Column(Modifier.weight(1f)) {
-                    if (waitingForName) {
-                        KemsuSkeleton(
-                            Modifier.fillMaxWidth(0.9f).height(with(density) { KemsuText.ProfileHeading.lineHeight.toDp() })
-                        )
-                    } else if (name != null || state.profileMessage == null) {
-                        Box(revealName) { ProfileHeading(name ?: "Данные аккаунта") }
-                    }
-                    val roleLabel = when (role) {
-                        AccountType.STUDENT -> "Студент"
-                        AccountType.TEACHER -> "Преподаватель"
-                        null -> null
-                    }
-                    roleLabel?.let {
-                        Box(Modifier.padding(vertical = KemsuDimensions.ProfileTextGap)) {
-                            if (waitingForName) {
-                                KemsuSkeleton(
-                                    Modifier.fillMaxWidth(0.4f).height(with(density) { KemsuText.Meta.lineHeight.toDp() })
-                                )
-                            } else {
-                                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = KemsuText.Meta)
-                            }
-                        }
-                    }
-                }
-            }
-            if (state.accountType == AccountType.STUDENT) {
-                ProfileDivider()
-                ProfileSubgroupSettings(state, model)
-            }
-            if (waitingForFields) {
-                ProfileDivider()
-                val cards = if (role == AccountType.STUDENT) {
-                    (studies.ifEmpty { listOf(null) }).map { study ->
-                        buildList {
-                            add("Институт" to (study?.institute?.isNotBlank() == true))
-                            if (study == null || (study.course ?: 0) > 0 || showSkeleton) add("Курс" to (study?.course?.let { it > 0 } == true))
-                            add("Учебная группа" to (study?.group?.isNotBlank() == true))
-                        }
-                    }
-                } else {
-                    listOf(listOf("Подразделение" to departments.isNotEmpty()))
-                }
-                cards.forEach { fields ->
-                    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)) {
-                        fields.forEach { (label, ready) ->
-                            if (ready) ProfileFieldSkeleton(label, showValue = false)
-                            else ProfileFieldSkeleton(label)
-                        }
-                    }
-                }
-            }
-            studies.forEach { study ->
-                ProfileDivider()
-                Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)) {
-                    if (study.institute.isNullOrBlank() && (loadingInstitute || showSkeleton)) ProfileFieldSkeleton("Институт")
-                    else ProfileField("Институт", study.institute)
-                    if (showSkeleton && (study.course ?: 0) <= 0) ProfileFieldSkeleton("Курс")
-                    else ProfileField("Курс", study.course?.takeIf { it > 0 }?.toString())
-                    if (showSkeleton && study.group.isBlank()) ProfileFieldSkeleton("Учебная группа")
-                    else ProfileField("Учебная группа", study.group)
-                }
-            }
-            if (departments.isNotEmpty()) {
-                ProfileDivider()
-                ProfileField(if (departments.size == 1) "Подразделение" else "Подразделения", departments.joinToString("\n"))
-            }
-            if (!showSkeleton && name == null && photo.isNullOrBlank() && studies.isEmpty() &&
-                departments.isEmpty() && !state.profileLoading && state.profileMessage == null
-            ) {
-                ProfileNote("Профиль ещё не загружен.")
-            }
+  KemsuShimmer(active = display.showSkeleton) {
+    KemsuCard(
+      Modifier.fillMaxWidth().loadingSemantics(display.showSkeleton, "Загрузка профиля"),
+      contentPadding = PaddingValues(KemsuDimensions.ProfileCardInset),
+      verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileDividerGap),
+    ) {
+      state.profileMessage?.let { message ->
+        val noteColor = if (state.offline || state.authorization.phase.waitsForUser) {
+          LocalKemsuColors.current.warning
+        } else {
+          MaterialTheme.colorScheme.error
         }
+        ProfileNote(message, announce = true, color = noteColor)
+      }
+      if (state.profileRetryable) {
+        KemsuButton(
+          "Повторить",
+          onRetry,
+          Modifier.fillMaxWidth(),
+          enabled = !state.profileLoading,
+        )
+      }
+      ProfileHeaderSection(
+        display = display,
+        bitmap = bitmap,
+        hasMessage = state.profileMessage != null,
+      )
+      if (state.accountType == AccountType.STUDENT) {
+        ProfileDivider()
+        ProfileSubgroupSettings(
+          state = state,
+          cacheClearing = cacheClearing,
+          logoutPending = logoutPending,
+          onSelectSubgroup = onSelectSubgroup,
+        )
+      }
+      if (display.waitingForFields) {
+        ProfileFieldsSkeletonSection(display)
+      }
+      ProfileStudiesSection(display)
+      if (display.departments.isNotEmpty()) {
+        ProfileDivider()
+        val label = if (display.departments.size == 1) "Подразделение" else "Подразделения"
+        ProfileField(label, display.departments.joinToString("\n"))
+      }
+      if (!display.showSkeleton &&
+        display.isEmpty &&
+        !state.profileLoading &&
+        state.profileMessage == null
+      ) {
+        ProfileNote("Профиль ещё не загружен.")
+      }
     }
+  }
+}
+
+@Composable
+private fun ProfileHeaderSection(
+  display: ProfileDisplayModel,
+  bitmap: ImageBitmap?,
+  hasMessage: Boolean,
+) {
+  val density = LocalDensity.current
+  val revealName = rememberLoadingReveal(display.waitingForName)
+  val revealPhoto = rememberLoadingReveal(display.waitingForPhoto)
+  Row(
+    Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    if (display.waitingForPhoto) {
+      KemsuSkeleton(Modifier.size(KemsuDimensions.ProfileAvatar), CircleShape)
+    } else {
+      ProfileAvatar(bitmap, revealPhoto)
+    }
+    Column(Modifier.weight(1f)) {
+      if (display.waitingForName) {
+        val headingHeight = with(density) { KemsuText.ProfileHeading.lineHeight.toDp() }
+        KemsuSkeleton(Modifier.fillMaxWidth(0.9f).height(headingHeight))
+      } else if (display.name != null || !hasMessage) {
+        Box(revealName) { ProfileHeading(display.name ?: "Данные аккаунта") }
+      }
+      val roleLabel = when (display.role) {
+        AccountType.STUDENT -> "Студент"
+        AccountType.TEACHER -> "Преподаватель"
+        null -> null
+      }
+      roleLabel?.let { label ->
+        Box(Modifier.padding(vertical = KemsuDimensions.ProfileTextGap)) {
+          if (display.waitingForName) {
+            val metaHeight = with(density) { KemsuText.Meta.lineHeight.toDp() }
+            KemsuSkeleton(Modifier.fillMaxWidth(0.4f).height(metaHeight))
+          } else {
+            Text(
+              label,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              style = KemsuText.Meta,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ProfileFieldsSkeletonSection(display: ProfileDisplayModel) {
+  ProfileDivider()
+  val cards = if (display.role == AccountType.STUDENT) {
+    display.studies.ifEmpty { listOf(null) }.map { study ->
+      buildList {
+        add("Институт" to (study?.institute?.isNotBlank() == true))
+        if (study == null || (study.course ?: 0) > 0 || display.showSkeleton) {
+          add("Курс" to (study?.course?.let { course -> course > 0 } == true))
+        }
+        add("Учебная группа" to (study?.group?.isNotBlank() == true))
+      }
+    }
+  } else {
+    listOf(listOf("Подразделение" to display.departments.isNotEmpty()))
+  }
+  cards.forEach { fields ->
+    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)) {
+      fields.forEach { (label, ready) ->
+        ProfileFieldSkeleton(label, showValue = !ready)
+      }
+    }
+  }
+}
+
+@Composable
+private fun ProfileStudiesSection(display: ProfileDisplayModel) {
+  display.studies.forEach { study ->
+    ProfileDivider()
+    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)) {
+      if (study.institute.isNullOrBlank() && (display.loadingInstitute || display.showSkeleton)) {
+        ProfileFieldSkeleton("Институт")
+      } else {
+        ProfileField("Институт", study.institute)
+      }
+      if (display.showSkeleton && (study.course ?: 0) <= 0) {
+        ProfileFieldSkeleton("Курс")
+      } else {
+        ProfileField("Курс", study.course?.takeIf { course -> course > 0 }?.toString())
+      }
+      if (display.showSkeleton && study.group.isBlank()) {
+        ProfileFieldSkeleton("Учебная группа")
+      } else {
+        ProfileField("Учебная группа", study.group)
+      }
+    }
+  }
 }
 
 @Composable
@@ -285,7 +470,12 @@ private fun ProfileField(label: String, value: String?) {
 }
 
 @Composable
-private fun ProfileSubgroupSettings(state: ProfileUiState, model: ScheduleViewModel) {
+private fun ProfileSubgroupSettings(
+  state: ProfileUiState,
+  cacheClearing: Boolean,
+  logoutPending: Boolean,
+  onSelectSubgroup: (Int, Int?) -> Unit,
+) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileChoiceGap)) {
         ProfileHeading("Моя подгруппа")
         val groups = state.personalSchedules
@@ -303,9 +493,9 @@ private fun ProfileSubgroupSettings(state: ProfileUiState, model: ScheduleViewMo
                     value = selected,
                     options = listOf<Int?>(null) + names.keys.sorted(),
                     optionLabel = { id -> id?.let { subgroupLabel(it, names[it]) } ?: "Все занятия группы" },
-                    enabled = !state.cacheClearing && !state.logoutPending && !saving,
+          enabled = !cacheClearing && !logoutPending && !saving,
                     highlighted = selected != null
-                ) { id -> model.saveProfileSubgroup(groupId, id) }
+        ) { id -> onSelectSubgroup(groupId, id) }
                 if (names.isEmpty()) ProfileNote("В загруженных данных группы нет сведений о подгруппах.")
                 if (selected != null && selected !in names) {
                     ProfileNote("Сохранённая подгруппа отсутствует в текущих данных. Можно выбрать другую или показать все занятия.")
@@ -317,7 +507,10 @@ private fun ProfileSubgroupSettings(state: ProfileUiState, model: ScheduleViewMo
 }
 
 @Composable
-private fun ProfileThemeSettings(state: ProfileUiState, model: ScheduleViewModel) {
+private fun ProfileThemeSettings(
+  state: ProfileSettingsUiState,
+  onSelectTheme: (AppThemeMode) -> Unit,
+) {
     KemsuCard(
         Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(
@@ -332,7 +525,7 @@ private fun ProfileThemeSettings(state: ProfileUiState, model: ScheduleViewModel
             highlighted = true,
             options = AppThemeMode.entries,
             optionLabel = { it.label },
-            onSelect = model::setTheme
+      onSelect = onSelectTheme
         )
         state.themeMessage?.let {
             Text(
@@ -344,7 +537,7 @@ private fun ProfileThemeSettings(state: ProfileUiState, model: ScheduleViewModel
 }
 
 @Composable
-private fun ProfileLogout(state: ProfileUiState, logout: () -> Unit) {
+private fun ProfileLogout(state: ProfileSettingsUiState, logout: () -> Unit) {
     var confirmation by rememberSaveable { mutableStateOf(false) }
     val enabled = !state.busy && !state.cacheClearing && !state.logoutPending
     KemsuButton(

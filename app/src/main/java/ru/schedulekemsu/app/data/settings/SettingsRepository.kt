@@ -1,9 +1,12 @@
 package ru.schedulekemsu.app.data.settings
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.EiosSessionUnavailable
 import ru.schedulekemsu.app.LocalData
+import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 
@@ -64,7 +67,20 @@ internal class SettingsRepository(
     clearMemoryCaches = clearMemoryCaches,
   )
 
+  private val subgroupsState = MutableStateFlow<Map<Int, Int>>(emptyMap())
+
   val theme: StateFlow<AppThemeMode> = appearanceStore.theme
+  val selectedSubgroups: StateFlow<Map<Int, Int>> = subgroupsState.asStateFlow()
+
+  fun onSessionChanged(event: SessionChangeEvent) {
+    when (event) {
+      SessionChangeEvent.STUDENT_ROLE_RESOLVED -> Unit
+
+      SessionChangeEvent.SESSION_REPLACED,
+      SessionChangeEvent.LOGGED_OUT,
+      -> subgroupsState.value = emptyMap()
+    }
+  }
 
   suspend fun setTheme(mode: AppThemeMode) {
     appearanceStore.setTheme(mode)
@@ -72,8 +88,17 @@ internal class SettingsRepository(
 
   suspend fun selectedSubgroups(): Map<Int, Int> {
     val account = authorizedClient.currentAccount() ?: return emptyMap()
-    val selected = storage?.selectedSubgroups(account.login).orEmpty()
-    return selected.takeIf { authorizedClient.isSameAccount(account) }.orEmpty()
+    val selected = if (storage != null) {
+      storage.selectedSubgroups(account.login)
+    } else {
+      subgroupsState.value
+    }
+    return if (authorizedClient.isSameAccount(account)) {
+      subgroupsState.value = selected
+      selected
+    } else {
+      emptyMap()
+    }
   }
 
   suspend fun saveSelectedSubgroup(groupId: Int, subgroupId: Int?): Map<Int, Int> {
@@ -81,10 +106,17 @@ internal class SettingsRepository(
     if (!authorizedClient.isSameAccount(account)) {
       throw EiosSessionUnavailable()
     }
-    val selected = storage?.setSelectedSubgroup(account.login, groupId, subgroupId).orEmpty()
+    val selected = if (storage != null) {
+      storage.setSelectedSubgroup(account.login, groupId, subgroupId)
+    } else {
+      subgroupsState.value.let { current ->
+        if (subgroupId == null) current - groupId else current + (groupId to subgroupId)
+      }
+    }
     if (!authorizedClient.isSameAccount(account)) {
       throw EiosSessionUnavailable()
     }
+    subgroupsState.value = selected
     return selected
   }
 

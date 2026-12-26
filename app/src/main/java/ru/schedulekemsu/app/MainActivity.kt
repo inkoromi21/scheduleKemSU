@@ -15,6 +15,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
+import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.ui.auth.LoginCodeForm
 import ru.schedulekemsu.app.ui.auth.LoginPasswordDialog
 import ru.schedulekemsu.app.ui.auth.LoginScreen
@@ -26,6 +27,9 @@ class MainActivity : ComponentActivity() {
   private val appContainer by lazy { (application as KemsuApplication).appContainer }
   private val authModel by lazy {
     ViewModelProvider(this, appContainer.authViewModelFactory)[AuthViewModel::class.java]
+  }
+  private val profileModel by lazy {
+    ViewModelProvider(this, appContainer.profileViewModelFactory)[ProfileViewModel::class.java]
   }
   private val model by lazy {
     ViewModelProvider(this, appContainer.scheduleViewModelFactory)[ScheduleViewModel::class.java]
@@ -55,7 +59,9 @@ class MainActivity : ComponentActivity() {
                     if (app.hasSession && !app.preparingSchedule) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
-                if (showSchedule && navController != null) ScheduleRoute(model, navController)
+        if (showSchedule && navController != null) {
+          ScheduleRoute(model, profileModel, navController)
+        }
         AuthRoute(
           authModel = authModel,
           app = app,
@@ -71,6 +77,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         model.onScreenStarted()
+    profileModel.onScreenStarted()
     }
 
     override fun onResume() {
@@ -85,7 +92,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) model.onScreenStopped()
+    if (!isChangingConfigurations) {
+      model.onScreenStopped()
+      profileModel.onScreenStopped()
+    }
     }
 }
 
@@ -145,7 +155,11 @@ private fun AuthRoute(
 }
 
 @Composable
-private fun ScheduleRoute(model: ScheduleViewModel, navController: androidx.navigation.NavHostController) {
-    val schedule by model.scheduleState.collectAsStateWithLifecycle()
-    ScheduleScreen(schedule, model, navController)
+private fun ScheduleRoute(
+  model: ScheduleViewModel,
+  profileModel: ProfileViewModel,
+  navController: androidx.navigation.NavHostController,
+) {
+  val schedule by model.scheduleState.collectAsStateWithLifecycle()
+  ScheduleScreen(schedule, model, profileModel, navController)
 }

@@ -28,13 +28,11 @@ import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
-import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleRangeResult
 import ru.schedulekemsu.app.domain.model.AccountIdentity
-import ru.schedulekemsu.app.presentation.ProfileController
 import ru.schedulekemsu.app.presentation.ScheduleSearchController
 import ru.schedulekemsu.app.ui.design.AppThemeMode
 import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
@@ -47,7 +45,7 @@ import ru.schedulekemsu.app.ui.state.ScreenState
 import ru.schedulekemsu.app.ui.state.scheduleHistoryForVisit
 import ru.schedulekemsu.app.ui.state.toAppUiState
 import ru.schedulekemsu.app.ui.state.toCacheSettingsUiState
-import ru.schedulekemsu.app.ui.state.toProfileUiState
+import ru.schedulekemsu.app.ui.state.toProfileSettingsUiState
 import ru.schedulekemsu.app.ui.state.toScheduleUiState
 import ru.schedulekemsu.app.ui.state.toSearchUiState
 import ru.schedulekemsu.app.ui.state.withClosedSchedule
@@ -62,7 +60,6 @@ internal class ScheduleViewModel(
   private val authRepository: AuthRepository,
   private val scheduleRepository: DomainScheduleRepository,
   private val directoryRepository: DirectoryRepository,
-  private val profileRepository: ProfileRepository,
   private val settingsRepository: SettingsRepository,
   private val localSessionRestorer: LocalSessionRestorer,
   private val network: NetworkCoordinator,
@@ -78,8 +75,13 @@ internal class ScheduleViewModel(
     screen,
     authRepository.authorization,
     settingsRepository.theme,
-  ) { current, authorization, theme ->
-    current.copy(authorization = authorization, themeMode = theme)
+    settingsRepository.selectedSubgroups,
+  ) { current, authorization, theme, selectedSubgroups ->
+    current.copy(
+      authorization = authorization,
+      themeMode = theme,
+      savedSubgroups = if (current.hasSession) selectedSubgroups else emptyMap(),
+    )
   }.stateIn(viewModelScope, SharingStarted.Eagerly, screen.value)
   val appState = composedState.map(ScreenState::toAppUiState).distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toAppUiState())
@@ -87,8 +89,10 @@ internal class ScheduleViewModel(
     .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toScheduleUiState())
   val searchState = composedState.map(ScreenState::toSearchUiState).distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toSearchUiState())
-  val profileState = composedState.map(ScreenState::toProfileUiState).distinctUntilChanged()
-    .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toProfileUiState())
+  val profileSettingsState = composedState
+    .map(ScreenState::toProfileSettingsUiState)
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toProfileSettingsUiState())
   val cacheSettingsState = composedState
     .map(ScreenState::toCacheSettingsUiState)
     .distinctUntilChanged()
@@ -114,7 +118,6 @@ internal class ScheduleViewModel(
   private val loads = ScheduleOperations(screen)
   private val openRequests = loads.opening
   private val scheduleRefreshRequests = loads.refresh
-  private val subgroupWrites = mutableMapOf<Int, Job>()
   private var nextVisitId = 0L
   private var warmedVisitId: Long? = null
   private var cacheCleanup: Job? = null
@@ -142,27 +145,13 @@ internal class ScheduleViewModel(
     directoryRepository = directoryRepository,
   )
 
-  private val profileController = ProfileController(
-    screen = screen,
-    scope = viewModelScope,
-    repository = repository,
-    profileRepository = profileRepository,
-    network = network,
-    accountContext = accountStorageContextProvider,
-    online = { connections.value.online },
-    screenStarted = { screenStarted },
-    onAccountChanged = { resetAccountLoadingOperations() },
-  )
-
   private val networkTriggers = ScheduleNetworkTriggers(
     synchronizeSchedule = { synchronizeInBackground() },
-    refreshProfile = { immediate -> profileController.refreshProfile(immediate = immediate) },
   )
 
   private val restoration = viewModelScope.launch { restoreStoredSession() }
 
   init {
-    profileController.observeProfileStudies()
     viewModelScope.launch {
       restoration.join()
       var wasWaiting = authRepository.state.value.authorization.phase.waitsForUser
@@ -186,12 +175,6 @@ internal class ScheduleViewModel(
           onSessionRecovered()
         }
         wasWaiting = waitsForUser
-        if (!waitsForUser &&
-          screen.value.section == ScheduleSection.PROFILE &&
-          connections.value.online
-        ) {
-          profileController.refreshProfile(immediate = true)
-        }
       }
     }
     viewModelScope.launch {
@@ -274,7 +257,6 @@ internal class ScheduleViewModel(
     if (account == null && screen.value.hasSession) {
       resetAccountLoadingOperations()
     }
-    val cachedProfile = profileRepository.cachedProfile()
     screen.update {
       it.withAccount(account).copy(
         ready = true,
@@ -285,7 +267,6 @@ internal class ScheduleViewModel(
         academicPeriod = restoredPeriod,
         savedSubgroups = savedSubgroups,
         observedWeeks = observedWeeks,
-        profile = cachedProfile,
       )
         .withSavedSchedules(restoredSchedules)
         .let { restored ->
@@ -308,7 +289,6 @@ internal class ScheduleViewModel(
         operations.withLock {
           restoreStoredSession()
           synchronizeInBackground()
-          profileController.refreshProfile()
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
@@ -354,7 +334,6 @@ internal class ScheduleViewModel(
           if (!screenStarted) {
             return@launch
           }
-          profileController.applySavedProfile()
           applySavedSchedules()
           applyLocalSchedules()
           networkTriggers.onScreenStarted()
@@ -362,7 +341,6 @@ internal class ScheduleViewModel(
       }
       return
     }
-    profileController.applySavedProfile()
     applySavedSchedules()
     applyLocalSchedules()
     networkTriggers.onScreenStarted()
@@ -373,7 +351,6 @@ internal class ScheduleViewModel(
     startupSyncJob?.cancel()
     startupSyncJob = null
     localApplication?.cancel()
-    profileController.applySavedProfile()
     applySavedSchedules()
     networkTriggers.onScreenStopped()
   }
@@ -464,9 +441,6 @@ internal class ScheduleViewModel(
     startupSyncJob?.cancel()
     startupSyncJob = null
     loads.cancelAll()
-    val previousWrites = subgroupWrites.values.toList()
-    subgroupWrites.clear()
-    previousWrites.forEach { it.cancel() }
     scheduleRepository.clearMemoryCache()
     localApplication?.cancel()
     participantLookup?.cancel()
@@ -953,13 +927,11 @@ internal class ScheduleViewModel(
       resume()
     } else {
       synchronizeInBackground()
-      profileController.refreshProfile()
     }
   }
 
   private suspend fun onSessionEstablished(account: AccountIdentity) {
     resetAccountLoadingOperations()
-    profileRepository.clearMemoryCache()
     val savedSubgroups = try {
       settingsRepository.selectedSubgroups()
     } catch (_: AuthStorageUnavailable) {
@@ -979,14 +951,6 @@ internal class ScheduleViewModel(
         authStorageUnavailable = false,
         section = ScheduleSection.OWN,
         message = null,
-        profile = null,
-        profileStudies = null,
-        profileStudiesLoading = false,
-        profileLoading = false,
-        profileCacheReading = false,
-        pendingProfileParts = emptySet(),
-        profileMessage = null,
-        profileRetryable = false,
         savedSubgroups = savedSubgroups,
       )
         .withAccount(currentSession)
@@ -1007,10 +971,8 @@ internal class ScheduleViewModel(
     reconnectSyncJob = null
     startupSyncJob?.cancel()
     startupSyncJob = null
-    val pendingSubgroups = subgroupWrites.values.toList()
     val requests = loadingJobs +
       scheduleSearch.cancelDirectories() +
-      profileController.activeRequests() +
       listOfNotNull(cacheCleanup, cacheMeasurement)
     participantLookup?.cancel()
     localApplication?.cancel()
@@ -1026,12 +988,10 @@ internal class ScheduleViewModel(
     requests.forEach { it.cancel() }
     interruptedScheduleRequest = null
     scheduleRepository.clearMemoryCache()
-    profileRepository.clearMemoryCache()
     logoutJob = viewModelScope.launch {
       try {
         foreground?.join()
         requests.forEach { it.join() }
-        pendingSubgroups.forEach { it.join() }
         operations.withLock { authRepository.logout() }
         scheduleRepository.clearMemoryCache()
         screen.update {
@@ -1052,8 +1012,6 @@ internal class ScheduleViewModel(
     }
   }
 
-    fun retryProfile() = profileController.retryProfile()
-
     fun selectSection(section: ScheduleSection) {
         val current = screen.value
         if (!current.hasSession || current.logoutPending) return
@@ -1073,7 +1031,6 @@ internal class ScheduleViewModel(
     private fun updateSection(section: ScheduleSection) {
         if (section != ScheduleSection.OWN) cancelScheduleLoadingOperations()
         screen.update { it.withNavigationSection(section) }
-        if (section == ScheduleSection.PROFILE) profileController.refreshProfile(immediate = true)
     }
 
     fun loadCacheUsage() {
@@ -1101,18 +1058,18 @@ internal class ScheduleViewModel(
         val account = repository.session ?: return
         if (!current.hasSession || current.busy || current.logoutPending || current.cacheClearing) return
         screen.update { it.copy(cacheClearing = true, busy = true, cacheMessage = null) }
-        val pendingSubgroups = subgroupWrites.values.toList()
         val loadingJobs = loads.cancelAll()
         warmedVisitId = null
-        val producers = (loadingJobs +
-            scheduleSearch.cancelDirectories() + listOfNotNull(accountOperation, localApplication,
-                participantLookup) + profileController.activeRequests() + listOfNotNull(cacheMeasurement)).distinct()
-        producers.forEach { it.cancel() }
+    val producers = (
+      loadingJobs +
+        scheduleSearch.cancelDirectories() +
+        listOfNotNull(accountOperation, localApplication, participantLookup, cacheMeasurement)
+      ).distinct()
+    producers.forEach { it.cancel() }
     cacheCleanup = viewModelScope.launch(accountStorageContextProvider()) {
             var message = "Кеш очищен. Личное расписание будет получено обычным обновлением."
             try {
                 producers.forEach { it.join() }
-                pendingSubgroups.forEach { it.join() }
                 // Foreground cancellation may have reset busy; cacheClearing remains the authoritative guard.
                 screen.update { if (it.logoutPending) it else it.copy(busy = true) }
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
@@ -1136,14 +1093,6 @@ internal class ScheduleViewModel(
                       directoryErrors = emptyMap(),
                       academicPeriod = null,
                       observedWeeks = emptyMap(),
-                      profile = null,
-                      profileStudies = null,
-                      profileStudiesLoading = false,
-                      profileLoading = false,
-                      profileCacheReading = false,
-                      pendingProfileParts = emptySet(),
-                      profileMessage = null,
-                      profileRetryable = false,
                       refreshMessages = emptyMap(),
                       dayMessages = emptyMap(),
                       refreshErrors = emptySet(),
@@ -1172,7 +1121,6 @@ internal class ScheduleViewModel(
                     loadCacheUsage()
                     if (repository.session?.login == account.login) {
                         synchronizeInBackground()
-                        profileController.refreshProfile()
                         if (screen.value.scheduleSearchVisible) scheduleSearch.openScheduleSearch()
                     }
                 }
@@ -1236,67 +1184,6 @@ internal class ScheduleViewModel(
     if (current.directories[catalog]?.any { it.choice.key == choice.key } == true) {
       navigateToSchedule(choice, day)
     }
-  }
-
-  fun saveProfileSubgroup(groupId: Int, subgroupId: Int?) {
-    val current = screen.value
-    val account = authRepository.session ?: return
-    if (current.cacheClearing ||
-      current.accountType != AccountType.STUDENT ||
-      account.role != AccountType.STUDENT ||
-      !current.hasSession ||
-      current.logoutPending ||
-      groupId in subgroupWrites
-    ) {
-      return
-    }
-    val group = current.personalSchedules.singleOrNull { it.choice.id == groupId } ?: return
-    if (subgroupId != null && subgroupId !in group.subgroupNamesById) {
-      return
-    }
-    val job = viewModelScope.launch(accountStorageContextProvider(), start = CoroutineStart.LAZY) {
-      screen.update {
-        it.copy(subgroupWrites = it.subgroupWrites + groupId, subgroupMessage = null)
-      }
-      try {
-        scheduleRepository.withStorageLock {
-          if (!account.matchesScheduleAccount(authRepository.session)) {
-            return@withStorageLock
-          }
-          val savedSubgroups = settingsRepository.saveSelectedSubgroup(groupId, subgroupId)
-          screen.update {
-            if (it.logoutPending ||
-              !it.hasSameAccount(account) ||
-              !account.matchesScheduleAccount(authRepository.session)
-            ) {
-              it
-            } else {
-              it.copy(
-                savedSubgroups = savedSubgroups,
-                subgroupMessage = "Выбор подгруппы сохранён.",
-              )
-            }
-          }
-        }
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (_: Exception) {
-        screen.update {
-          if (it.logoutPending || !it.hasSameAccount(account)) {
-            it
-          } else {
-            it.copy(subgroupMessage = "Не удалось сохранить подгруппу. Попробуйте ещё раз.")
-          }
-        }
-      } finally {
-        if (subgroupWrites[groupId] === coroutineContext[Job]) {
-          subgroupWrites.remove(groupId)
-          screen.update { it.copy(subgroupWrites = it.subgroupWrites - groupId) }
-        }
-      }
-    }
-    subgroupWrites[groupId] = job
-    job.start()
   }
 
   fun openLessonParticipant(source: Choice, name: String, day: Int, kind: ScheduleKind) {

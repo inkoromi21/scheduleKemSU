@@ -1,11 +1,8 @@
 package ru.schedulekemsu.app.ui.state
 
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.EiosAuthState
-import ru.schedulekemsu.app.ProfileRequest
-import ru.schedulekemsu.app.ProfileStudy
 import ru.schedulekemsu.app.ScheduleDirectoryEntry
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UserProfile
@@ -33,29 +30,12 @@ internal data class SearchUiState(
     val authorization: EiosAuthState
 )
 
-internal data class ProfileUiState(
-    val profile: UserProfile?,
-    val profileStudies: List<ProfileStudy>?,
-    val profileStudiesLoading: Boolean,
-    val profileLoading: Boolean,
-    val profileCacheReading: Boolean,
-    val pendingProfileParts: Set<ProfileRequest>,
-    val profileMessage: String?,
-    val profileRetryable: Boolean,
-    val accountType: AccountType?,
-    val authorization: EiosAuthState,
-    val cacheClearing: Boolean,
-    val logoutPending: Boolean,
-    val personalSyncActive: Boolean,
-    val offline: Boolean,
-    val directoryLoading: Set<Catalog>,
-    val personalSchedules: List<TimeTable>,
-    val savedSubgroups: Map<Int, Int>,
-    val subgroupWrites: Set<Int>,
-    val subgroupMessage: String?,
-    val themeMode: AppThemeMode,
-    val themeMessage: String?,
-    val busy: Boolean
+internal data class ProfileSettingsUiState(
+  val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+  val themeMessage: String? = null,
+  val busy: Boolean = false,
+  val cacheClearing: Boolean = false,
+  val logoutPending: Boolean = false,
 )
 
 internal data class CacheSettingsUiState(
@@ -109,8 +89,6 @@ internal fun ScreenState.toScheduleUiState() = ScheduleUiState(
     dayLoads = dayLoads,
     offline = offline,
     partialScheduleUpdate = partialScheduleUpdate,
-    subgroupWrites = subgroupWrites,
-    subgroupMessage = subgroupMessage,
     savedSubgroups = savedSubgroups
 )
 
@@ -124,33 +102,16 @@ internal fun ScreenState.toSearchUiState() = SearchUiState(
     authorization = authorization
 )
 
-internal fun ScreenState.toProfileUiState() = ProfileUiState(
-    profile = profile,
-    profileStudies = profileStudies,
-    profileStudiesLoading = profileStudiesLoading,
-    profileLoading = profileLoading,
-    profileCacheReading = profileCacheReading,
-    pendingProfileParts = pendingProfileParts,
-    profileMessage = profileMessage,
-    profileRetryable = profileRetryable,
-    accountType = accountType,
-    authorization = authorization,
-    cacheClearing = cacheClearing,
-    logoutPending = logoutPending,
-    personalSyncActive = personalSyncActive,
-    offline = offline,
-    directoryLoading = directoryLoading,
-    personalSchedules = personalSchedules,
-    savedSubgroups = savedSubgroups,
-    subgroupWrites = subgroupWrites,
-    subgroupMessage = subgroupMessage,
-    themeMode = themeMode,
-    themeMessage = themeMessage,
-    busy = busy
+internal fun ScreenState.toProfileSettingsUiState() = ProfileSettingsUiState(
+  themeMode = themeMode,
+  themeMessage = themeMessage,
+  busy = busy,
+  cacheClearing = cacheClearing,
+  logoutPending = logoutPending,
 )
 
 internal fun ScreenState.toCacheSettingsUiState() = CacheSettingsUiState(
-    profile = profile,
+  profile = null,
     saved = saved,
     cacheUsage = cacheUsage,
     cacheUsageLoading = cacheUsageLoading,

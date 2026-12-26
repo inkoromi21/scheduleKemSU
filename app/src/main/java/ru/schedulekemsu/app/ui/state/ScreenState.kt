@@ -8,13 +8,10 @@ import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.ObservedAcademicWeek
-import ru.schedulekemsu.app.ProfileRequest
-import ru.schedulekemsu.app.ProfileStudy
 import ru.schedulekemsu.app.ScheduleDirectoryEntry
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.TimeTable
-import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.matchesTeacher
@@ -40,14 +37,6 @@ internal data class ScreenState(
     val cacheMessage: String? = null,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val themeMessage: String? = null,
-    val profile: UserProfile? = null,
-    val profileStudies: List<ProfileStudy>? = null,
-    val profileStudiesLoading: Boolean = false,
-    val profileLoading: Boolean = false,
-    val profileCacheReading: Boolean = false,
-    val pendingProfileParts: Set<ProfileRequest> = emptySet(),
-    val profileMessage: String? = null,
-    val profileRetryable: Boolean = false,
     val ready: Boolean = false,
     val busy: Boolean = false,
     val hasSession: Boolean = false,
@@ -86,8 +75,6 @@ internal data class ScreenState(
     val dayLoads: Map<Pair<ScheduleKind, Int>, ScheduleDayRequest> = emptyMap(),
     val offline: Boolean = false,
     val partialScheduleUpdate: Boolean = false,
-    val subgroupWrites: Set<Int> = emptySet(),
-    val subgroupMessage: String? = null,
     val savedSubgroups: Map<Int, Int> = emptyMap()
 ) {
     val initialPersonalLoading: Boolean
@@ -140,13 +127,11 @@ internal data class ScreenState(
         if (resolvesStudent(session)) return copy(accountType = AccountType.STUDENT)
         return copy(
             accountLogin = session?.login,
-            subgroupWrites = emptySet(), subgroupMessage = null,
             saved = emptyList(), partialScheduleUpdate = false, academicPeriod = null, observedWeeks = emptyMap(),
             accountType = session?.role, teacherName = session?.teacherName,
-            profileStudies = null, profileStudiesLoading = false,
             schedule = null, openedSchedule = null, scheduleVisit = null, scheduleHistory = emptyList(),
             refreshMessages = emptyMap(), dayMessages = emptyMap(),
-            directoryErrors = emptyMap(), profileMessage = null, profileRetryable = false,
+      directoryErrors = emptyMap(),
       message = null,
             refreshErrors = emptySet(), dayLoadFailures = emptySet(),
             manualRefreshes = emptyMap(), dayLoads = emptyMap(), openingSchedules = emptySet(),

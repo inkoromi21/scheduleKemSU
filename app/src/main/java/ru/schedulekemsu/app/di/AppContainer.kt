@@ -46,6 +46,7 @@ import ru.schedulekemsu.app.data.settings.LocalDataSettingsStorage
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
+import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 
 /**
  * Single process-level composition root creating and wiring shared infrastructure
@@ -144,7 +145,9 @@ internal class AppContainer internal constructor(
       scheduleRepository.clearMemoryCache()
       requestGate.resetScope()
     },
-  )
+  ).also { repository ->
+    authRepository.addSessionChangeListener(repository::onSessionChanged)
+  }
 
   val localSessionRestorer = LocalSessionRestorer(
     authRepository = authRepository,
@@ -190,6 +193,39 @@ internal class AppContainer internal constructor(
     }
   }
 
+  val profileViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <Model : ViewModel> create(modelClass: Class<Model>): Model {
+      require(modelClass.isAssignableFrom(ProfileViewModel::class.java)) {
+        "Unsupported ViewModel class: ${modelClass.name}"
+      }
+      val injectedScope = viewModelScopeFactory?.invoke()
+      val viewModel = if (injectedScope != null) {
+        ProfileViewModel(
+          profileRepository = profileRepository,
+          authRepository = authRepository,
+          settingsRepository = settingsRepository,
+          scheduleRepository = scheduleRepository,
+          network = network,
+          networkStatus = networkStatus,
+          accountStorageContextProvider = { accountStorageContext },
+          coroutineScope = injectedScope,
+        )
+      } else {
+        ProfileViewModel(
+          profileRepository = profileRepository,
+          authRepository = authRepository,
+          settingsRepository = settingsRepository,
+          scheduleRepository = scheduleRepository,
+          network = network,
+          networkStatus = networkStatus,
+          accountStorageContextProvider = { accountStorageContext },
+        )
+      }
+      return viewModel as Model
+    }
+  }
+
   val scheduleViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -203,7 +239,6 @@ internal class AppContainer internal constructor(
           authRepository = authRepository,
           scheduleRepository = scheduleRepository,
           directoryRepository = directoryRepository,
-          profileRepository = profileRepository,
           settingsRepository = settingsRepository,
           localSessionRestorer = localSessionRestorer,
           network = network,
@@ -218,7 +253,6 @@ internal class AppContainer internal constructor(
           authRepository = authRepository,
           scheduleRepository = scheduleRepository,
           directoryRepository = directoryRepository,
-          profileRepository = profileRepository,
           settingsRepository = settingsRepository,
           localSessionRestorer = localSessionRestorer,
           network = network,

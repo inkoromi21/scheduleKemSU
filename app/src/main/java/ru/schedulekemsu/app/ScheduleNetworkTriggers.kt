@@ -4,7 +4,7 @@ import ru.schedulekemsu.app.ui.state.ScheduleSection
 
 internal class ScheduleNetworkTriggers(
     private val synchronizeSchedule: () -> Unit,
-    private val refreshProfile: (immediate: Boolean) -> Unit
+  private val refreshProfile: (immediate: Boolean) -> Unit = {}
 ) {
     fun onScreenStarted() {
         synchronizeSchedule()

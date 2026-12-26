@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +58,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.ProfileRoute
@@ -67,6 +69,7 @@ import ru.schedulekemsu.app.SettingsRoute
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.navigateScheduleTab
+import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
 import ru.schedulekemsu.app.ui.state.ScheduleSection
@@ -93,9 +96,10 @@ import ru.schedulekemsu.app.ui.profile.ProfileSettingsContent
 
 @Composable
 internal fun ScheduleScreen(
-    state: ScheduleUiState,
-    model: ScheduleViewModel,
-    navController: NavHostController
+  state: ScheduleUiState,
+  model: ScheduleViewModel,
+  profileModel: ProfileViewModel,
+  navController: NavHostController,
 ) {
     val tabState = rememberSaveableStateHolder()
     val search by model.searchState.collectAsStateWithLifecycle()
@@ -153,12 +157,28 @@ internal fun ScheduleScreen(
                     }
                 )
             },
-            profile = {
-                if (entry?.destination?.hasRoute<ProfileRoute>() == true) {
-                    ProfilePage(contentModifier, model, settings = false)
-                }
-            },
-            settings = { ProfilePage(contentModifier, model, settings = true) }
+      profile = {
+        if (entry?.destination?.hasRoute<ProfileRoute>() == true) {
+          ProfilePage(
+            modifier = contentModifier,
+            scheduleState = state,
+            searchState = search,
+            model = model,
+            profileModel = profileModel,
+            settings = false,
+          )
+        }
+      },
+      settings = {
+        ProfilePage(
+          modifier = contentModifier,
+          scheduleState = state,
+          searchState = search,
+          model = model,
+          profileModel = profileModel,
+          settings = true,
+        )
+      }
         )
     }
 }
@@ -220,22 +240,52 @@ private fun ScheduleOwnContent(
 }
 
 @Composable
-private fun ProfilePage(modifier: Modifier, model: ScheduleViewModel, settings: Boolean) {
-    val state by model.profileState.collectAsStateWithLifecycle()
-    LazyColumn(
-        modifier.fillMaxSize(),
-        state = rememberLazyListState(),
-        contentPadding = PaddingValues(
-            start = KemsuDimensions.ScreenInset,
-            end = KemsuDimensions.ScreenInset,
-            top = KemsuDimensions.ProfileTop,
-            bottom = KemsuDimensions.ContentInset
-        )
-    ) {
-        item(key = if (settings) "profile-settings" else "profile") {
-            if (settings) ProfileSettingsContent(state, model) else ProfileContent(state, model)
-        }
+private fun ProfilePage(
+  modifier: Modifier,
+  scheduleState: ScheduleUiState,
+  searchState: SearchUiState,
+  model: ScheduleViewModel,
+  profileModel: ProfileViewModel,
+  settings: Boolean,
+) {
+  val profileState by profileModel.uiState.collectAsStateWithLifecycle()
+  val settingsState by model.profileSettingsState.collectAsStateWithLifecycle()
+  if (!settings) {
+    DisposableEffect(profileModel) {
+      profileModel.onProfileScreenVisible(true)
+      onDispose { profileModel.onProfileScreenVisible(false) }
     }
+  }
+  LazyColumn(
+    modifier.fillMaxSize(),
+    state = rememberLazyListState(),
+    contentPadding = PaddingValues(
+      start = KemsuDimensions.ScreenInset,
+      end = KemsuDimensions.ScreenInset,
+      top = KemsuDimensions.ProfileTop,
+      bottom = KemsuDimensions.ContentInset,
+    ),
+  ) {
+    item(key = if (settings) "profile-settings" else "profile") {
+      if (settings) {
+        ProfileSettingsContent(
+          state = settingsState,
+          onSelectTheme = model::setTheme,
+          onLogout = model::logout,
+        )
+      } else {
+        ProfileContent(
+          state = profileState,
+          onRetry = profileModel::retryProfile,
+          onSelectSubgroup = profileModel::selectSubgroup,
+          cacheClearing = scheduleState.cacheClearing,
+          logoutPending = scheduleState.logoutPending,
+          personalSyncActive = scheduleState.personalSyncActive,
+          groupsDirectoryLoading = Catalog.GROUPS in searchState.directoryLoading,
+        )
+      }
+    }
+  }
 }
 
 @Composable

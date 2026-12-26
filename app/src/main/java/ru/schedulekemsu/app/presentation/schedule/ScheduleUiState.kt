@@ -55,8 +55,6 @@ internal data class ScheduleUiState(
   val dayLoads: Map<Pair<ScheduleKind, Int>, ScheduleDayRequest> = emptyMap(),
   val offline: Boolean = false,
   val partialScheduleUpdate: Boolean = false,
-  val subgroupWrites: Set<Int> = emptySet(),
-  val subgroupMessage: String? = null,
   val savedSubgroups: Map<Int, Int> = emptyMap(),
 ) {
   val initialPersonalLoading: Boolean

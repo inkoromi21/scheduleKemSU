@@ -178,7 +178,7 @@ internal class ProfileRepository(
     if (!isOperationCurrent(account, stillCurrent)) {
       return null
     }
-    if (cacheEpoch === startEpoch) {
+    if (local != null && cacheEpoch === startEpoch) {
       updateProfileState(account, startEpoch) { current ->
         current.copy(
           sessionGeneration = account.sessionGeneration,
