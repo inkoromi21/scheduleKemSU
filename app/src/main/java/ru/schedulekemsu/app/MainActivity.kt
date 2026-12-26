@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModelProvider
@@ -52,7 +53,12 @@ class MainActivity : ComponentActivity() {
             val app by model.appState.collectAsStateWithLifecycle()
       val session by appContainer.authRepository.state.collectAsStateWithLifecycle()
             val showSchedule = app.hasSession && !app.logoutPending
-            val navController = rememberScheduleNavController(showSchedule)
+      val account = session.account
+      LaunchedEffect(showSchedule) {
+        if (!showSchedule) {
+          profileModel.onProfileScreenVisible(false)
+        }
+      }
       LaunchedEffect(model, authModel) {
         launch {
           model.recoveryRequests.collect { authModel.startRecovery() }
@@ -66,8 +72,20 @@ class MainActivity : ComponentActivity() {
                     if (app.hasSession && !app.preparingSchedule) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
-        if (showSchedule && navController != null) {
-          ScheduleAppNavigation(model, profileModel, searchModel, settingsModel, navController)
+        if (app.ready) {
+          key(rememberAccountScope(account.takeIf { showSchedule })) {
+            val controller = rememberScheduleNavController(showSchedule && account != null)
+            if (controller != null && account != null) {
+              ScheduleAppNavigation(
+                model,
+                profileModel,
+                searchModel,
+                settingsModel,
+                controller,
+                account,
+              )
+            }
+          }
         }
         AuthRoute(
           authModel = authModel,

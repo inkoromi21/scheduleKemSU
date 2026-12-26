@@ -13,13 +13,16 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -32,12 +35,16 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import okio.ByteString.Companion.encodeUtf8
+import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
+import ru.schedulekemsu.app.ui.schedule.DirectoryState
 import ru.schedulekemsu.app.ui.schedule.ProfilePage
 import ru.schedulekemsu.app.ui.schedule.ScheduleDestinationScreen
 import ru.schedulekemsu.app.ui.schedule.ScheduleDirectory
@@ -139,6 +146,37 @@ private fun validatedScheduleTarget(
   )
 }
 
+// Generation is process-local. Validate the saved scope against the restored account separately.
+@Composable
+internal fun rememberAccountScope(account: AccountIdentity?): String {
+  val role = account?.role ?: AccountType.STUDENT
+  val owner = remember(account?.login, role, account?.teacherName) {
+    val login = account?.login ?: return@remember ""
+    "${login.length}:$login:$role:${account.teacherName}".encodeUtf8().sha256().hex()
+  }
+  return rememberSaveable(
+    owner,
+    account?.sessionGeneration,
+    saver = listSaver<String, String>(
+      save = { scope -> listOf(owner, scope) },
+      restore = { saved -> saved.getOrNull(1)?.takeIf { saved.first() == owner } },
+    ),
+  ) { UUID.randomUUID().toString() }
+}
+
+@Composable
+private fun RestoreSearchFilters(model: SearchViewModel) {
+  val filters = rememberSaveable(
+    saver = listSaver<List<String>, String>(
+      save = { model.saveFilters() },
+      restore = { it },
+    ),
+  ) { emptyList() }
+  LaunchedEffect(model) {
+    model.restoreFilters(filters)
+  }
+}
+
 @Composable
 internal fun rememberScheduleNavController(active: Boolean): NavHostController? = key(active) {
   if (active) rememberNavController() else null
@@ -215,15 +253,25 @@ internal fun ScheduleAppNavigation(
   searchModel: SearchViewModel,
   settingsModel: SettingsViewModel,
   navController: NavHostController,
+  account: AccountIdentity,
 ) {
   val state by model.scheduleState.collectAsStateWithLifecycle()
+  if (state.accountLogin != account.login ||
+    state.teacherName != account.teacherName ||
+    (state.accountType ?: AccountType.STUDENT) != (account.role ?: AccountType.STUDENT)
+  ) {
+    return
+  }
   val search by searchModel.uiState.collectAsStateWithLifecycle()
   val profile by profileModel.uiState.collectAsStateWithLifecycle()
   val settings by settingsModel.uiState.collectAsStateWithLifecycle()
+  RestoreSearchFilters(searchModel)
   var searchSession by rememberSaveable { mutableIntStateOf(0) }
   var returnToTodayTrigger by remember { mutableIntStateOf(0) }
   val directory = key(searchSession) { rememberDirectoryState(search.query, search.category) }
   val entry by navController.currentBackStackEntryAsState()
+  var returnTarget by remember { mutableStateOf<NavBackStackEntry?>(null) }
+  val todayTrigger = if (returnTarget == entry) returnToTodayTrigger else 0
   val isSettings = entry?.destination?.hasRoute<SettingsRoute>() == true
   val isProfile = entry?.destination?.hasRoute<ProfileRoute>() == true || isSettings
   val isSearch = entry?.destination?.hasRoute<SearchDestination>() == true
@@ -231,6 +279,14 @@ internal fun ScheduleAppNavigation(
   val canPopToPreviousSchedule = isOpenedSchedule &&
     navController.previousBackStackEntry?.isScheduleDestination() == true
 
+  LaunchedEffect(entry) {
+    if (entry != null) {
+      if (returnTarget != entry) {
+        returnTarget = null
+      }
+      profileModel.onProfileScreenVisible(isProfile && !isSettings)
+    }
+  }
   ScheduleNavigationEffects(
     entry = entry,
     state = state,
@@ -287,6 +343,7 @@ internal fun ScheduleAppNavigation(
               if (isSearch) {
                 navController.popBackStack()
               }
+              returnTarget = navController.currentBackStackEntry
               model.selectDay(kemerovoDay())
               returnToTodayTrigger++
             } else {
@@ -308,14 +365,21 @@ internal fun ScheduleAppNavigation(
           isActive = entry?.destination?.hasRoute<OwnRoute>() == true &&
             state.openedSchedule == null,
           actions = scheduleActions,
-          returnToTodayTrigger = returnToTodayTrigger,
+          returnToTodayTrigger = todayTrigger,
           modifier = contentModifier,
         )
       },
       search = {
         ScheduleDirectory(
           state = search,
-          directory = directory,
+          directory = if (search.hasEntries) {
+            directory
+          } else {
+            // Measuring placeholders must not clamp the saved result position.
+            remember(directory) {
+              DirectoryState(directory.expanded, directory.collapsedMatches, LazyListState())
+            }
+          },
           onQueryChange = searchModel::updateQuery,
           onCategoryChange = searchModel::updateCategory,
           onRetry = searchModel::retry,
@@ -340,7 +404,7 @@ internal fun ScheduleAppNavigation(
           isActive = entry?.destination?.hasRoute<GroupDestination>() == true &&
             state.openedSchedule?.key == (ScheduleKind.GROUP to destination.id),
           actions = scheduleActions,
-          returnToTodayTrigger = returnToTodayTrigger,
+          returnToTodayTrigger = todayTrigger,
           modifier = contentModifier,
         )
       },
@@ -351,7 +415,7 @@ internal fun ScheduleAppNavigation(
           isActive = entry?.destination?.hasRoute<TeacherDestination>() == true &&
             state.openedSchedule?.key == (ScheduleKind.TEACHER to destination.id),
           actions = scheduleActions,
-          returnToTodayTrigger = returnToTodayTrigger,
+          returnToTodayTrigger = todayTrigger,
           modifier = contentModifier,
         )
       },
@@ -363,7 +427,6 @@ internal fun ScheduleAppNavigation(
             settingsState = settings,
             groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
             settings = false,
-            onProfileVisible = profileModel::onProfileScreenVisible,
             onRetryProfile = profileModel::retryProfile,
             onSelectSubgroup = profileModel::selectSubgroup,
             onSelectTheme = settingsModel::setTheme,
@@ -439,7 +502,10 @@ private fun ScheduleNavigationEffects(
       }
     }
   }
-  LaunchedEffect(isSearch) {
+  LaunchedEffect(entry, isSearch) {
+    if (entry == null) {
+      return@LaunchedEffect
+    }
     if (isSearch) {
       searchModel.openSearch()
     } else {

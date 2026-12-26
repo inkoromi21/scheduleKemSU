@@ -96,28 +96,30 @@ internal class SettingsViewModel(
     if (settingsRepository.cacheClearState.value.clearing || cacheMeasurement?.isActive == true) {
       return
     }
-    val account = authRepository.session ?: return
+    val account = authRepository.currentAccount() ?: return
     cacheMeasurement = viewModelScope.launch(accountStorageContextProvider()) {
       localState.update { current -> current.copy(cacheUsageLoading = true) }
       try {
         val usage = settingsRepository.cacheUsage(account.login)
-        if (authRepository.session?.login == account.login) {
+        if (account.matchesScheduleAccount(authRepository.currentAccount())) {
           localState.update { current -> current.copy(cacheUsage = usage) }
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {
-        if (authRepository.session?.login == account.login) {
+        if (account.matchesScheduleAccount(authRepository.currentAccount())) {
           localState.update { current -> current.copy(cacheMessage = CACHE_MEASURE_ERROR) }
         }
       } finally {
-        localState.update { current -> current.copy(cacheUsageLoading = false) }
+        if (account.matchesScheduleAccount(authRepository.currentAccount())) {
+          localState.update { current -> current.copy(cacheUsageLoading = false) }
+        }
       }
     }
   }
 
   fun clearCache() {
-    val account = authRepository.session ?: return
+    val account = authRepository.currentAccount() ?: return
     if (cacheCleanup?.isActive == true || settingsRepository.cacheClearState.value.clearing) {
       return
     }
@@ -133,7 +135,9 @@ internal class SettingsViewModel(
             try {
               settingsRepository.clearCachedData(account.login)
             } finally {
-              localState.update { current -> current.copy(cacheUsage = null) }
+              if (account.matchesScheduleAccount(authRepository.currentAccount())) {
+                localState.update { current -> current.copy(cacheUsage = null) }
+              }
             }
           }
         }
@@ -142,7 +146,7 @@ internal class SettingsViewModel(
       } catch (_: Exception) {
         message = CACHE_CLEAR_PARTIAL_ERROR
       } finally {
-        if (authRepository.session?.login == account.login) {
+        if (account.matchesScheduleAccount(authRepository.currentAccount())) {
           localState.update { current -> current.copy(cacheMessage = message) }
           loadCacheUsage()
         }
@@ -164,7 +168,7 @@ internal class SettingsViewModel(
         val current = sessionState.account
         observedAccount = current
         val changed = current == null ||
-          (previous != null && previous.login != current.login)
+          (previous != null && !previous.matchesScheduleAccount(current))
         if (changed) {
           cacheMeasurement?.cancel()
           cacheMeasurement = null

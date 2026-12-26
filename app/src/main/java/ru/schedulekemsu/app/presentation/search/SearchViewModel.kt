@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosRecoveryCodeRequired
@@ -42,7 +41,6 @@ import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.data.settings.CacheClearState
-import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.failureFor
 import ru.schedulekemsu.app.matchesScheduleAccount
 
@@ -146,7 +144,10 @@ internal class SearchViewModel(
   }
 
   fun openSearch() {
-    if (authRepository.session == null || cacheClearState.value.clearing) {
+    if (localState.value.visible ||
+      authRepository.session == null ||
+      cacheClearState.value.clearing
+    ) {
       return
     }
     localState.update { current ->
@@ -159,6 +160,19 @@ internal class SearchViewModel(
     localState.update { current ->
       if (current.visible) current.copy(visible = false) else current
     }
+  }
+
+  fun saveFilters(): List<String> {
+    val current = localState.value
+    return listOf(current.query, current.category.name)
+  }
+
+  fun restoreFilters(saved: List<String>) {
+    if (saved.size != 2 || authRepository.session == null) {
+      return
+    }
+    val category = ScheduleSearchCategory.entries.firstOrNull { it.name == saved[1] } ?: return
+    localState.update { current -> current.copy(query = saved.first(), category = category) }
   }
 
   fun updateQuery(query: String) {
@@ -316,7 +330,8 @@ internal class SearchViewModel(
           resetForSessionChange()
           return@collect
         }
-        val accountSwitched = isAccountSwitch(previousAccount, account)
+        val accountSwitched = previousAccount != null &&
+          !previousAccount.matchesScheduleAccount(account)
         if (accountSwitched) {
           wasWaiting = waitsForUser
           resetForSessionChange()
@@ -328,23 +343,6 @@ internal class SearchViewModel(
         wasWaiting = waitsForUser
       }
     }
-  }
-
-  private fun isAccountSwitch(previous: AccountIdentity?, current: AccountIdentity): Boolean {
-    if (previous == null) {
-      return false
-    }
-    val sameIdentity = previous.login == current.login &&
-      previous.teacherName == current.teacherName
-    val studentRoleResolved = sameIdentity &&
-      previous.role == null &&
-      current.role == AccountType.STUDENT
-    if (studentRoleResolved) {
-      return false
-    }
-    return previous.login != current.login ||
-      previous.role != current.role ||
-      previous.teacherName != current.teacherName
   }
 
   private fun resetForSessionChange() {

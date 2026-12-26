@@ -122,6 +122,9 @@ internal data class ScheduleUiState(
     }
     return copy(
       accountLogin = session?.login,
+      selectedDay = kemerovoDay(),
+      section = ScheduleSection.OWN,
+      savedSubgroups = emptyMap(),
       saved = emptyList(),
       partialScheduleUpdate = false,
       academicPeriod = null,

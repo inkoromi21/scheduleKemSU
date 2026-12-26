@@ -35,6 +35,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -152,21 +153,22 @@ internal fun ScheduleDestinationScreen(
   var firstDay by rememberSaveable {
     mutableIntStateOf(mondayOf(savedDay) - SCHEDULE_DAYS_BEFORE_ANCHOR)
   }
-  var handledReturnToToday by remember { mutableIntStateOf(returnToTodayTrigger) }
-  val selectedDay = if (isActive) state.selectedDay else savedDay
-
-  LaunchedEffect(isActive) {
-    if (isActive && state.selectedDay != savedDay) {
-      actions.onSelectDay(savedDay)
-    }
+  var handledReturnToToday by remember { mutableIntStateOf(0) }
+  var restoringDay by remember(isActive) {
+    mutableStateOf(isActive && state.selectedDay != savedDay && returnToTodayTrigger == 0)
   }
-  LaunchedEffect(isActive, state.selectedDay) {
-    if (isActive) {
+  val selectedDay = if (isActive && !restoringDay) state.selectedDay else savedDay
+
+  LaunchedEffect(isActive, state.selectedDay, savedDay) {
+    if (isActive && restoringDay && state.selectedDay != savedDay) {
+      actions.onSelectDay(savedDay)
+    } else if (isActive) {
+      restoringDay = false
       savedDay = state.selectedDay
     }
   }
   LaunchedEffect(returnToTodayTrigger, isActive) {
-    if (isActive && returnToTodayTrigger != handledReturnToToday) {
+    if (isActive && returnToTodayTrigger != 0 && returnToTodayTrigger != handledReturnToToday) {
       handledReturnToToday = returnToTodayTrigger
       val today = kemerovoDay()
       savedDay = today
@@ -201,19 +203,12 @@ internal fun ProfilePage(
   settingsState: SettingsUiState,
   groupsDirectoryLoading: Boolean,
   settings: Boolean,
-  onProfileVisible: (Boolean) -> Unit,
   onRetryProfile: () -> Unit,
   onSelectSubgroup: (Int, Int?) -> Unit,
   onSelectTheme: (AppThemeMode) -> Unit,
   onLogout: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  if (!settings) {
-    DisposableEffect(Unit) {
-      onProfileVisible(true)
-      onDispose { onProfileVisible(false) }
-    }
-  }
   LazyColumn(
     modifier.fillMaxSize(),
     state = rememberLazyListState(),

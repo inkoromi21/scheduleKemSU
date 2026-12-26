@@ -458,6 +458,12 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       assertNull(accountBState.visibleSchedule)
       assertTrue(accountBState.saved.isEmpty())
       assertTrue(accountBState.preparingSchedule)
+
+      viewModel.selectDay(kemerovoDay() + 7)
+      container.authRepository.session = studentSession("account-c")
+      val switched = viewModel.awaitSchedule { it.accountLogin == "account-c" }
+      assertEquals(kemerovoDay(), switched.selectedDay)
+      assertTrue(switched.savedSubgroups.isEmpty())
     } finally {
       store.clear()
       container.close()
@@ -745,13 +751,14 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
 
         // Opening an already cached schedule via NavHost destination sync and returning from Profile
         // with the same visitId must not trigger extra network loads.
-        val visitId = model.allocateVisitId()
+        val visitId = 42L
         val day = model.scheduleState.value.selectedDay
         model.syncScheduleDestination(GROUP_CHOICE, day, visitId)
         val opened = model.awaitSchedule {
           it.openedSchedule?.key == GROUP_CHOICE.key && it.scheduleVisit?.id == visitId
         }
         assertEquals(visitId, opened.scheduleVisit?.id)
+        assertTrue(model.allocateVisitId() > visitId)
         val afterOpenRequests = groupRequests.get()
 
         model.syncSectionFromNavigation(ru.schedulekemsu.app.ui.state.ScheduleSection.PROFILE)

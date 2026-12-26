@@ -160,6 +160,23 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         matchedGroup.results.single().institutes.getValue("Институт цифры").single().choice.id,
       )
 
+      val recreatedStore = ViewModelStore()
+      try {
+        val recreated = ViewModelProvider(recreatedStore, container.searchViewModelFactory)[
+          SearchViewModel::class.java,
+        ]
+        val saved = viewModel.saveFilters()
+        assertEquals(listOf("пи 251", "GROUPS"), saved)
+        recreated.restoreFilters(saved)
+        recreated.awaitState { state ->
+          state.query == "пи 251" && state.category == ScheduleSearchCategory.GROUPS
+        }
+        assertFalse(recreated.uiState.value.visible)
+        assertTrue(recreated.activeRequests().isEmpty())
+      } finally {
+        recreatedStore.clear()
+      }
+
       // Close and reopen within 24h TTL preserves query/category and issues 0 extra requests.
       viewModel.closeSearch()
       viewModel.awaitState { state -> !state.visible }

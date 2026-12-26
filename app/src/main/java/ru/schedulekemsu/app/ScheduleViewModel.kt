@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -62,8 +63,12 @@ internal class ScheduleViewModel(
   private val appShell = MutableStateFlow(AppUiState())
   private val recoveryRequestChannel = Channel<Unit>(Channel.CONFLATED)
   val recoveryRequests: Flow<Unit> = recoveryRequestChannel.receiveAsFlow()
-  private val navigationRequestChannel = Channel<ScheduleNavigationRequest>(Channel.BUFFERED)
+  private val navigationRequestChannel =
+    Channel<Pair<Long, ScheduleNavigationRequest>>(Channel.BUFFERED)
   val navigationRequests: Flow<ScheduleNavigationRequest> = navigationRequestChannel.receiveAsFlow()
+    .mapNotNull { (generation, request) ->
+      request.takeIf { authRepository.currentAccount()?.sessionGeneration == generation }
+    }
   val appState: StateFlow<AppUiState> = appShell.asStateFlow()
   val scheduleState: StateFlow<ScheduleUiState> = combine(
     screen,
@@ -989,15 +994,13 @@ internal class ScheduleViewModel(
     }
     val cachedSchedules = scheduleRepository.localCache.value.schedules
     screen.update {
-      it.copy(
+      it.withAccount(currentSession).copy(
         hasSession = true,
         preparingSchedule = true,
         section = ScheduleSection.OWN,
         message = null,
         savedSubgroups = savedSubgroups,
-      )
-        .withAccount(currentSession)
-        .withSavedSchedules(cachedSchedules)
+      ).withSavedSchedules(cachedSchedules)
     }
     syncAppState(authStorageUnavailable = false)
     networkTriggers.onLogin()
@@ -1094,6 +1097,7 @@ internal class ScheduleViewModel(
     }
     val latest = screen.value
     val effectiveVisitId = if (visitId > 0L) visitId else allocateVisitId()
+    nextVisitId = maxOf(nextVisitId, effectiveVisitId)
     if (latest.openedSchedule?.key == choice.key && latest.scheduleVisit?.id == effectiveVisitId) {
       return
     }
@@ -1130,6 +1134,7 @@ internal class ScheduleViewModel(
     ) {
       return
     }
+    val generation = authRepository.currentAccount()?.sessionGeneration ?: return
     val account = authRepository.session ?: return
     participantLookup?.cancel()
     participantLookup = viewModelScope.launch {
@@ -1156,7 +1161,9 @@ internal class ScheduleViewModel(
       }
       val target = choices.singleOrNull()
       if (target != null) {
-        navigationRequestChannel.trySend(ScheduleNavigationRequest.OpenSchedule(target, day))
+        navigationRequestChannel.trySend(
+          generation to ScheduleNavigationRequest.OpenSchedule(target, day),
+        )
       } else {
         screen.update {
           it.copy(message = "Не удалось однозначно определить расписание для «$name».")
