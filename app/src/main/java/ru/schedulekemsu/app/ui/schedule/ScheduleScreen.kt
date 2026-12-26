@@ -36,7 +36,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,7 +46,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.ObservedAcademicWeek
@@ -144,31 +142,39 @@ internal fun ScheduleDestinationScreen(
   isActive: Boolean,
   actions: ScheduleScreenActions,
   modifier: Modifier = Modifier,
+  returnToTodayTrigger: Int = 0,
+  daysState: LazyListState = rememberLazyListState(
+    initialFirstVisibleItemIndex = SCHEDULE_DAYS_BEFORE_ANCHOR,
+  ),
+  listState: LazyListState = rememberLazyListState(),
 ) {
-  var selectedDay by rememberSaveable { mutableIntStateOf(initialDay) }
+  var savedDay by rememberSaveable { mutableIntStateOf(initialDay) }
   var firstDay by rememberSaveable {
-    mutableIntStateOf(mondayOf(selectedDay) - SCHEDULE_DAYS_BEFORE_ANCHOR)
+    mutableIntStateOf(mondayOf(savedDay) - SCHEDULE_DAYS_BEFORE_ANCHOR)
   }
-  val daysState = rememberLazyListState(initialFirstVisibleItemIndex = SCHEDULE_DAYS_BEFORE_ANCHOR)
-  val listState = rememberLazyListState()
-  val scope = rememberCoroutineScope()
-  val today = kemerovoDay()
+  var handledReturnToToday by remember { mutableIntStateOf(returnToTodayTrigger) }
+  val selectedDay = if (isActive) state.selectedDay else savedDay
 
-  LaunchedEffect(isActive, selectedDay) {
-    if (isActive) {
-      actions.onSelectDay(selectedDay)
+  LaunchedEffect(isActive) {
+    if (isActive && state.selectedDay != savedDay) {
+      actions.onSelectDay(savedDay)
     }
   }
-
-  val refreshToday = {
-    selectedDay = today
-    actions.onSelectDay(today)
-    firstDay = mondayOf(today) - SCHEDULE_DAYS_BEFORE_ANCHOR
-    scope.launch {
+  LaunchedEffect(isActive, state.selectedDay) {
+    if (isActive) {
+      savedDay = state.selectedDay
+    }
+  }
+  LaunchedEffect(returnToTodayTrigger, isActive) {
+    if (isActive && returnToTodayTrigger != handledReturnToToday) {
+      handledReturnToToday = returnToTodayTrigger
+      val today = kemerovoDay()
+      savedDay = today
+      actions.onSelectDay(today)
+      firstDay = mondayOf(today) - SCHEDULE_DAYS_BEFORE_ANCHOR
       daysState.scrollToItem(SCHEDULE_DAYS_BEFORE_ANCHOR)
       listState.scrollToItem(0)
     }
-    actions.onRefreshVisibleSchedule(today, false)
   }
 
   ScheduleContent(
@@ -177,13 +183,13 @@ internal fun ScheduleDestinationScreen(
     modifier = modifier,
     selectedDay = selectedDay,
     onDaySelected = { day ->
-      selectedDay = day
+      savedDay = day
       actions.onSelectDay(day)
     },
     daysState = daysState,
     listState = listState,
     firstDay = firstDay,
-    onManualRefresh = refreshToday,
+    onManualRefresh = { actions.onRefreshVisibleSchedule(selectedDay, false) },
     isActive = isActive,
   )
 }

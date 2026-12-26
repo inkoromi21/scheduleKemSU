@@ -221,6 +221,7 @@ internal fun ScheduleAppNavigation(
   val profile by profileModel.uiState.collectAsStateWithLifecycle()
   val settings by settingsModel.uiState.collectAsStateWithLifecycle()
   var searchSession by rememberSaveable { mutableIntStateOf(0) }
+  var returnToTodayTrigger by remember { mutableIntStateOf(0) }
   val directory = key(searchSession) { rememberDirectoryState(search.query, search.category) }
   val entry by navController.currentBackStackEntryAsState()
   val isSettings = entry?.destination?.hasRoute<SettingsRoute>() == true
@@ -281,7 +282,17 @@ internal fun ScheduleAppNavigation(
         ScheduleTabs(
           enabled = state.hasSession && !state.logoutPending,
           isProfile = isProfile,
-          onSelectSection = { section -> navigateScheduleTab(navController, section, isProfile) },
+          onSelectSection = { section ->
+            if (section == ScheduleSection.OWN && !isProfile) {
+              if (isSearch) {
+                navController.popBackStack()
+              }
+              model.selectDay(kemerovoDay())
+              returnToTodayTrigger++
+            } else {
+              navigateScheduleTab(navController, section, isProfile)
+            }
+          },
         )
       }
     },
@@ -297,6 +308,7 @@ internal fun ScheduleAppNavigation(
           isActive = entry?.destination?.hasRoute<OwnRoute>() == true &&
             state.openedSchedule == null,
           actions = scheduleActions,
+          returnToTodayTrigger = returnToTodayTrigger,
           modifier = contentModifier,
         )
       },
@@ -328,6 +340,7 @@ internal fun ScheduleAppNavigation(
           isActive = entry?.destination?.hasRoute<GroupDestination>() == true &&
             state.openedSchedule?.key == (ScheduleKind.GROUP to destination.id),
           actions = scheduleActions,
+          returnToTodayTrigger = returnToTodayTrigger,
           modifier = contentModifier,
         )
       },
@@ -338,6 +351,7 @@ internal fun ScheduleAppNavigation(
           isActive = entry?.destination?.hasRoute<TeacherDestination>() == true &&
             state.openedSchedule?.key == (ScheduleKind.TEACHER to destination.id),
           actions = scheduleActions,
+          returnToTodayTrigger = returnToTodayTrigger,
           modifier = contentModifier,
         )
       },

@@ -782,6 +782,66 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       }
     }
 
+  @Test
+  fun manualRefreshKeepsSelectedDayAndReturnToTodayMakesNoExtraRequestsWhenCovered() = runBlocking {
+    val groupRequests = AtomicInteger(0)
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(coordinator = testCoordinator(clock)) { req ->
+      when (req.url.encodedPath) {
+        "/api/schedule/integration/currentGroupList" -> req.reply(200, OWN_GROUPS)
+
+        "/api/schedule/integration/currentDayInfo" -> req.reply(200, CURRENT_DAY_INFO)
+
+        "/api/schedule/integration/weekList" -> req.reply(200, WEEK_LIST)
+
+        "/api/schedule/integration/getGroupSheduleTable" -> {
+          groupRequests.incrementAndGet()
+          req.reply(200, GROUP_RESPONSE)
+        }
+
+        else -> req.reply(503, """{"message":"unmocked:${req.url.encodedPath}"}""")
+      }
+    }
+    val container = createContainer(
+      api = api,
+      clock = clock,
+      readStoredSession = { studentSession("student-ui04") },
+    )
+    val store = ViewModelStore()
+    try {
+      val model = ViewModelProvider(store, container.scheduleViewModelFactory)[
+        ScheduleViewModel::class.java,
+      ]
+      model.onScreenStarted()
+      model.awaitSchedule { it.hasSession && it.visibleSchedule != null && !it.preparingSchedule }
+
+      val today = kemerovoDay(FIXED_NOW_MILLIS)
+      val nonToday = today + 2
+      model.selectDay(nonToday)
+      val selected = model.awaitSchedule { it.selectedDay == nonToday }
+      assertEquals(nonToday, selected.selectedDay)
+
+      // Pull-to-refresh on a non-today date must preserve selectedDay after refresh completes.
+      clock.advanceBy(2.minutes)
+      val beforeRefresh = groupRequests.get()
+      model.refreshVisibleSchedule(nonToday, missingDay = false)
+      model.awaitSchedule {
+        groupRequests.get() > beforeRefresh && it.manualRefreshes.isEmpty()
+      }
+      assertEquals(nonToday, model.scheduleState.value.selectedDay)
+
+      // Returning to today when today is covered in the loaded schedule makes 0 extra requests.
+      val afterRefresh = groupRequests.get()
+      model.selectDay(today)
+      val returnedToToday = model.awaitSchedule { it.selectedDay == today }
+      assertEquals(today, returnedToToday.selectedDay)
+      assertEquals(afterRefresh, groupRequests.get())
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
   private suspend fun ScheduleViewModel.awaitSchedule(
     predicate: (ScheduleUiState) -> Boolean,
   ): ScheduleUiState = withTimeout(5_000L) {
