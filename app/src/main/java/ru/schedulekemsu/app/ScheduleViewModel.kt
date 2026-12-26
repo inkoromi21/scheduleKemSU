@@ -108,13 +108,15 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         repository = repository,
         network = runtime.network,
         accountContext = { runtime.accountStorageContext },
-        online = { connections.value.online }
+    online = { connections.value.online },
+    directoryRepository = runtime.directoryRepository,
     )
 
     private val profileController = ProfileController(
         screen = screen,
         scope = viewModelScope,
         repository = repository,
+    profileRepository = runtime.profileRepository,
         network = runtime.network,
         accountContext = { runtime.accountStorageContext },
         online = { connections.value.online },
@@ -1238,7 +1240,9 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
     }
 
     private fun warmOpenedSemester(choice: Choice, selectedDay: Int) {
-        if (repository.isBrowser) return
+    if (!repository.supportsPerWeekDownload) {
+      return
+    }
         val current = screen.value
         val visit = current.scheduleVisit ?: return
         val key = choice.key

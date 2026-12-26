@@ -57,7 +57,7 @@ internal class BrowserCalendarTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: $path")
             }
         }
-        val repo = ScheduleRepository(api)
+        val repo = scheduleRepository(api)
         repo.session = browserSession()
         val table = repo.refreshSchedules(null).single()
 
@@ -85,7 +85,7 @@ internal class BrowserCalendarTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: $path")
             }
         }
-        val repo = ScheduleRepository(api)
+        val repo = scheduleRepository(api)
         repo.session = browserSession()
         val table = repo.refreshSchedules(null).single()
 
@@ -117,7 +117,7 @@ internal class BrowserCalendarTest : EiosApiTestSupport() {
                     else -> error("Unexpected route: $path")
                 }
             }
-            val repo = ScheduleRepository(api)
+            val repo = scheduleRepository(api)
             repo.session = browserSession()
             val table = repo.refreshSchedules(null).single()
 

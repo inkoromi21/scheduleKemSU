@@ -269,7 +269,7 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     @Test fun cacheMissStorageFailureAndStaleVisitRemainDistinct() = runBlocking {
         val screen = opened()
         val operations = ScheduleOperations(screen)
-        val repo = ScheduleRepository(testApi { error("Local only") }).also { it.session = account }
+        val repo = scheduleRepository(testApi { error("Local only") }).also { it.session = account }
         operations.readOpeningCache({ true }) {
             assertNull(repo.readOpenedSchedule(screen.value.openedSchedule!!, emptyList()))
         }

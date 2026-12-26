@@ -21,6 +21,7 @@ import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.ProfileDiagnostics
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.ScheduleRepository
+import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.ui.state.ScreenState
 import kotlin.coroutines.CoroutineContext
 
@@ -28,6 +29,7 @@ internal class ProfileController(
     private val screen: MutableStateFlow<ScreenState>,
     private val scope: CoroutineScope,
     private val repository: ScheduleRepository,
+  private val profileRepository: ProfileRepository,
     private val network: NetworkCoordinator,
     private val accountContext: () -> CoroutineContext,
     private val online: () -> Boolean,
@@ -52,11 +54,14 @@ internal class ProfileController(
     fun observeProfileStudies() {
         scope.launch {
             val accounts = screen.map(::profileStudiesLogin).distinctUntilChanged()
-            accounts.combine(repository.profileStudyChanges) { login, _ -> login }.collectLatest { login ->
+      val changes = profileRepository.profileStudyChanges
+      accounts
+        .combine(changes) { login, _ -> login }
+        .collectLatest { login ->
                 if (login == null || profileStudiesLogin(screen.value) != login) return@collectLatest
                 screen.update { it.copy(profileStudiesLoading = true) }
                 val studies = try {
-                    repository.readProfileStudies(login)
+            profileRepository.readProfileStudies(login)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -72,7 +77,10 @@ internal class ProfileController(
     }
 
     fun applySavedProfile() {
-        val profile = repository.cachedProfile() ?: return
+    val profile = profileRepository.cachedProfile()
+    if (profile == null) {
+      return
+    }
         screen.update {
             if (it.logoutPending || it.cacheClearing || repository.session?.role != profile.role) it
             else it.copy(profile = profile)
@@ -118,8 +126,10 @@ internal class ProfileController(
             }
             ProfileDiagnostics.log("profile", "load_start")
             try {
-                val localProfile = repository.profileCache(stillCurrent)
-                if (!stillCurrent()) return@launch
+        val localProfile = profileRepository.profileCache(stillCurrent)
+        if (!stillCurrent()) {
+          return@launch
+        }
                 val profileCache = localProfile?.profile ?: screen.value.profile?.takeIf { screen.value.hasSameAccount(account) }
                 ProfileDiagnostics.log("profile_cache", "read_ok cached=${profileCache != null} photo_cached=${profileCache?.photo != null}")
                 if (!online()) {
@@ -165,13 +175,14 @@ internal class ProfileController(
                     if (profileCache?.photo == null) add(ProfileRequest.USER_INFO)
                 }
                 screen.update { it.copy(pendingProfileParts = pending) }
-                repository.profile(
+        profileRepository.profile(
                     previous = profileCache,
                     refreshOwnGroups = immediate,
                     onPartFinished = { part ->
                         if (stillCurrent()) screen.update { it.copy(pendingProfileParts = it.pendingProfileParts - part) }
                     },
                     stillCurrent = stillCurrent,
+          forceRefresh = userRequested,
                     onPart = { updated ->
                         if (!stillCurrent()) throw CancellationException()
                         ProfileDiagnostics.log("profile_cache", "saved photo_present=${updated.photo != null}")
@@ -219,7 +230,7 @@ internal class ProfileController(
                     screen.update {
                         it.copy(
                             profileLoading = false, profileCacheReading = false, pendingProfileParts = emptySet(),
-                            profile = repository.cachedProfile() ?: it.profile
+              profile = profileRepository.cachedProfile() ?: it.profile
                         )
                     }
                 }

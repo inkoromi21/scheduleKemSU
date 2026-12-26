@@ -38,7 +38,7 @@ internal class RoomIntegrationTest : StorageFixture() {
     private suspend fun offline(store: LocalData, test: suspend (ScheduleRepository, RestoredLocalData) -> Unit) {
         val api = EiosApi("test", "test", "https://offline.invalid/".toHttpUrl(), isOffline = { true })
         try {
-            val repository = ScheduleRepository(api, local = store, restoreStoredSession = store::readSession)
+            val repository = scheduleRepository(api, local = store, restoreStoredSession = store::readSession)
             test(repository, requireNotNull(repository.restoreLocalData()))
         } finally {
             api.close()

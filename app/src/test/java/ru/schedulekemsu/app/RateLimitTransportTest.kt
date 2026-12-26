@@ -100,7 +100,7 @@ internal class RateLimitTransportTest : EiosApiTestSupport() {
     fun restartLogoutReplacementCacheCleanupAndReconnectionKeepDeadlineAndCachedData() = runBlocking {
         var count = 0
         val network = coordinator()
-        val repo = ScheduleRepository(testApi(coordinator = network) {
+        val repo = scheduleRepository(testApi(coordinator = network) {
             count++
             Response(429, "{}", retryAfter = "3600")
         })
@@ -346,7 +346,7 @@ internal class RateLimitTransportTest : EiosApiTestSupport() {
     fun calendarFallbackCannotStartAnotherRequestAfterOverload() = runBlocking {
         val paths = mutableListOf<String>()
         val network = coordinator()
-        val repo = ScheduleRepository(testApi(coordinator = network) {
+        val repo = scheduleRepository(testApi(coordinator = network) {
             paths += it.url.encodedPath
             it.reply(503, "{}")
         })

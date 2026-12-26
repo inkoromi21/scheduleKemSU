@@ -1,0 +1,235 @@
+package ru.schedulekemsu.app
+
+import android.graphics.Bitmap
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.TimeSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
+import ru.schedulekemsu.app.data.network.ScheduleRequestGate
+import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
+import ru.schedulekemsu.app.data.profile.ProfileRepository
+import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+
+@RunWith(AndroidJUnit4::class)
+internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
+  private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+  private lateinit var store: LocalData
+
+  @Before
+  fun setUp() {
+    store = LocalData(context)
+    runBlocking { store.clearAccount() }
+  }
+
+  @After
+  fun tearDown() {
+    runBlocking { store.clearAccount() }
+  }
+
+  @Test
+  fun concurrentProfileOwnGroupsAndScheduleWritesPreserveAllAccountData() = runBlocking {
+    val api = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/currentGroupList" -> request.reply(200, OWN_GROUPS_JSON)
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val session = Session(
+      login = "student-conc",
+      access = "access-1",
+      refresh = "refresh-1",
+      teacherName = null,
+      password = "password-1",
+      accountType = AccountType.STUDENT,
+    )
+    store.saveSession(session)
+
+    val manager = EiosSessionManager(api) {}
+    val authRepository = AuthRepository(manager, clearAccountStorage = store::clearAccount)
+    val authorizedClient = SessionAuthorizedClient(manager)
+    val requestGate = ScheduleRequestGate(authorizedClient)
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      authorization = authRepository.authorization,
+      local = store,
+      photoCodec = AndroidPhotoCodec,
+    )
+    val scheduleRepository = DomainScheduleRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      local = store,
+      readOwnGroups = profileRepository::currentOwnGroups,
+    )
+    authRepository.addSessionChangeListener(requestGate::onSessionChanged)
+    authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    authRepository.session = session
+
+    val table = TimeTable(
+      choice = Choice(42, "ПИ-251", ScheduleKind.GROUP),
+      body = Json.decodeFromString<JsonObject>(GROUP_JSON),
+      week = Week.ODD,
+      personal = true,
+      receivedAt = 1_796_363_400_000L,
+    )
+    val validPng = createTinyPng()
+    val encodedPhoto = AndroidPhotoCodec.validateAndEncode(validPng)
+    val profile = UserProfile(
+      role = AccountType.STUDENT,
+      name = "Синтетический Студент",
+      photo = encodedPhoto,
+    )
+
+    val writes = listOf(
+      async(Dispatchers.IO) {
+        withContext(store.accountContext) {
+          profileRepository.saveProfile(profile)
+        }
+      },
+      async(Dispatchers.IO) {
+        withContext(store.accountContext) {
+          profileRepository.loadOwnGroups()
+        }
+      },
+      async(Dispatchers.IO) {
+        withContext(store.accountContext) {
+          scheduleRepository.saveSchedules(listOf(table))
+        }
+      },
+    )
+    writes.awaitAll()
+
+    // Every repository's write must survive inside account-schedules.bin without overwriting others.
+    val storedProfile = store.readProfile(session.login)
+    val storedGroups = store.readOwnGroups(session.login)
+    val storedSchedules = store.readSchedules(session.login)
+    assertEquals(profile, storedProfile)
+    assertEquals(1, storedGroups.size)
+    assertEquals(42, storedGroups.single().id)
+    assertEquals(1, storedSchedules.size)
+    assertEquals(42, storedSchedules.single().choice.id)
+
+    // Subsequent profile update preserves schedules, and schedule update preserves profile.
+    val updatedProfile = profile.copy(name = "Обновлённое Имя")
+    withContext(store.accountContext) {
+      profileRepository.saveProfile(updatedProfile)
+    }
+    assertEquals(1, store.readSchedules(session.login).size)
+
+    withContext(store.accountContext) {
+      scheduleRepository.saveSchedules(listOf(table))
+    }
+    assertEquals(updatedProfile, store.readProfile(session.login))
+
+    // Logout clears both disk storage and in-memory ProfileRepository state cleanly.
+    authRepository.logout()
+    assertNull(profileRepository.cachedProfile())
+    assertTrue(profileRepository.currentOwnGroups().isEmpty())
+    assertNull(store.readSession())
+    assertTrue(
+      runCatching { store.readProfile(session.login) }.exceptionOrNull() is AuthStorageUnavailable,
+    )
+    assertTrue(
+      runCatching {
+        store.readSchedules(session.login)
+      }.exceptionOrNull() is AuthStorageUnavailable,
+    )
+    assertNotNull(encodedPhoto)
+  }
+
+  @Test
+  fun localProfileTtlAndAndroidPhotoCodecValidationWorkOnDevice() = runBlocking {
+    var nowMillis = 1_796_363_400_000L
+    val clock = object : NetworkClock {
+      override val monotonic: TimeSource = TimeSource.Monotonic
+
+      override fun epochMillis(): Long = nowMillis
+    }
+    val api = testApi { error("No network expected") }
+    val session = Session(
+      login = "student-ttl",
+      access = "access-1",
+      refresh = "refresh-1",
+      teacherName = null,
+      password = "password-1",
+      accountType = AccountType.STUDENT,
+    )
+    store.saveSession(session)
+
+    val manager = EiosSessionManager(api) {}
+    val authRepository = AuthRepository(manager, clearAccountStorage = store::clearAccount)
+    val authorizedClient = SessionAuthorizedClient(manager)
+    val requestGate = ScheduleRequestGate(authorizedClient, clock = clock)
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      authorization = authRepository.authorization,
+      local = store,
+      policy = NetworkPolicy(profileSyncInterval = 24.hours),
+      clock = clock,
+      photoCodec = AndroidPhotoCodec,
+    )
+    authRepository.session = session
+
+    val invalidDecode = runCatching {
+      AndroidPhotoCodec.validateAndEncode("not-an-image".encodeToByteArray())
+    }.exceptionOrNull()
+    assertTrue(invalidDecode is IOException)
+
+    val profile = UserProfile(role = AccountType.STUDENT, name = "Локальный Профиль")
+    withContext(store.accountContext) {
+      profileRepository.saveProfile(profile)
+      store.markProfileUpdated(session.login, clock.epochMillis())
+    }
+
+    val freshCache = withContext(store.accountContext) { profileRepository.profileCache() }
+    assertEquals(profile, freshCache?.profile)
+    assertTrue(freshCache?.isFresh == true)
+
+    nowMillis += 25.hours.inWholeMilliseconds
+    val staleCache = withContext(store.accountContext) { profileRepository.profileCache() }
+    assertEquals(profile, staleCache?.profile)
+    assertFalse(staleCache?.isFresh == true)
+  }
+
+  private fun createTinyPng(): ByteArray {
+    val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+    val output = ByteArrayOutputStream()
+    bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+    bitmap.recycle()
+    return output.toByteArray()
+  }
+
+  private companion object {
+    const val OWN_GROUPS_JSON =
+      """{"success":true,"currentGroupList":[{"groupId":42,"groupName":"ПИ-251",""" +
+        """"facultyId":5,"facultyName":"ИЦ","studyYear":2,"semesterId":101}]}"""
+    const val GROUP_JSON =
+      """{"success":true,"result":{""" +
+        """"WeekList":[{"DayNum":1,"DayName":"Понедельник"}],""" +
+        """"CoupleList":[{"Num":1,"Description":"08:30–10:00"}],""" +
+        """"Table":{"weekDay1":{"coupleAll1":[{"DiscName":"Математика","AuditoryName":"105"}],""" +
+        """"coupleOdd1":[],"coupleEven1":[]}}}}"""
+  }
+}

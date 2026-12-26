@@ -36,7 +36,7 @@ internal class BrowserScheduleStorageTest : StorageFixture() {
             }
         }
         try {
-            val repo = ScheduleRepository(fixture.api(), local = store, clock = clock)
+            val repo = scheduleRepository(fixture.api(), local = store, clock = clock)
             repo.session = account
             val own = repo.refreshSchedules(null).single()
             assertTrue(own.choice.id < 0)

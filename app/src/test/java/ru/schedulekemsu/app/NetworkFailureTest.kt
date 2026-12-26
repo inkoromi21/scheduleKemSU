@@ -62,7 +62,7 @@ internal class NetworkFailureTest : EiosApiTestSupport() {
     @Test
     fun longPausePreservesTheOriginalResponse() = runBlocking {
         var calls = 0
-        val repo = ScheduleRepository(testApi {
+        val repo = scheduleRepository(testApi {
             calls++
             Response(429, "{}", retryAfter = "3600")
         })

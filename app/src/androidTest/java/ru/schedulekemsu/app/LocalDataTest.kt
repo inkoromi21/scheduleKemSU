@@ -79,7 +79,7 @@ internal class LocalDataTest : StorageFixture() {
     private suspend fun restoreOffline(store: LocalData = accountStore()): RestoredLocalData {
         val api = EiosApi("test", "test", "https://offline.invalid/".toHttpUrl(), isOffline = { true })
         return try {
-            val repository = ScheduleRepository(api, local = store, restoreStoredSession = store::readSession)
+            val repository = scheduleRepository(api, local = store, restoreStoredSession = store::readSession)
             requireNotNull(repository.restoreLocalData())
         } finally {
             api.close()

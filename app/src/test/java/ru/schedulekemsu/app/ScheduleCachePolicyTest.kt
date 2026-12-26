@@ -25,7 +25,7 @@ internal class ScheduleCachePolicyTest : EiosApiTestSupport() {
     fun repositoryUsesInjectedClockAndPolicyForScheduleFreshness() {
         val clock = FakeNetworkClock(1_000_000L)
         val policy = NetworkPolicy(scheduleSyncInterval = 1.hours, relatedScheduleSyncInterval = 24.hours)
-        val repository = ScheduleRepository(testApi { error("No network expected") }, policy = policy, clock = clock)
+        val repository = scheduleRepository(testApi { error("No network expected") }, policy = policy, clock = clock)
         val personal = table(ScheduleKind.GROUP, personal = true, receivedAt = clock.epochMillis())
         val related = table(ScheduleKind.TEACHER, personal = false, receivedAt = clock.epochMillis())
 
@@ -42,7 +42,7 @@ internal class ScheduleCachePolicyTest : EiosApiTestSupport() {
     @Test
     fun missingScheduleDataAndMissingTimestampsRequireRefresh() {
         val clock = FakeNetworkClock(1_000_000L)
-        val repository = ScheduleRepository(testApi { error("No network expected") }, clock = clock)
+        val repository = scheduleRepository(testApi { error("No network expected") }, clock = clock)
         val personalWithoutTimestamp = table(ScheduleKind.GROUP, personal = true, receivedAt = null)
         val relatedWithoutTimestamp = table(ScheduleKind.TEACHER, personal = false, receivedAt = null)
 
@@ -55,7 +55,7 @@ internal class ScheduleCachePolicyTest : EiosApiTestSupport() {
     @Test
     fun reopeningUsesTtlOnlyForCoveredDaysAndLeavesGapsToDayLoader() {
         val clock = FakeNetworkClock(1_000_000L)
-        val repository = ScheduleRepository(testApi { error("Unexpected request") },
+        val repository = scheduleRepository(testApi { error("Unexpected request") },
             policy = NetworkPolicy(relatedScheduleSyncInterval = 24.hours), clock = clock)
         val monday = mondayOf(20801)
         val snapshot = table(ScheduleKind.TEACHER, false, clock.epochMillis()).snapshot.copy(

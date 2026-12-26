@@ -82,11 +82,11 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
             }
         }
         val clock = FakeNetworkClock(1_797_397_200_000L) // 16.12.2026, 12:00 в Кемерове
-        val original = ScheduleRepository(api, clock = clock)
+        val original = scheduleRepository(api, clock = clock)
         assertNull(original.login("test", "fixture"))
         val saved = original.confirm("test", "012345", "fixture")
         assertEquals(AccountType.STUDENT, saved.role)
-        val restored = ScheduleRepository(api, clock = clock)
+        val restored = scheduleRepository(api, clock = clock)
         restored.session = saved
         restored.restoreSession()
         val table = restored.refreshSchedules(null).single()
@@ -195,7 +195,7 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
     fun malformedGroupRefreshDoesNotTriggerRecoveryOrAutomaticReplay() = runBlocking {
         var calls = 0
         val today = kemerovoDay()
-        val repo = ScheduleRepository(testApi(browser = true) { request ->
+        val repo = scheduleRepository(testApi(browser = true) { request ->
             when (request.url.encodedPath) {
                 groupSchedule -> request.reply(200, if (++calls == 2) """{"groupName":"Test"}""" else groupMatrix)
                 calendar -> request.reply(200, currentDayInfo(today))
@@ -219,7 +219,7 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
     @Test
     fun failedLocalReadStillAllowsNetworkDayAndClearsVisitWarning() = runBlocking {
         val today = kemerovoDay()
-        val repo = ScheduleRepository(testApi(browser = true) { request ->
+        val repo = scheduleRepository(testApi(browser = true) { request ->
             when (request.url.encodedPath) {
                 groupSchedule -> request.reply(200, groupMatrix)
                 calendar -> request.reply(200, currentDayInfo(today))
@@ -252,7 +252,7 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
                 else -> error("Unexpected route ${request.url.encodedPath}")
             }
         }
-        val repo = ScheduleRepository(api)
+        val repo = scheduleRepository(api)
         repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
         val selected = mondayOf(today) + 21
         val table = repo.loadRequestedSchedule(
@@ -292,7 +292,7 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
                 else -> error("Unexpected route ${request.url.encodedPath}")
             }
         }
-        val repo = ScheduleRepository(api)
+        val repo = scheduleRepository(api)
         repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
         val selected = mondayOf(today) + 21
         val table = repo.loadRequestedSchedule(
@@ -327,7 +327,7 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
             requests++
             it.reply(200, "{}")
         }
-        val repo = ScheduleRepository(api)
+        val repo = scheduleRepository(api)
         repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
 
         val semester = repo.loadMissingSemester(
@@ -348,7 +348,7 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
         val release = CompletableDeferred<Unit>()
         val queries = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val today = kemerovoDay()
-        val repo = ScheduleRepository(testApi(browser = true) { request ->
+        val repo = scheduleRepository(testApi(browser = true) { request ->
             when (request.url.encodedPath) {
                 groupSchedule -> {
                     queries.add(request.url.encodedQuery)

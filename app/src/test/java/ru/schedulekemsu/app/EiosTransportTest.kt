@@ -89,7 +89,7 @@ internal class EiosTransportTest : EiosApiTestSupport() {
     fun onlySafeTimeoutsRepeatAndLongPausesPreserveHeaders() = runBlocking {
         for (status in listOf(408, 429, 500, 503, 599)) {
             var count = 0
-            val repo = ScheduleRepository(testApi {
+            val repo = scheduleRepository(testApi {
                 count++
                 Response(status, "{}", retryAfter = "0")
             })
@@ -100,7 +100,7 @@ internal class EiosTransportTest : EiosApiTestSupport() {
         }
         for (pause in listOf("11", "Thu, 01 Jan 2099 00:00:00 GMT")) {
             var count = 0
-            val repo = ScheduleRepository(testApi {
+            val repo = scheduleRepository(testApi {
                 count++
                 Response(429, "{}", retryAfter = pause)
             })
@@ -115,7 +115,7 @@ internal class EiosTransportTest : EiosApiTestSupport() {
     fun forbiddenAndMissingCatalogDoNotRetryOrRenew() = runBlocking {
         for (status in listOf(403, 404)) {
             var count = 0
-            val repo = ScheduleRepository(testApi {
+            val repo = scheduleRepository(testApi {
                 count++
                 it.reply(status, """{"message":"jwt expired"}""")
             })
@@ -131,7 +131,7 @@ internal class EiosTransportTest : EiosApiTestSupport() {
     @Test
     fun wrappedTlsFailureIsTerminalEvenOfflineAndTimeoutIsTransient() = runBlocking {
         var count = 0
-        val repo = ScheduleRepository(testApi(offline = true) {
+        val repo = scheduleRepository(testApi(offline = true) {
             count++
             throw IOException("connection", SSLHandshakeException("handshake"))
         })
@@ -151,7 +151,7 @@ internal class EiosTransportTest : EiosApiTestSupport() {
         withTimeout(5_000) {
             val started = CompletableDeferred<Unit>()
             var count = 0
-            val repo = ScheduleRepository(testApi {
+            val repo = scheduleRepository(testApi {
                 if (++count == 1) {
                     started.complete(Unit)
                     awaitCancellation()

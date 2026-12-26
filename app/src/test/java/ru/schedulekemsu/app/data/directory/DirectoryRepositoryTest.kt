@@ -1,0 +1,618 @@
+package ru.schedulekemsu.app.data.directory
+
+import java.net.SocketTimeoutException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.hours
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import ru.schedulekemsu.app.AccountType
+import ru.schedulekemsu.app.Catalog
+import ru.schedulekemsu.app.EiosApi
+import ru.schedulekemsu.app.EiosApiTestSupport
+import ru.schedulekemsu.app.EiosAuthFailure
+import ru.schedulekemsu.app.EiosAuthProblem
+import ru.schedulekemsu.app.EiosConnectionSecurityFailure
+import ru.schedulekemsu.app.EiosError
+import ru.schedulekemsu.app.EiosSessionManager
+import ru.schedulekemsu.app.EiosSessionUnavailable
+import ru.schedulekemsu.app.FakeNetworkClock
+import ru.schedulekemsu.app.NetworkCoordinator
+import ru.schedulekemsu.app.NetworkPolicy
+import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.ScheduleRepository as LegacyScheduleRepository
+import ru.schedulekemsu.app.Session
+import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.data.network.ScheduleRequestGate
+import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
+import ru.schedulekemsu.app.data.profile.ProfileRepository
+import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.reply
+
+internal class DirectoryRepositoryTest : EiosApiTestSupport() {
+  @Test
+  fun loadsAndReadsDirectoriesIncludingRoomsAndBrowserTeacherRoute() = runBlocking {
+    val mobilePaths = CopyOnWriteArrayList<String>()
+    val mobileApi = testApi { request ->
+      mobilePaths += request.url.encodedPath
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList" -> request.reply(
+          200,
+          """{"teacherList":[""" +
+            """{"prepId":10,"fio":"Петров П. П."},{"prepId":5,"fio":"Абрамов А. А."}]}""",
+        )
+
+        "/api/schedule/integration/scheduleAuditorList" -> request.reply(
+          200,
+          """{"auditorList":[""" +
+            """{"auditoryId":2,"auditoryName":"210","auditoryBuild":"Корпус 2"},""" +
+            """{"auditoryId":1,"auditoryName":"105","auditoryBuild":""}]}""",
+        )
+
+        else -> error("Unexpected mobile path: ${request.url.encodedPath}")
+      }
+    }
+    val mobile = createBundle(mobileApi)
+
+    assertTrue(mobile.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS))
+    val teachers = mobile.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER)
+    assertEquals(listOf("Абрамов А. А.", "Петров П. П."), teachers.map { it.choice.name })
+    assertEquals(teachers, mobile.facade.scheduleDirectory(ScheduleKind.TEACHER))
+    assertEquals(listOf("/api/schedule/integration/teacherList"), mobilePaths)
+
+    val rooms = mobile.directoryRepository.catalog(Catalog.ROOMS)
+    assertEquals(listOf("105", "210 · Корпус 2"), rooms.map { it.name })
+
+    val ownRejected = runCatching { mobile.directoryRepository.catalog(Catalog.OWN) }
+    assertTrue(ownRejected.exceptionOrNull() is IllegalArgumentException)
+
+    val browserPaths = CopyOnWriteArrayList<String>()
+    val browserApi = testApi(browser = true) { request ->
+      browserPaths += request.url.encodedPath
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList2" -> request.reply(
+          200,
+          """{"teacherList":[{"prepId":7,"fio":"Иванова И. И."}]}""",
+        )
+
+        else -> error("Unexpected browser path: ${request.url.encodedPath}")
+      }
+    }
+    val browserBundle = createBundle(browserApi, browser = true)
+    assertTrue(browserBundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS))
+    assertEquals(
+      listOf("Иванова И. И."),
+      browserBundle.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER)
+        .map { it.choice.name },
+    )
+    assertEquals(listOf("/api/schedule/integration/teacherList2"), browserPaths)
+  }
+
+  @Test
+  fun respects24HourTtlAndForceRefreshPolicy() = runBlocking {
+    val clock = FakeNetworkClock(1_000_000L)
+    val coordinator = NetworkCoordinator(clock = clock, jitter = { 0 })
+    val teacherCalls = AtomicInteger()
+    val api = testApi(coordinator = coordinator) { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList" -> {
+          val call = teacherCalls.incrementAndGet()
+          request.reply(
+            200,
+            """{"teacherList":[{"prepId":$call,"fio":"Преподаватель $call"}]}""",
+          )
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api, clock = clock)
+
+    assertTrue(bundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS))
+    assertEquals(1, teacherCalls.get())
+
+    clock.advanceBy(23.hours)
+    assertFalse(bundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS))
+    assertEquals(1, teacherCalls.get())
+
+    assertTrue(bundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS, force = true))
+    assertEquals(2, teacherCalls.get())
+
+    clock.advanceBy(24.hours)
+    assertTrue(bundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS))
+    assertEquals(3, teacherCalls.get())
+  }
+
+  @Test
+  fun timeoutInOneFacultyPreservesPartialGroupsAndRetriesOnlyMissingFaculty() = runBlocking {
+    val groupCalls = CopyOnWriteArrayList<Int>()
+    val failSecondFaculty = AtomicBoolean(true)
+    val firstGroupsNotifications = AtomicInteger()
+    val api = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/facultyList" -> request.reply(
+          200,
+          """{"result":[{"Id":1,"Faculty":"ИЦ"},""" +
+            """{"Id":2,"Faculty":"ИФ"},{"Id":3,"Faculty":"ИБ"}]}""",
+        )
+
+        "/api/schedule/integration/groupList" -> {
+          val facultyId = request.url.parameters["facultyId"]!!.toInt()
+          groupCalls += facultyId
+          if (facultyId == 2 && failSecondFaculty.get()) {
+            throw SocketTimeoutException("Faculty 2 timed out")
+          }
+          request.reply(
+            200,
+            """{"result":[{"Id":${facultyId * 10},"GroupName":"ГР-$facultyId"}]}""",
+          )
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api)
+
+    val failure = runCatching {
+      bundle.directoryRepository.loadScheduleDirectory(
+        catalog = Catalog.GROUPS,
+        onFirstGroups = { firstGroupsNotifications.incrementAndGet() },
+      )
+    }.exceptionOrNull()
+    assertTrue(failure is EiosError)
+    assertEquals(1, firstGroupsNotifications.get())
+
+    val partial = bundle.directoryRepository.partialGroups()
+    assertEquals(setOf(10, 30), partial.map { it.choice.id }.toSet())
+    assertEquals(setOf(10, 30), bundle.facade.partialGroups().map { it.choice.id }.toSet())
+    assertEquals(
+      setOf(10, 30),
+      bundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP)
+        .map { it.choice.id }
+        .toSet(),
+    )
+
+    // Retry should only re-fetch faculty 2 and complete the full snapshot.
+    val callsBeforeRetry = groupCalls.count { it == 2 }
+    failSecondFaculty.set(false)
+    assertTrue(bundle.directoryRepository.loadScheduleDirectory(Catalog.GROUPS))
+    assertEquals(1, groupCalls.count { it == 1 })
+    assertEquals(callsBeforeRetry + 1, groupCalls.count { it == 2 })
+    assertEquals(1, groupCalls.count { it == 3 })
+    assertTrue(bundle.directoryRepository.partialGroups().isEmpty())
+    assertEquals(
+      listOf("ГР-1", "ГР-2", "ГР-3"),
+      bundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).map { it.choice.name },
+    )
+    assertFalse(bundle.directoryRepository.loadScheduleDirectory(Catalog.GROUPS))
+  }
+
+  @Test
+  fun isolatesLocalFacultyErrorsWhileAbortingImmediatelyOnSecurityFailure() = runBlocking {
+    val localCalls = CopyOnWriteArrayList<Int>()
+    val localErrorApi = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/facultyList" -> request.reply(
+          200,
+          """{"result":[{"Id":1,"Faculty":"И-1"},""" +
+            """{"Id":2,"Faculty":"И-2"},{"Id":3,"Faculty":"И-3"}]}""",
+        )
+
+        "/api/schedule/integration/groupList" -> {
+          val facultyId = request.url.parameters["facultyId"]!!.toInt()
+          localCalls += facultyId
+          when (facultyId) {
+            1 -> request.reply(404, """{"error":"missing"}""")
+            2 -> request.reply(200, "{not-json")
+            else -> request.reply(200, """{"result":[{"Id":30,"GroupName":"ГР-3"}]}""")
+          }
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val localBundle = createBundle(localErrorApi)
+    val localFailure = runCatching {
+      localBundle.directoryRepository.loadScheduleDirectory(Catalog.GROUPS)
+    }.exceptionOrNull()
+    assertTrue(localFailure is EiosError)
+    assertEquals(setOf(1, 2, 3), localCalls.toSet())
+    assertEquals(listOf(30), localBundle.directoryRepository.partialGroups().map { it.choice.id })
+
+    val securityCalls = CopyOnWriteArrayList<Int>()
+    val securityApi = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/facultyList" -> request.reply(
+          200,
+          """{"result":[{"Id":1,"Faculty":"И-1"},""" +
+            """{"Id":2,"Faculty":"И-2"},{"Id":3,"Faculty":"И-3"}]}""",
+        )
+
+        "/api/schedule/integration/groupList" -> {
+          val facultyId = request.url.parameters["facultyId"]!!.toInt()
+          securityCalls += facultyId
+          if (facultyId == 1) {
+            throw EiosConnectionSecurityFailure(IllegalStateException("TLS mismatch"))
+          }
+          request.reply(
+            200,
+            """{"result":[{"Id":${facultyId * 10},"GroupName":"ГР-$facultyId"}]}""",
+          )
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val securityBundle = createBundle(securityApi)
+    val securityFailure = runCatching {
+      securityBundle.directoryRepository.loadScheduleDirectory(Catalog.GROUPS)
+    }.exceptionOrNull()
+    assertTrue(securityFailure is EiosConnectionSecurityFailure)
+    assertFalse(3 in securityCalls)
+  }
+
+  @Test
+  fun deduplicatesParallelDirectoryLoadsViaDirectoryLocksAndRequestGate() = runBlocking {
+    val teacherStarted = CompletableDeferred<Unit>()
+    val teacherRelease = CompletableDeferred<Unit>()
+    val teacherCalls = AtomicInteger()
+    val facultyStarted = CompletableDeferred<Unit>()
+    val facultyRelease = CompletableDeferred<Unit>()
+    val facultyCalls = AtomicInteger()
+    val api = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList" -> {
+          teacherCalls.incrementAndGet()
+          teacherStarted.complete(Unit)
+          teacherRelease.await()
+          request.reply(200, """{"teacherList":[{"prepId":1,"fio":"Соколов С. С."}]}""")
+        }
+
+        "/api/schedule/integration/facultyList" -> {
+          facultyCalls.incrementAndGet()
+          facultyStarted.complete(Unit)
+          facultyRelease.await()
+          request.reply(200, """{"result":[{"Id":1,"Faculty":"ИЦ"}]}""")
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api)
+
+    val loadResults = coroutineScope {
+      val first = async { bundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS) }
+      val second = async { bundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS) }
+      teacherStarted.await()
+      teacherRelease.complete(Unit)
+      awaitAll(first, second)
+    }
+    assertEquals(1, teacherCalls.get())
+    assertEquals(1, loadResults.count { it })
+    assertEquals(1, loadResults.count { !it })
+
+    val catalogResults = coroutineScope {
+      val first = async { bundle.directoryRepository.catalog(Catalog.FACULTIES) }
+      val second = async { bundle.directoryRepository.catalog(Catalog.FACULTIES) }
+      facultyStarted.await()
+      facultyRelease.complete(Unit)
+      awaitAll(first, second)
+    }
+    assertEquals(1, facultyCalls.get())
+    assertEquals(catalogResults[0], catalogResults[1])
+  }
+
+  @Test
+  fun clearsPendingGroupsAndCachesOnLogoutAndClearCachedData() = runBlocking {
+    val api = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/facultyList" -> request.reply(
+          200,
+          """{"result":[{"Id":1,"Faculty":"И-1"},{"Id":2,"Faculty":"И-2"}]}""",
+        )
+
+        "/api/schedule/integration/groupList" -> {
+          val facultyId = request.url.parameters["facultyId"]!!.toInt()
+          if (facultyId == 2) {
+            request.reply(200, "{}")
+          } else {
+            request.reply(200, """{"result":[{"Id":10,"GroupName":"ГР-1"}]}""")
+          }
+        }
+
+        "/api/schedule/integration/teacherList" -> request.reply(
+          200,
+          """{"teacherList":[{"prepId":1,"fio":"Кузнецов К. К."}]}""",
+        )
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api)
+
+    assertTrue(bundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS))
+    assertTrue(
+      runCatching {
+        bundle.directoryRepository.loadScheduleDirectory(Catalog.GROUPS)
+      }.isFailure,
+    )
+    assertEquals(1, bundle.directoryRepository.partialGroups().size)
+    assertEquals(1, bundle.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER).size)
+
+    bundle.facade.clearCachedData("student-1")
+    assertTrue(bundle.directoryRepository.partialGroups().isEmpty())
+    assertTrue(bundle.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER).isEmpty())
+    assertTrue(bundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).isEmpty())
+
+    // Reload partial state and verify logout also wipes pendingGroups and caches.
+    assertTrue(bundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS))
+    assertTrue(
+      runCatching {
+        bundle.directoryRepository.loadScheduleDirectory(Catalog.GROUPS)
+      }.isFailure,
+    )
+    assertEquals(1, bundle.directoryRepository.partialGroups().size)
+
+    bundle.authRepository.logout()
+    assertTrue(bundle.directoryRepository.partialGroups().isEmpty())
+    assertTrue(bundle.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER).isEmpty())
+    assertTrue(bundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).isEmpty())
+  }
+
+  @Test
+  fun rejectsStaleDirectoryResultsOnLogoutAccountSwitchSameLoginReloginAndCacheClear() =
+    runBlocking {
+      // Scenario 1: logout mid-load rejects stale result.
+      verifyStaleRejection { bundle ->
+        bundle.authRepository.logout()
+      }
+
+      // Scenario 2: account switch mid-load rejects stale result.
+      verifyStaleRejection { bundle ->
+        bundle.authRepository.session =
+          Session("student-2", "access-2", null, null, accountType = AccountType.STUDENT)
+      }
+
+      // Scenario 3: immediate re-login under the SAME login produces new sessionGeneration.
+      verifyStaleRejection { bundle ->
+        bundle.authRepository.session =
+          Session("student-1", "access-relogin", null, null, accountType = AccountType.STUDENT)
+      }
+
+      // Scenario 4: clearCachedData mid-load rejects stale result even for the same session.
+      verifyStaleRejection { bundle ->
+        bundle.facade.clearCachedData("student-1")
+      }
+    }
+
+  @Test
+  fun preservesOfflineDirectoryAccessWhileRejectingOfflineRefresh() = runBlocking {
+    var online = true
+    val api = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList" -> request.reply(
+          200,
+          """{"teacherList":[{"prepId":42,"fio":"Морозов М. М."}]}""",
+        )
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api)
+
+    assertTrue(
+      bundle.directoryRepository.loadScheduleDirectory(
+        catalog = Catalog.TEACHERS,
+        online = { online },
+      ),
+    )
+    online = false
+
+    // Offline read still serves already cached entries.
+    val cached = bundle.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER)
+    assertEquals(listOf("Морозов М. М."), cached.map { it.choice.name })
+
+    // Forced refresh offline fails cleanly with OFFLINE without wiping cached entries.
+    val error = runCatching {
+      bundle.directoryRepository.loadScheduleDirectory(
+        catalog = Catalog.TEACHERS,
+        force = true,
+        online = { online },
+      )
+    }.exceptionOrNull()
+    assertTrue(error is EiosAuthFailure)
+    assertEquals(EiosAuthProblem.OFFLINE, (error as EiosAuthFailure).problem)
+    assertEquals(
+      listOf("Морозов М. М."),
+      bundle.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER).map { it.choice.name },
+    )
+  }
+
+  @Test
+  fun respectsNetworkConcurrencyLimitAndServesDomainScheduleRepositoryWithoutFacade() =
+    runBlocking {
+      val policy = NetworkPolicy(maxConcurrentRequests = 2)
+      val clock = FakeNetworkClock(1_000_000L)
+      val coordinator = NetworkCoordinator(policy = policy, clock = clock, jitter = { 0 })
+      val active = AtomicInteger()
+      val peak = AtomicInteger()
+      val api = testApi(coordinator = coordinator) { request ->
+        when (request.url.encodedPath) {
+          "/api/schedule/integration/facultyList" -> request.reply(
+            200,
+            (1..6).joinToString(",", """{"result":[""", "]}") { id ->
+              """{"Id":$id,"Faculty":"И-$id"}"""
+            },
+          )
+
+          "/api/schedule/integration/groupList" -> {
+            val current = active.incrementAndGet()
+            peak.accumulateAndGet(current, ::maxOf)
+            try {
+              val id = request.url.parameters["facultyId"]!!.toInt()
+              request.reply(200, """{"result":[{"Id":$id,"GroupName":"Г-$id"}]}""")
+            } finally {
+              active.decrementAndGet()
+            }
+          }
+
+          "/api/schedule/integration/teacherList" -> request.reply(
+            200,
+            """{"teacherList":[{"prepId":77,"fio":"Волков В. В."}]}""",
+          )
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val bundle = createBundle(api, clock = clock, policy = policy)
+
+      assertTrue(bundle.directoryRepository.loadScheduleDirectory(Catalog.GROUPS))
+      assertTrue(
+        "Peak (${peak.get()}) exceeded limit (${policy.maxConcurrentRequests})",
+        peak.get() <= policy.maxConcurrentRequests,
+      )
+      assertEquals(6, bundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).size)
+
+      // Domain ScheduleRepository resolves teacher catalog directly through DirectoryRepository.
+      val directTeachers = bundle.directoryRepository.catalog(Catalog.TEACHERS)
+      assertEquals(listOf("Волков В. В."), directTeachers.map { it.name })
+      assertNotNull(bundle.scheduleRepository)
+    }
+
+  private suspend fun verifyStaleRejection(mutateMidLoad: suspend (TestBundle) -> Unit) {
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val api = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList" -> {
+          entered.complete(Unit)
+          release.await()
+          request.reply(200, """{"teacherList":[{"prepId":99,"fio":"Устаревший У. У."}]}""")
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api)
+
+    val result = coroutineScope {
+      val loadJob = async {
+        runCatching {
+          bundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS)
+        }.exceptionOrNull()
+      }
+      entered.await()
+      mutateMidLoad(bundle)
+      release.complete(Unit)
+      loadJob.await()
+    }
+    assertTrue(
+      "Expected EiosSessionUnavailable or CancellationException, got $result",
+      result is EiosSessionUnavailable || result is CancellationException,
+    )
+    assertTrue(bundle.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER).isEmpty())
+  }
+
+  private data class TestBundle(
+    val authRepository: AuthRepository,
+    val directoryRepository: DirectoryRepository,
+    val profileRepository: ProfileRepository,
+    val scheduleRepository: DomainScheduleRepository,
+    val facade: LegacyScheduleRepository,
+  )
+
+  private fun createBundle(
+    api: EiosApi,
+    clock: FakeNetworkClock = FakeNetworkClock(1_000_000L),
+    policy: NetworkPolicy = NetworkPolicy(),
+    browser: Boolean = false,
+  ): TestBundle {
+    val sessions = EiosSessionManager(api) {}
+    val authRepository = AuthRepository(sessions)
+    val authorizedClient = SessionAuthorizedClient(sessions)
+    val requestGate = ScheduleRequestGate(
+      authorizedClient = authorizedClient,
+      clock = clock,
+      browser = browser,
+    )
+    val directoryRepository = DirectoryRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      authorization = authRepository.authorization,
+      directoryPause = api::paused,
+      local = null,
+      policy = policy,
+      clock = clock,
+      browser = browser,
+    )
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      authorization = authRepository.authorization,
+      local = null,
+      policy = policy,
+      clock = clock,
+      browser = browser,
+    )
+    val scheduleRepository = DomainScheduleRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      local = null,
+      policy = policy,
+      clock = clock,
+      loadCatalog = { catalog ->
+        if (catalog == Catalog.OWN) {
+          profileRepository.loadOwnGroups()
+        } else {
+          directoryRepository.catalog(catalog)
+        }
+      },
+      readOwnGroups = profileRepository::currentOwnGroups,
+    )
+    authRepository.addSessionChangeListener(requestGate::onSessionChanged)
+    authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    val facade = LegacyScheduleRepository(
+      api = api,
+      authRepository = authRepository,
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      scheduleRepository = scheduleRepository,
+      profileRepository = profileRepository,
+      directoryRepository = directoryRepository,
+    )
+    authRepository.session = Session(
+      login = "student-1",
+      access = "access-1",
+      refresh = "refresh-1",
+      teacherName = null,
+      accountType = AccountType.STUDENT,
+      cookies = if (browser) {
+        listOf(
+          "accessToken=access-1; Path=/; Secure; HttpOnly",
+          "refreshToken=refresh-1; Path=/; Secure; HttpOnly",
+        )
+      } else {
+        emptyList()
+      },
+    )
+    return TestBundle(
+      authRepository = authRepository,
+      directoryRepository = directoryRepository,
+      profileRepository = profileRepository,
+      scheduleRepository = scheduleRepository,
+      facade = facade,
+    )
+  }
+}

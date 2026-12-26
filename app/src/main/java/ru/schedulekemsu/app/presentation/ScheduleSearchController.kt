@@ -23,6 +23,7 @@ import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.ScheduleRepository
+import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
 import ru.schedulekemsu.app.ui.state.ScheduleSection
 import ru.schedulekemsu.app.ui.state.ScreenState
@@ -35,7 +36,9 @@ internal class ScheduleSearchController(
     private val network: NetworkCoordinator,
     private val accountContext: () -> CoroutineContext,
     private val online: () -> Boolean,
-    private val readLocal: suspend (ScheduleKind) -> List<ScheduleDirectoryEntry> = repository::scheduleDirectory
+  private val readLocal: suspend (ScheduleKind) -> List<ScheduleDirectoryEntry> =
+    repository.directoryRepository::scheduleDirectory,
+  private val directoryRepository: DirectoryRepository = repository.directoryRepository,
 ) {
     private class DirectoryRequest(val job: Job, val work: NetworkWork, val background: Boolean) {
         var waiter: Job? = null
@@ -182,13 +185,15 @@ internal class ScheduleSearchController(
                     if (!account.matchesScheduleAccount(repository.session) ||
                         !online() || repository.authorization.value.phase.waitsForUser) return
                     val hadEntries = !screen.value.directories[catalog].isNullOrEmpty()
-                    val updated = repository.loadScheduleDirectory(
-                        catalog = catalog,
-                        onFirstGroups = { if (!hadEntries) publishLocal() },
-                        force = force,
-                        online = online
-                    )
-                    if (!updated) return
+          val updated = directoryRepository.loadScheduleDirectory(
+            catalog = catalog,
+            onFirstGroups = { if (!hadEntries) publishLocal() },
+            force = force,
+            online = online,
+          )
+          if (!updated) {
+            return
+          }
                     publishLocal()
                     publish { it.copy(directoryErrors = it.directoryErrors - catalog) }
                     synchronized(this@ScheduleSearchController) {
@@ -218,11 +223,14 @@ internal class ScheduleSearchController(
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
                 if (catalog == Catalog.GROUPS && error.cause is java.net.SocketTimeoutException) publish { state ->
-                    val partial = repository.partialGroups()
-                    if (partial.isEmpty()) state else {
-                        val rows = (partial + state.directories[catalog].orEmpty()).distinctBy { it.choice.id }
-                        state.copy(directories = state.directories + (catalog to rows))
-                    }
+          val partial = directoryRepository.partialGroups()
+          if (partial.isEmpty()) {
+            state
+          } else {
+            val rows = (partial + state.directories[catalog].orEmpty())
+              .distinctBy { entry -> entry.choice.id }
+            state.copy(directories = state.directories + (catalog to rows))
+          }
                 }
                 synchronized(this@ScheduleSearchController) {
                     if (directoryRequests[catalog]?.job === job && account.matchesScheduleAccount(repository.session)) {

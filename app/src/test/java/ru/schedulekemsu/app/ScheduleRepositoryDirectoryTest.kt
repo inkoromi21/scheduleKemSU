@@ -33,7 +33,7 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
     }
 
     private fun repository(handler: suspend (Request) -> Response) =
-        ScheduleRepository(testApi(coordinator = network, responder = handler), clock = clock)
+        scheduleRepository(testApi(coordinator = network, responder = handler), clock = clock)
             .also { it.session = account }
 
     private fun CoroutineScope.search(repo: ScheduleRepository) =

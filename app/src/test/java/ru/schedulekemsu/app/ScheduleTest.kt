@@ -1145,7 +1145,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
             respond(request)
         }
         val clock = TestTimeSource()
-        val repo = ScheduleRepository(
+        val repo = scheduleRepository(
             api,
             authClock = clock,
             saveSession = { savedSessions.add(it) }

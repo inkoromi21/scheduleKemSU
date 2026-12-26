@@ -160,7 +160,7 @@ internal class SessionRefreshTest : EiosApiTestSupport() {
                 if (it.url.encodedPath == refreshPath) Response(status, "{}", retryAfter = "3600", date = date)
                 else it.reply(401, expiredReply)
             }
-            val repo = ScheduleRepository(api, saveSession = { fail("Unexpected persistence") })
+            val repo = scheduleRepository(api, saveSession = { fail("Unexpected persistence") })
             val original = session("old")
             repo.session = original
             repeat(3) {
@@ -189,7 +189,7 @@ internal class SessionRefreshTest : EiosApiTestSupport() {
                 if (body == null) throw SocketTimeoutException()
                 Response(200, body, setCookies = listOf("sid=discard; Path=/"), date = date)
             }
-            val repo = ScheduleRepository(api, saveSession = { fail("Unexpected persistence") })
+            val repo = scheduleRepository(api, saveSession = { fail("Unexpected persistence") })
             val original = session().withCookies(listOf("sid=original; Path=/"))
             repo.session = original
             val error = runCatching { repo.catalog(Catalog.FACULTIES) }.exceptionOrNull() as EiosRefreshFailure

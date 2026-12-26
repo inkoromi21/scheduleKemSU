@@ -1,0 +1,496 @@
+package ru.schedulekemsu.app.data.schedule
+
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.hours
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import ru.schedulekemsu.app.AccountType
+import ru.schedulekemsu.app.Catalog
+import ru.schedulekemsu.app.Choice
+import ru.schedulekemsu.app.EiosApi
+import ru.schedulekemsu.app.EiosApiTestSupport
+import ru.schedulekemsu.app.EiosSessionManager
+import ru.schedulekemsu.app.FakeNetworkClock
+import ru.schedulekemsu.app.NetworkCoordinator
+import ru.schedulekemsu.app.NetworkOperation
+import ru.schedulekemsu.app.NetworkPolicy
+import ru.schedulekemsu.app.NetworkPriority
+import ru.schedulekemsu.app.NetworkWork
+import ru.schedulekemsu.app.ScheduleCalendarData
+import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.ScheduleRepository as LegacyScheduleRepository
+import ru.schedulekemsu.app.Session
+import ru.schedulekemsu.app.TimeTable
+import ru.schedulekemsu.app.Week
+import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.data.directory.DirectoryRepository
+import ru.schedulekemsu.app.data.network.ScheduleRequestGate
+import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
+import ru.schedulekemsu.app.data.profile.ProfileRepository
+import ru.schedulekemsu.app.reply
+
+internal class ScheduleRepositoryTest : EiosApiTestSupport() {
+  @Test
+  fun facadeDelegatesScheduleOperationsWithoutExtraNetworkRequests() = runBlocking {
+    val paths = CopyOnWriteArrayList<String>()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi { request ->
+      paths += request.url.encodedPath
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/currentDayInfo" -> request.reply(200, CURRENT_DAY_INFO)
+        "/api/schedule/integration/weekList" -> request.reply(200, WEEK_LIST)
+        "/api/schedule/integration/getGroupSheduleTable" -> request.reply(200, GROUP_RESPONSE)
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api, clock = clock)
+    val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+
+    assertTrue(bundle.scheduleRepository.supportsPerWeekDownload)
+    assertTrue(bundle.facade.supportsPerWeekDownload)
+
+    val loaded = bundle.facade.loadRequestedSchedule(group, knownPersonal = true)
+    assertEquals(group, loaded.choice)
+    assertTrue(loaded.snapshot.personal)
+    assertEquals(1, loaded.days.size)
+    assertEquals(
+      listOf(
+        "/api/schedule/integration/currentDayInfo",
+        "/api/schedule/integration/weekList",
+        "/api/schedule/integration/getGroupSheduleTable",
+      ),
+      paths,
+    )
+
+    // Subsequent universityCalendar uses the cached in-memory calendar on the same day.
+    val calendar = bundle.facade.universityCalendar()
+    assertEquals(201, calendar.currentWeekId)
+    assertEquals(3, paths.size)
+
+    assertTrue(bundle.facade.isPersonalScheduleFresh(listOf(loaded)))
+    assertFalse(bundle.facade.shouldRefreshPersonalSchedule(listOf(loaded)))
+    clock.advanceBy(2.hours)
+    assertFalse(bundle.facade.isPersonalScheduleFresh(listOf(loaded)))
+    assertTrue(bundle.facade.shouldRefreshPersonalSchedule(listOf(loaded)))
+  }
+
+  @Test
+  fun tokenRefreshDuringAuthorizedScheduleLoadPreservesSessionAndSucceeds() = runBlocking {
+    val paths = CopyOnWriteArrayList<String>()
+    val api = testApi { request ->
+      paths += request.url.encodedPath
+      when (request.url.encodedPath) {
+        "/api/refresh-token" -> request.reply(200, REFRESHED_TOKENS)
+        "/api/schedule/integration/currentDayInfo" -> request.reply(200, CURRENT_DAY_INFO)
+        "/api/schedule/integration/prepSheduleTable" -> request.reply(200, TEACHER_RESPONSE)
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api)
+    bundle.authRepository.session = Session(
+      login = "student-refresh",
+      access = EXPIRED_JWT,
+      refresh = "valid-refresh",
+      teacherName = null,
+      password = "saved-password",
+      accountType = AccountType.STUDENT,
+    )
+    val beforeIdentity = checkNotNull(bundle.authRepository.account.value)
+    val teacher = Choice(77, "Иванов И. И.", ScheduleKind.TEACHER)
+
+    val loaded = bundle.scheduleRepository.loadRequestedSchedule(teacher, knownPersonal = false)
+
+    assertEquals(teacher, loaded.choice)
+    assertEquals(1, loaded.days.size)
+    assertEquals("refreshed-access", bundle.authRepository.session?.access)
+    assertEquals(
+      beforeIdentity.sessionGeneration,
+      bundle.authRepository.account.value?.sessionGeneration,
+    )
+    assertTrue("/api/refresh-token" in paths)
+  }
+
+  @Test
+  fun logoutDuringInFlightLoadCancelsRequestAndClearsCalendarCache() = runBlocking {
+    withTimeout(5_000L) {
+      val started = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val calendarHits = AtomicInteger()
+      val api = testApi { request ->
+        when (request.url.encodedPath) {
+          "/api/schedule/integration/currentDayInfo" -> {
+            calendarHits.incrementAndGet()
+            request.reply(200, CURRENT_DAY_INFO)
+          }
+
+          "/api/schedule/integration/weekList" -> request.reply(200, WEEK_LIST)
+
+          "/api/schedule/integration/prepSheduleTable" -> {
+            started.complete(Unit)
+            release.await()
+            request.reply(200, TEACHER_RESPONSE)
+          }
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val bundle = createBundle(api)
+      val calendar = bundle.scheduleRepository.universityCalendar()
+      assertEquals(201, calendar.currentWeekId)
+      assertEquals(1, calendarHits.get())
+
+      val teacher = Choice(12, "Петров П. П.", ScheduleKind.TEACHER)
+      val inFlight = async(start = CoroutineStart.UNDISPATCHED) {
+        runCatching { bundle.scheduleRepository.load(teacher, calendar = calendar) }
+      }
+      started.await()
+
+      bundle.authRepository.logout()
+      release.complete(Unit)
+
+      assertTrue(inFlight.await().exceptionOrNull() is CancellationException)
+
+      // Re-login after logout must re-fetch calendar instead of reusing previous session cache.
+      bundle.authRepository.session = testSession("student-1", "access-after-logout")
+      bundle.scheduleRepository.universityCalendar()
+      assertEquals(2, calendarHits.get())
+    }
+  }
+
+  @Test
+  fun accountSwitchAndSameLoginReloginIsolateStateAndRejectStaleSave() = runBlocking {
+    val api = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/currentDayInfo" -> request.reply(200, CURRENT_DAY_INFO)
+        "/api/schedule/integration/prepSheduleTable" -> request.reply(200, TEACHER_RESPONSE)
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api)
+    val teacher = Choice(55, "Сидоров С. С.", ScheduleKind.TEACHER)
+    val loaded = bundle.scheduleRepository.loadRequestedSchedule(teacher, knownPersonal = false)
+    val firstIdentity = checkNotNull(bundle.authorizedClient.currentAccount())
+
+    // Switch to another user and verify stale stillCurrent guard blocks saving.
+    bundle.authRepository.session = testSession("student-2", "access-b")
+    val secondIdentity = checkNotNull(bundle.authorizedClient.currentAccount())
+    assertNotEquals(firstIdentity.sessionGeneration, secondIdentity.sessionGeneration)
+
+    val blockedByAccount = bundle.scheduleRepository.saveSchedules(
+      fresh = listOf(loaded),
+      stillCurrent = { bundle.authorizedClient.isSameAccount(firstIdentity) },
+    )
+    assertTrue(blockedByAccount.isEmpty())
+
+    // Immediate re-login under the SAME login advances sessionGeneration and still blocks old write.
+    bundle.authRepository.session = testSession("student-2", "access-b-relogin")
+    val reloginIdentity = checkNotNull(bundle.authorizedClient.currentAccount())
+    assertNotEquals(secondIdentity.sessionGeneration, reloginIdentity.sessionGeneration)
+
+    val blockedByRelogin = bundle.scheduleRepository.saveSchedules(
+      fresh = listOf(loaded),
+      stillCurrent = { bundle.authorizedClient.isSameAccount(secondIdentity) },
+    )
+    assertTrue(blockedByRelogin.isEmpty())
+
+    // Cache clear guard (canWrite = false) blocks stale writes even for the active session.
+    val blockedByCacheClear = bundle.scheduleRepository.saveSchedules(
+      fresh = listOf(loaded),
+      stillCurrent = { bundle.authorizedClient.isSameAccount(reloginIdentity) },
+      canWrite = { false },
+    )
+    assertTrue(blockedByCacheClear.isEmpty())
+
+    // Active session with valid guards saves/returns the updated table.
+    val accepted = bundle.scheduleRepository.saveSchedules(
+      fresh = listOf(loaded),
+      stillCurrent = { bundle.authorizedClient.isSameAccount(reloginIdentity) },
+      canWrite = { true },
+    )
+    assertEquals(1, accepted.size)
+  }
+
+  @Test
+  fun browserModeDisablesPerWeekDownloadAndLoadsSingleWeekGroupSchedule() = runBlocking {
+    val paths = CopyOnWriteArrayList<String>()
+    val api = testApi(browser = true) { request ->
+      paths += request.url.encodedPath
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/groupSchedule" -> request.reply(200, BROWSER_GROUP_RESPONSE)
+        "/api/schedule/integration/currentDayInfo" -> request.reply(200, CURRENT_DAY_INFO)
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api, browser = true)
+    val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+
+    assertFalse(bundle.scheduleRepository.supportsPerWeekDownload)
+    assertFalse(bundle.facade.supportsPerWeekDownload)
+
+    val missing = bundle.scheduleRepository.loadMissingSemester(group, cached = null)
+    assertTrue(missing.tables.isEmpty())
+    assertFalse(missing.complete)
+    assertTrue(paths.isEmpty())
+
+    val loaded = bundle.scheduleRepository.loadRequestedSchedule(group, knownPersonal = false)
+    assertEquals("ПИ-251", loaded.choice.name)
+    assertEquals(1, loaded.days.size)
+    assertEquals(
+      listOf(
+        "/api/schedule/integration/groupSchedule",
+        "/api/schedule/integration/currentDayInfo",
+      ),
+      paths,
+    )
+  }
+
+  @Test
+  fun offlineReadsAndRoomScheduleStubPreserveExistingContracts() = runBlocking {
+    val capturedQueries = CopyOnWriteArrayList<String>()
+    val api = testApi { request ->
+      capturedQueries += "${request.url.encodedPath}?${request.url.encodedQuery}"
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/currentDayInfo" -> request.reply(200, CURRENT_DAY_INFO)
+        "/api/schedule/integration/auditorSchedule" -> request.reply(200, ROOM_RESPONSE)
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api)
+    val room = Choice(305, "305 ауд.", ScheduleKind.ROOM)
+
+    val loadedRoom = bundle.scheduleRepository.loadRequestedSchedule(room, knownPersonal = false)
+    assertEquals(room, loadedRoom.choice)
+    assertEquals(2, loadedRoom.days.size)
+    assertTrue("/api/schedule/integration/auditorSchedule?auditoryId=305" in capturedQueries)
+
+    // Offline local reads preserve existing cached tables when local storage has no newer copy.
+    val merged = bundle.scheduleRepository.mergeLocalSchedules(
+      existing = listOf(loadedRoom),
+      choices = { listOf(room) },
+    )
+    assertEquals(listOf(loadedRoom), merged)
+    assertNull(bundle.scheduleRepository.readOpenedSchedule(room, listOf(loadedRoom)))
+    val calendar = bundle.scheduleRepository.readLocalAcademicCalendar()
+    assertNull(calendar.period)
+    assertTrue(calendar.observedWeeks.isEmpty())
+  }
+
+  @Test
+  fun preservesSharedNetworkCoordinatorConcurrencyLimits() = runBlocking {
+    withTimeout(5_000L) {
+      val active = AtomicInteger()
+      val peak = AtomicInteger()
+      val twoEntered = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val coordinator = NetworkCoordinator(
+        policy = NetworkPolicy(maxConcurrentRequests = 2, maxBackgroundRequests = 1),
+      )
+      val api = testApi(coordinator = coordinator) { request ->
+        when (request.url.encodedPath) {
+          "/api/schedule/integration/currentDayInfo" -> request.reply(200, CURRENT_DAY_INFO)
+
+          "/api/schedule/integration/prepSheduleTable" -> {
+            val running = active.incrementAndGet()
+            peak.accumulateAndGet(running, Math::max)
+            if (running == 2) {
+              twoEntered.complete(Unit)
+            }
+            try {
+              release.await()
+            } finally {
+              active.decrementAndGet()
+            }
+            request.reply(200, TEACHER_RESPONSE)
+          }
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val bundle = createBundle(api)
+
+      // Launch 3 distinct teacher loads concurrently under a coordinator capped at 2 calls.
+      val fixedCalendar = ScheduleCalendarData(
+        day = 20_800,
+        week = 1,
+        parity = Week.ODD,
+        weekIds = mapOf(1 to 201),
+        firstWeekId = 201,
+      )
+      val first = async(start = CoroutineStart.UNDISPATCHED) {
+        withContext(NetworkWork(NetworkPriority.INTERACTIVE, NetworkOperation.TEACHER_SCHEDULE)) {
+          bundle.scheduleRepository.load(
+            choice = Choice(11, "Преподаватель 11", ScheduleKind.TEACHER),
+            calendar = fixedCalendar,
+          )
+        }
+      }
+      val second = async(start = CoroutineStart.UNDISPATCHED) {
+        withContext(NetworkWork(NetworkPriority.INTERACTIVE, NetworkOperation.TEACHER_SCHEDULE)) {
+          bundle.scheduleRepository.load(
+            choice = Choice(12, "Преподаватель 12", ScheduleKind.TEACHER),
+            calendar = fixedCalendar,
+          )
+        }
+      }
+      val third = async(start = CoroutineStart.UNDISPATCHED) {
+        withContext(NetworkWork(NetworkPriority.PREFETCH, NetworkOperation.TEACHER_SCHEDULE)) {
+          bundle.scheduleRepository.load(
+            choice = Choice(13, "Преподаватель 13", ScheduleKind.TEACHER),
+            calendar = fixedCalendar,
+          )
+        }
+      }
+
+      twoEntered.await()
+      assertEquals(2, active.get())
+      release.complete(Unit)
+
+      val results: List<TimeTable> = listOf(first.await(), second.await(), third.await())
+      assertEquals(3, results.size)
+      assertEquals(2, peak.get())
+    }
+  }
+
+  private data class TestBundle(
+    val authRepository: AuthRepository,
+    val authorizedClient: SessionAuthorizedClient,
+    val requestGate: ScheduleRequestGate,
+    val scheduleRepository: ScheduleRepository,
+    val facade: LegacyScheduleRepository,
+  )
+
+  private fun createBundle(
+    api: EiosApi,
+    browser: Boolean = false,
+    clock: FakeNetworkClock = FakeNetworkClock(FIXED_NOW_MILLIS),
+    policy: NetworkPolicy = NetworkPolicy(
+      scheduleSyncInterval = 1.hours,
+      relatedScheduleSyncInterval = 24.hours,
+    ),
+  ): TestBundle {
+    val manager = EiosSessionManager(api) {}
+    val authRepository = AuthRepository(manager)
+    val authorizedClient = SessionAuthorizedClient(manager)
+    val requestGate = ScheduleRequestGate(
+      authorizedClient = authorizedClient,
+      clock = clock,
+      browser = browser,
+    )
+    val directoryRepository = DirectoryRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      authorization = authRepository.authorization,
+      directoryPause = api::paused,
+      policy = policy,
+      clock = clock,
+      browser = browser,
+    )
+    lateinit var scheduleRepository: ScheduleRepository
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      authorization = authRepository.authorization,
+      policy = policy,
+      clock = clock,
+      browser = browser,
+      onSemesterChanged = { scheduleRepository.invalidateSemesterCalendar() },
+    )
+    scheduleRepository = ScheduleRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      policy = policy,
+      clock = clock,
+      loadCatalog = { catalog ->
+        if (catalog == Catalog.OWN) {
+          profileRepository.loadOwnGroups()
+        } else {
+          directoryRepository.catalog(catalog)
+        }
+      },
+      readOwnGroups = profileRepository::currentOwnGroups,
+    )
+    val facade = LegacyScheduleRepository(
+      api = api,
+      authRepository = authRepository,
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      scheduleRepository = scheduleRepository,
+      profileRepository = profileRepository,
+      directoryRepository = directoryRepository,
+    )
+    authRepository.addSessionChangeListener(requestGate::onSessionChanged)
+    authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    authRepository.session = testSession("student-1", "access-1", browser = browser)
+    return TestBundle(authRepository, authorizedClient, requestGate, scheduleRepository, facade)
+  }
+
+  private fun testSession(login: String, access: String, browser: Boolean = false): Session =
+    Session(
+      login = login,
+      access = access,
+      refresh = "refresh-$access",
+      teacherName = null,
+      password = "secret-$login",
+      accountType = AccountType.STUDENT,
+      cookies = if (browser) {
+        listOf(
+          "accessToken=$access; Path=/; Secure; HttpOnly",
+          "refreshToken=refresh-$access; Path=/; Secure; HttpOnly",
+        )
+      } else {
+        emptyList()
+      },
+    )
+
+  private companion object {
+    const val FIXED_NOW_MILLIS = 1_796_363_400_000L
+    const val EXPIRED_JWT = "e30.eyJleHAiOjF9.signature"
+    const val REFRESHED_TOKENS =
+      """{"accessToken":"refreshed-access","refreshToken":"refreshed-refresh"}"""
+    const val CURRENT_DAY_INFO =
+      """{"success":true,"currentDay":{"weekNum":1,"weekType":"нечетная"}}"""
+    const val WEEK_LIST = """{"success":true,"result":[{"Id":201,"Num":1}]}"""
+    const val GROUP_RESPONSE =
+      """{"success":true,"result":{""" +
+        """"WeekList":[{"DayNum":1,"DayName":"Понедельник"}],""" +
+        """"CoupleList":[{"Num":1,"Description":"08:30–10:00"}],""" +
+        """"Table":{"weekDay1":{"coupleAll1":[{"DiscName":"Математика","AuditoryName":"105"}],""" +
+        """"coupleOdd1":[],"coupleEven1":[]}}}}"""
+    const val TEACHER_RESPONSE =
+      """{"success":true,"result":{"prepScheduleTable":[{""" +
+        """"weekDay":{"DayNum":1,"DayName":"Понедельник"},""" +
+        """"ceilList":[{"couple":{"Num":1,"Description":"08:30–10:00"},""" +
+        """"ceil":{"uneven":[{"discName":"Информатика","groupName":"ПИ-251",""" +
+        """"startWeekNum":1,"endWeekNum":16}],"even":[]}}]}]}}"""
+    const val BROWSER_GROUP_RESPONSE =
+      """{"success":true,"groupName":"ПИ-251","weekTypeList":[],""" +
+        """"weekDayList":[{"DayNum":1,"DayName":"Понедельник"}],""" +
+        """"coupleList":[{"Num":1,"Description":"08:30–10:00"}],""" +
+        """"table":[[{"coupleAll":[{"DiscName":"Алгебра","PrepName":"Иванов",""" +
+        """"AuditoryName":"201","lessonType":"Лекция","minWeekNum":1,"maxWeekNum":16}],""" +
+        """"coupleEven":[],"coupleOdd":[]}]]}"""
+    const val ROOM_RESPONSE =
+      """{"success":true,""" +
+        """"weekDayList":[{"DayNum":2,"DayName":"Вторник"},""" +
+        """{"DayNum":1,"DayName":"Понедельник"}],""" +
+        """"coupleList":[{"Num":2,"Description":"10:10–11:40"},""" +
+        """{"Num":1,"Description":"08:30–10:00"}],""" +
+        """"table":[[{"coupleAll":[{"discName":"Математика"}],"coupleEven":[]},{}],""" +
+        """[{"coupleAll":null},{"coupleOdd":[{"discName":"Физика","groupName":"ПИ-251",""" +
+        """"startWeekNum":1,"endWeekNum":16}]}]]}"""
+  }
+}

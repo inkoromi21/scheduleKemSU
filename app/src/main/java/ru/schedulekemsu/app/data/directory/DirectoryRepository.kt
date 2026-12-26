@@ -1,0 +1,379 @@
+package ru.schedulekemsu.app.data.directory
+
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
+import ru.schedulekemsu.app.CacheFreshness
+import ru.schedulekemsu.app.Catalog
+import ru.schedulekemsu.app.CatalogEntry
+import ru.schedulekemsu.app.Choice
+import ru.schedulekemsu.app.EiosAuthFailure
+import ru.schedulekemsu.app.EiosAuthProblem
+import ru.schedulekemsu.app.EiosAuthState
+import ru.schedulekemsu.app.EiosConnectionSecurityFailure
+import ru.schedulekemsu.app.EiosError
+import ru.schedulekemsu.app.EiosInvalidResponse
+import ru.schedulekemsu.app.EiosRecoveryCodeRequired
+import ru.schedulekemsu.app.EiosRefreshFailure
+import ru.schedulekemsu.app.EiosSessionUnavailable
+import ru.schedulekemsu.app.EiosTransientFailure
+import ru.schedulekemsu.app.LocalData
+import ru.schedulekemsu.app.NetworkClock
+import ru.schedulekemsu.app.NetworkFailure
+import ru.schedulekemsu.app.NetworkFailureKind
+import ru.schedulekemsu.app.NetworkPaused
+import ru.schedulekemsu.app.NetworkPolicy
+import ru.schedulekemsu.app.ScheduleDirectoryEntry
+import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.SystemNetworkClock
+import ru.schedulekemsu.app.TimeTable
+import ru.schedulekemsu.app.data.auth.SessionChangeEvent
+import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
+import ru.schedulekemsu.app.data.network.ScheduleRequestGate
+import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.number
+import ru.schedulekemsu.app.objects
+import ru.schedulekemsu.app.requiredText
+import ru.schedulekemsu.app.text
+
+/**
+ * Owns shared university directories (faculties, groups, teachers, and future rooms),
+ * batched partial group loading, freshness TTL policies, in-memory fallback caches,
+ * and local participant lookup without leaking Android platform APIs.
+ */
+internal class DirectoryRepository(
+  private val authorizedClient: EiosAuthorizedClient,
+  private val requestGate: ScheduleRequestGate,
+  private val authorization: StateFlow<EiosAuthState>,
+  private val directoryPause: () -> NetworkPaused? = { null },
+  private val local: LocalData? = null,
+  private val policy: NetworkPolicy = NetworkPolicy(),
+  private val clock: NetworkClock = SystemNetworkClock,
+  private val browser: Boolean = false,
+  private val diagnosticLog: (String) -> Unit = {},
+) {
+  private data class FacultyPart(val entries: List<ScheduleDirectoryEntry>, val savedAt: Long)
+
+  private data class LoadGuard(
+    val requestEpoch: Any,
+    val cacheEpoch: Any,
+    val account: AccountIdentity,
+  )
+
+  private val freshness = CacheFreshness(policy)
+  private val memoryUpdatedAt = ConcurrentHashMap<Catalog, Long>()
+  private val pendingGroups = ConcurrentHashMap<Int, FacultyPart>()
+  private val directoryLocks = mapOf(Catalog.GROUPS to Mutex(), Catalog.TEACHERS to Mutex())
+  private val directoryCache = ConcurrentHashMap<ScheduleKind, List<ScheduleDirectoryEntry>>()
+
+  @Volatile
+  private var cacheEpoch: Any = Any()
+
+  fun onSessionChanged(event: SessionChangeEvent) {
+    if (event == SessionChangeEvent.SESSION_REPLACED || event == SessionChangeEvent.LOGGED_OUT) {
+      clearMemoryCache()
+    }
+  }
+
+  fun clearMemoryCache() {
+    synchronized(directoryCache) {
+      cacheEpoch = Any()
+      directoryCache.clear()
+      memoryUpdatedAt.clear()
+      pendingGroups.clear()
+    }
+  }
+
+  suspend fun scheduleDirectory(kind: ScheduleKind): List<ScheduleDirectoryEntry> {
+    val account = authorizedClient.currentAccount() ?: return emptyList()
+    val entries = local?.scheduleDirectory(kind) ?: directoryCache[kind].orEmpty()
+    return entries.takeIf { authorizedClient.isSameAccount(account) }.orEmpty()
+  }
+
+  suspend fun relatedSchedules(
+    name: String,
+    kind: ScheduleKind,
+    known: List<TimeTable>,
+  ): List<Choice> {
+    val account = authorizedClient.currentAccount() ?: return emptyList()
+    val matches = local?.relatedSchedules(name, kind, known).orEmpty()
+    return matches.takeIf { authorizedClient.isSameAccount(account) }.orEmpty()
+  }
+
+  // A deadline may interrupt a batch after a sibling has already committed its rows.
+  fun partialGroups(): List<ScheduleDirectoryEntry> =
+    pendingGroups.values.flatMap { part -> part.entries }
+
+  suspend fun loadScheduleDirectory(
+    catalog: Catalog,
+    onFirstGroups: suspend () -> Unit = {},
+    force: Boolean = false,
+    online: () -> Boolean = { true },
+  ): Boolean {
+    val lock = directoryLocks[catalog] ?: return false
+    val initialEpoch = requestGate.currentEpoch()
+    val initialCacheEpoch = cacheEpoch
+    val initialAccount = authorizedClient.currentAccount() ?: throw EiosSessionUnavailable()
+    val guard = LoadGuard(initialEpoch, initialCacheEpoch, initialAccount)
+    return lock.withLock {
+      loadLockedDirectory(catalog, guard, onFirstGroups, force, online)
+    }
+  }
+
+  suspend fun catalog(catalog: Catalog, faculty: Int? = null): List<Choice> =
+    withContext(Dispatchers.IO) {
+      require(catalog != Catalog.OWN) { "Catalog.OWN is owned by ProfileRepository." }
+      val requestEpoch = requestGate.currentEpoch()
+      val requestCacheEpoch = cacheEpoch
+      val requestAccount = authorizedClient.currentAccount()
+      val query = if (faculty == null) emptyMap() else mapOf("facultyId" to faculty)
+      val method = if (browser && catalog == Catalog.TEACHERS) "teacherList2" else catalog.method
+      val items = requestGate.read(method, query).objects(catalog.list)
+      if (browser) {
+        diagnosticLog("CATALOG $method count=${items.size}")
+      }
+      val entries = items.map { item ->
+        val label = item.requiredText(catalog.label)
+        val building = if (catalog == Catalog.ROOMS) item.text("auditoryBuild") else null
+        val name = if (building.isNullOrBlank()) label else "$label · $building"
+        CatalogEntry(
+          Choice(item.number(catalog.id), name, catalog.kind),
+          item.text("specName"),
+          item.text("learnForm"),
+        )
+      }
+      if (requestEpoch !== requestGate.currentEpoch() ||
+        requestCacheEpoch !== cacheEpoch ||
+        (requestAccount != null && !authorizedClient.isSameAccount(requestAccount))
+      ) {
+        throw EiosSessionUnavailable()
+      }
+      local?.saveUniversityCatalog(catalog, faculty, entries)
+      entries.map(CatalogEntry::choice).sortedBy(Choice::name)
+    }
+
+  private suspend fun loadLockedDirectory(
+    catalog: Catalog,
+    guard: LoadGuard,
+    onFirstGroups: suspend () -> Unit,
+    force: Boolean,
+    online: () -> Boolean,
+  ): Boolean {
+    val savedAt = if (local == null) memoryUpdatedAt[catalog] else local.directoryUpdatedAt(catalog)
+    val incomplete = catalog == Catalog.GROUPS && pendingGroups.isNotEmpty()
+    if (!force && !incomplete && freshness.directory(savedAt, clock.epochMillis())) {
+      logDirectoryCount("CATALOG_CACHED", catalog)
+      return false
+    }
+    checkRequestAllowed(guard, online)
+    val entries = when (catalog) {
+      Catalog.TEACHERS -> catalog(Catalog.TEACHERS).map { choice -> ScheduleDirectoryEntry(choice) }
+      Catalog.GROUPS -> loadGroups(guard, online, onFirstGroups)
+      else -> return false
+    }
+    checkOwner(guard)
+    commitCompletedDirectory(catalog, guard, entries)
+    logDirectoryCount("CATALOG_COMPLETE", catalog)
+    return true
+  }
+
+  private suspend fun commitCompletedDirectory(
+    catalog: Catalog,
+    guard: LoadGuard,
+    entries: List<ScheduleDirectoryEntry>,
+  ) {
+    val completedAt = clock.epochMillis()
+    if (local != null) {
+      local.completeDirectory(
+        catalog,
+        entries.mapTo(mutableSetOf()) { entry -> entry.choice.id },
+        completedAt,
+      )
+      if (catalog == Catalog.GROUPS) {
+        synchronized(directoryCache) {
+          if (cacheEpoch === guard.cacheEpoch) {
+            pendingGroups.clear()
+          }
+        }
+      }
+      return
+    }
+    synchronized(directoryCache) {
+      if (cacheEpoch !== guard.cacheEpoch ||
+        guard.requestEpoch !== requestGate.currentEpoch() ||
+        !authorizedClient.isSameAccount(guard.account)
+      ) {
+        throw EiosSessionUnavailable()
+      }
+      directoryCache[requireNotNull(catalog.kind)] = entries
+      memoryUpdatedAt[catalog] = completedAt
+      if (catalog == Catalog.GROUPS) {
+        pendingGroups.clear()
+      }
+    }
+  }
+
+  private suspend fun loadGroups(
+    guard: LoadGuard,
+    online: () -> Boolean,
+    onFirstGroups: suspend () -> Unit,
+  ): List<ScheduleDirectoryEntry> {
+    val faculties = catalog(Catalog.FACULTIES).distinctBy(Choice::id)
+    val now = clock.epochMillis()
+    val missing = faculties.filterNot { faculty ->
+      freshness.directory(pendingGroups[faculty.id]?.savedAt, now)
+    }
+    var failure: EiosError? = null
+    var published = false
+    val batchSize = minOf(MAX_GROUP_BATCH_SIZE, policy.maxConcurrentRequests)
+    // Avoid queuing a third faculty behind a request that may deny access.
+    for (batch in missing.chunked(batchSize)) {
+      checkRequestAllowed(guard, online)
+      val errors = fetchFacultyBatch(batch, guard, online)
+      failure = collectBatchFailures(failure, errors)
+      val hasBatchEntries = batch.any { faculty ->
+        pendingGroups[faculty.id]?.entries?.isNotEmpty() == true
+      }
+      if (!published && hasBatchEntries) {
+        published = true
+        onFirstGroups()
+      }
+    }
+    if (failure != null) {
+      throw failure
+    }
+    return faculties
+      .flatMap { faculty ->
+        pendingGroups.getValue(faculty.id).entries.map { entry ->
+          entry.copy(faculty = faculty.name)
+        }
+      }
+      .distinctBy { entry -> entry.choice.id }
+      .sortedBy { entry -> entry.choice.name }
+  }
+
+  private suspend fun fetchFacultyBatch(
+    batch: List<Choice>,
+    guard: LoadGuard,
+    online: () -> Boolean,
+  ): List<Exception> = coroutineScope {
+    batch.map { faculty ->
+      async {
+        fetchSingleFaculty(faculty, guard, online)
+      }
+    }.awaitAll().filterNotNull()
+  }
+
+  private suspend fun fetchSingleFaculty(
+    faculty: Choice,
+    guard: LoadGuard,
+    online: () -> Boolean,
+  ): Exception? {
+    checkRequestAllowed(guard, online)
+    val groups = try {
+      catalog(Catalog.GROUPS, faculty.id)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (error: Exception) {
+      if (!error.isLocalDirectoryFailure()) {
+        throw error
+      }
+      return error
+    }
+    checkOwner(guard)
+    val rows = groups.map { group -> ScheduleDirectoryEntry(group, faculty = faculty.name) }
+    synchronized(directoryCache) {
+      if (cacheEpoch !== guard.cacheEpoch ||
+        guard.requestEpoch !== requestGate.currentEpoch() ||
+        !authorizedClient.isSameAccount(guard.account)
+      ) {
+        throw EiosSessionUnavailable()
+      }
+      pendingGroups[faculty.id] = FacultyPart(rows, clock.epochMillis())
+      if (local == null) {
+        val old = directoryCache[ScheduleKind.GROUP].orEmpty()
+        directoryCache[ScheduleKind.GROUP] = (rows + old).distinctBy { entry -> entry.choice.id }
+      }
+    }
+    return null
+  }
+
+  private fun collectBatchFailures(existing: EiosError?, errors: List<Exception>): EiosError? {
+    var accumulated = existing
+    for (error in errors) {
+      if (accumulated == null) {
+        accumulated = EiosError("Не удалось загрузить группы всех институтов.").also { wrapper ->
+          wrapper.initCause(error)
+        }
+      } else {
+        accumulated.addSuppressed(error)
+      }
+    }
+    return accumulated
+  }
+
+  private suspend fun checkOwner(guard: LoadGuard) {
+    currentCoroutineContext().ensureActive()
+    if (guard.requestEpoch !== requestGate.currentEpoch() ||
+      guard.cacheEpoch !== cacheEpoch ||
+      !authorizedClient.isSameAccount(guard.account)
+    ) {
+      throw EiosSessionUnavailable()
+    }
+  }
+
+  private suspend fun checkRequestAllowed(guard: LoadGuard, online: () -> Boolean) {
+    checkOwner(guard)
+    if (!online()) {
+      throw EiosAuthFailure(EiosAuthProblem.OFFLINE)
+    }
+    if (authorization.value.phase.waitsForUser) {
+      throw EiosRecoveryCodeRequired()
+    }
+    directoryPause()?.let { paused -> throw paused }
+  }
+
+  private fun Exception.isLocalDirectoryFailure(): Boolean {
+    if (this is NetworkPaused || this is EiosRefreshFailure || directoryPause() != null) {
+      return false
+    }
+    if (this is SerializationException || (this is EiosInvalidResponse && http == null)) {
+      return true
+    }
+    if (this !is EiosError || this is EiosConnectionSecurityFailure) {
+      return false
+    }
+    if (this is EiosSessionUnavailable && this !is EiosTransientFailure) {
+      return false
+    }
+    val status = http?.status
+      ?: return NetworkFailure.classify(this).kind == NetworkFailureKind.TIMEOUT
+    return status in HTTP_OK_RANGE ||
+      status in RECOVERABLE_HTTP_STATUSES ||
+      status in HTTP_SERVER_ERROR_RANGE
+  }
+
+  private suspend fun logDirectoryCount(tag: String, catalog: Catalog) {
+    val count = catalog.kind?.let { kind ->
+      local?.scheduleDirectory(kind)?.size ?: directoryCache[kind]?.size ?: 0
+    } ?: 0
+    diagnosticLog("$tag $catalog count=$count")
+  }
+
+  private companion object {
+    const val MAX_GROUP_BATCH_SIZE = 3
+    val HTTP_OK_RANGE = 200..299
+    val HTTP_SERVER_ERROR_RANGE = 500..599
+    val RECOVERABLE_HTTP_STATUSES = setOf(400, 404, 408, 422)
+  }
+}

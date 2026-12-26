@@ -41,7 +41,7 @@ internal class DirectoryStorageTest : StorageFixture() {
         try {
             val store = accountStore()
             store.saveSession(account)
-            val repo = ScheduleRepository(fixture.api(), local = store, clock = clock)
+            val repo = scheduleRepository(fixture.api(), local = store, clock = clock)
             repo.session = account
             assertTrue(store.scheduleDirectory(ScheduleKind.GROUP).isEmpty())
             assertTrue(repo.loadScheduleDirectory(Catalog.TEACHERS))
@@ -60,7 +60,7 @@ internal class DirectoryStorageTest : StorageFixture() {
             suspend fun ids() = reopened.scheduleDirectory(ScheduleKind.GROUP).map { it.choice.id }.toSet()
             assertEquals(setOf(11, 12, 21), ids())
             round.incrementAndGet()
-            val next = ScheduleRepository(fixture.api(), local = reopened, clock = clock)
+            val next = scheduleRepository(fixture.api(), local = reopened, clock = clock)
             next.session = account
             assertTrue(next.loadScheduleDirectory(Catalog.GROUPS))
             assertEquals(setOf(12), ids())
