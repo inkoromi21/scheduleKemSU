@@ -19,27 +19,13 @@ import ru.schedulekemsu.app.ui.design.AppThemeMode
 import ru.schedulekemsu.app.ui.schedule.ScheduleSearchCategory
 
 internal data class AppUiState(
-    val ready: Boolean,
-    val hasSession: Boolean,
-    val logoutPending: Boolean,
-    val preparingSchedule: Boolean,
-    val authStorageUnavailable: Boolean
-)
-
-internal data class AuthUiState(
-    val ready: Boolean,
-    val busy: Boolean,
-    val login: String,
-    val pendingLogin: String?,
-    val hasSession: Boolean,
-    val authStorageUnavailable: Boolean,
-    val message: String?,
-    val authorization: EiosAuthState,
-    val recoveryDialogVisible: Boolean,
-    val passwordDialogVisible: Boolean,
-    val logoutPending: Boolean,
-    val codeError: String?,
-    val codeExpired: Boolean
+  val ready: Boolean,
+  val hasSession: Boolean,
+  val logoutPending: Boolean,
+  val preparingSchedule: Boolean,
+  val authStorageUnavailable: Boolean,
+  val sessionBusy: Boolean = false,
+  val sessionMessage: String? = null,
 )
 
 internal data class ScheduleUiState(
@@ -159,27 +145,13 @@ internal data class CacheSettingsUiState(
 )
 
 internal fun ScreenState.toAppUiState() = AppUiState(
-    ready = ready,
-    hasSession = hasSession,
-    logoutPending = logoutPending,
-    preparingSchedule = preparingSchedule,
-    authStorageUnavailable = authStorageUnavailable
-)
-
-internal fun ScreenState.toAuthUiState() = AuthUiState(
-    ready = ready,
-    busy = busy,
-    login = login,
-    pendingLogin = pendingLogin,
-    hasSession = hasSession,
-    authStorageUnavailable = authStorageUnavailable,
-    message = message,
-    authorization = authorization,
-    recoveryDialogVisible = recoveryDialogVisible,
-    passwordDialogVisible = passwordDialogVisible,
-    logoutPending = logoutPending,
-    codeError = codeError,
-    codeExpired = codeExpired
+  ready = ready,
+  hasSession = hasSession,
+  logoutPending = logoutPending,
+  preparingSchedule = preparingSchedule,
+  authStorageUnavailable = authStorageUnavailable,
+  sessionBusy = busy,
+  sessionMessage = message,
 )
 
 internal fun ScreenState.toScheduleUiState() = ScheduleUiState(

@@ -32,6 +32,7 @@ import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.data.settings.InMemoryAppearanceStore
 import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.domain.model.AppThemeMode
+import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.reply
 
 internal class AppContainerTest : EiosApiTestSupport() {
@@ -153,6 +154,17 @@ internal class AppContainerTest : EiosApiTestSupport() {
           container.scheduleViewModelFactory.create(DummyViewModel::class.java)
         }.exceptionOrNull()
         assertTrue(unsupported is IllegalArgumentException)
+
+        val authViewModel = container.authViewModelFactory.create(AuthViewModel::class.java)
+        assertNotNull(authViewModel)
+        assertEquals(
+          container.authRepository.authorization.value,
+          authViewModel.uiState.value.authorization,
+        )
+        val unsupportedAuth = runCatching {
+          container.authViewModelFactory.create(DummyViewModel::class.java)
+        }.exceptionOrNull()
+        assertTrue(unsupportedAuth is IllegalArgumentException)
       } finally {
         container.close()
       }

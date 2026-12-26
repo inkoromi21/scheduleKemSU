@@ -45,6 +45,7 @@ import ru.schedulekemsu.app.data.settings.InMemoryAppearanceStore
 import ru.schedulekemsu.app.data.settings.LocalDataSettingsStorage
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.settings.SettingsStorage
+import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 
 /**
  * Single process-level composition root creating and wiring shared infrastructure
@@ -166,6 +167,29 @@ internal class AppContainer internal constructor(
   val accountStorageContext: CoroutineContext
     get() = localData?.accountContext ?: EmptyCoroutineContext
 
+  val authViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <Model : ViewModel> create(modelClass: Class<Model>): Model {
+      require(modelClass.isAssignableFrom(AuthViewModel::class.java)) {
+        "Unsupported ViewModel class: ${modelClass.name}"
+      }
+      val injectedScope = viewModelScopeFactory?.invoke()
+      val viewModel = if (injectedScope != null) {
+        AuthViewModel(
+          authRepository = authRepository,
+          networkStatus = networkStatus,
+          coroutineScope = injectedScope,
+        )
+      } else {
+        AuthViewModel(
+          authRepository = authRepository,
+          networkStatus = networkStatus,
+        )
+      }
+      return viewModel as Model
+    }
+  }
+
   val scheduleViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -176,6 +200,7 @@ internal class AppContainer internal constructor(
       val viewModel = if (injectedScope != null) {
         ScheduleViewModel(
           repository = legacyRepository,
+          authRepository = authRepository,
           directoryRepository = directoryRepository,
           profileRepository = profileRepository,
           settingsRepository = settingsRepository,
@@ -189,6 +214,7 @@ internal class AppContainer internal constructor(
       } else {
         ScheduleViewModel(
           repository = legacyRepository,
+          authRepository = authRepository,
           directoryRepository = directoryRepository,
           profileRepository = profileRepository,
           settingsRepository = settingsRepository,

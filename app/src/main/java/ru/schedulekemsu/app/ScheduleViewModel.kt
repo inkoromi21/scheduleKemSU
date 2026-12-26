@@ -11,8 +11,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -22,11 +25,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.presentation.ProfileController
 import ru.schedulekemsu.app.presentation.ScheduleSearchController
 import ru.schedulekemsu.app.ui.design.AppThemeMode
@@ -39,7 +44,6 @@ import ru.schedulekemsu.app.ui.state.ScheduleVisit
 import ru.schedulekemsu.app.ui.state.ScreenState
 import ru.schedulekemsu.app.ui.state.scheduleHistoryForVisit
 import ru.schedulekemsu.app.ui.state.toAppUiState
-import ru.schedulekemsu.app.ui.state.toAuthUiState
 import ru.schedulekemsu.app.ui.state.toCacheSettingsUiState
 import ru.schedulekemsu.app.ui.state.toProfileUiState
 import ru.schedulekemsu.app.ui.state.toScheduleUiState
@@ -53,6 +57,7 @@ import ru.schedulekemsu.app.ui.state.withScheduleFailure
 
 internal class ScheduleViewModel(
   private val repository: ScheduleRepository,
+  private val authRepository: AuthRepository,
   private val directoryRepository: DirectoryRepository,
   private val profileRepository: ProfileRepository,
   private val settingsRepository: SettingsRepository,
@@ -64,17 +69,17 @@ internal class ScheduleViewModel(
   coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) : ViewModel(coroutineScope) {
     private val screen = MutableStateFlow(ScreenState())
+  private val recoveryRequestEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+  val recoveryRequests: SharedFlow<Unit> = recoveryRequestEvents.asSharedFlow()
   private val composedState = combine(
     screen,
-    repository.authorization,
+    authRepository.authorization,
     settingsRepository.theme,
   ) { current, authorization, theme ->
         current.copy(authorization = authorization, themeMode = theme)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, screen.value)
     val appState = composedState.map(ScreenState::toAppUiState).distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toAppUiState())
-    val authState = composedState.map(ScreenState::toAuthUiState).distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toAuthUiState())
     val scheduleState = composedState.map(ScreenState::toScheduleUiState).distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toScheduleUiState())
     val searchState = composedState.map(ScreenState::toSearchUiState).distinctUntilChanged()
@@ -98,7 +103,7 @@ internal class ScheduleViewModel(
         }
     }
 
-    private var pendingPassword: String? = null
+  private var lastHandledSessionGeneration: Long? = null
     private var interruptedScheduleRequest: (suspend () -> Unit)? = null
     private val operations = Mutex()
     private val scheduleStorage = Mutex()
@@ -154,17 +159,35 @@ internal class ScheduleViewModel(
     init {
         profileController.observeProfileStudies()
         viewModelScope.launch {
-            restoration.join()
-            var wasWaiting = repository.authorization.value.phase.waitsForUser
-            repository.authorization.map { it.phase.waitsForUser }.distinctUntilChanged().collect { waitsForUser ->
-                if (wasWaiting && !waitsForUser && connections.value.online) {
-                    scheduleSearch.refreshVisibleDirectories()
-                }
-                wasWaiting = waitsForUser
-                if (!waitsForUser && screen.value.section == ScheduleSection.PROFILE && connections.value.online) {
-                    profileController.refreshProfile(immediate = true)
-                }
-            }
+      restoration.join()
+      var wasWaiting = authRepository.state.value.authorization.phase.waitsForUser
+      authRepository.state.collect { sessionState ->
+        val account = sessionState.account
+        val waitsForUser = sessionState.authorization.phase.waitsForUser
+        if (account != null && account.sessionGeneration != lastHandledSessionGeneration) {
+          lastHandledSessionGeneration = account.sessionGeneration
+          wasWaiting = waitsForUser
+          if (!screen.value.logoutPending) {
+            onSessionEstablished(account)
+          }
+          return@collect
+        }
+        if (account == null) {
+          lastHandledSessionGeneration = null
+          wasWaiting = waitsForUser
+          return@collect
+        }
+        if (wasWaiting && !waitsForUser) {
+          onSessionRecovered()
+        }
+        wasWaiting = waitsForUser
+        if (!waitsForUser &&
+          screen.value.section == ScheduleSection.PROFILE &&
+          connections.value.online
+        ) {
+          profileController.refreshProfile(immediate = true)
+        }
+      }
         }
         viewModelScope.launch {
             restoration.join()
@@ -217,28 +240,64 @@ internal class ScheduleViewModel(
         } catch (_: Exception) {
             message = "Не удалось восстановить сохранённые данные."
         }
-        val account = repository.session
-        if (account == null && screen.value.hasSession) resetAccountLoadingOperations()
-        val cachedProfile = repository.cachedProfile()
-        screen.update {
-            it.withAccount(account).copy(
-                ready = true, hasSession = account != null, offline = !connections.value.online,
-                authStorageUnavailable = storageUnavailable, message = message,
-                academicPeriod = cachedAcademicPeriod, savedSubgroups = savedSubgroups,
-                observedWeeks = observedWeeks, profile = cachedProfile
-            )
-                .withSavedSchedules(cachedSchedules)
-                .let { restored ->
-                    restored.copy(preparingSchedule = restored.hasSession && restored.personalSchedules.isEmpty())
-                }
+    val account = authRepository.session
+    lastHandledSessionGeneration = authRepository.currentAccount()?.sessionGeneration
+    if (account == null && screen.value.hasSession) {
+      resetAccountLoadingOperations()
+    }
+    val cachedProfile = repository.cachedProfile()
+    screen.update {
+      it.withAccount(account).copy(
+        ready = true,
+        hasSession = account != null,
+        offline = !connections.value.online,
+        authStorageUnavailable = storageUnavailable,
+        message = message,
+        academicPeriod = cachedAcademicPeriod,
+        savedSubgroups = savedSubgroups,
+        observedWeeks = observedWeeks,
+        profile = cachedProfile,
+      )
+        .withSavedSchedules(cachedSchedules)
+        .let { restored ->
+          restored.copy(
+            preparingSchedule = restored.hasSession && restored.personalSchedules.isEmpty(),
+          )
         }
     }
+  }
 
-    fun retrySessionRestore() = runOperation {
-        restoreStoredSession()
-        synchronizeInBackground()
-        profileController.refreshProfile()
+  fun retrySessionRestore() {
+    if (!screen.value.ready || screen.value.cacheClearing || screen.value.busy ||
+      screen.value.logoutPending
+    ) {
+      return
     }
+    screen.update { it.copy(busy = true, message = null) }
+    accountOperation = viewModelScope.launch {
+      try {
+        operations.withLock {
+          restoreStoredSession()
+          synchronizeInBackground()
+          profileController.refreshProfile()
+        }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } finally {
+        screen.update { if (it.logoutPending) it else it.copy(busy = false) }
+      }
+    }
+  }
+
+  fun showRecoveryNotice(warning: String) {
+    screen.update { current ->
+      if (!current.hasSession || current.logoutPending || current.section != ScheduleSection.OWN) {
+        current
+      } else {
+        current.copy(message = warning)
+      }
+    }
+  }
 
     fun onScreenStarted() {
         if (screenStarted) return
@@ -565,220 +624,95 @@ internal class ScheduleViewModel(
         } else emptyList()
     }
 
-    fun setLogin(login: String) = screen.update { it.copy(login = login) }
+  private fun canRefreshSchedule(state: ScreenState): Boolean =
+    state.hasSession && state.section == ScheduleSection.OWN && !state.scheduleSearchVisible &&
+      !state.busy && !state.cacheClearing && !state.logoutPending && connections.value.online
 
-    fun login(password: String) {
-        val current = screen.value
-        val login = current.login.trim()
-        if (current.hasSession || current.authStorageUnavailable || current.pendingLogin != null ||
-            login.isEmpty() || password.isEmpty()
-        ) return
-        runOperation {
-            val session = repository.login(login, password)
-            if (session == null) {
-                pendingPassword = password
-                screen.update { it.copy(pendingLogin = login, codeError = null, codeExpired = false) }
-            } else {
-                finishLogin(session)
-            }
-        }
+  private fun restoreSessionForRefresh(resume: suspend () -> Unit): Boolean {
+    val auth = authRepository.authorization.value
+    if (!auth.phase.waitsForUser) {
+      return false
     }
-
-    fun confirm(code: String) {
-        val login = screen.value.pendingLogin ?: return
-        val password = pendingPassword ?: return
-        val trimmed = code.trim()
-        if (trimmed.isEmpty() || screen.value.codeExpired) return
-        runCodeOperation {
-            val session = try {
-                repository.confirm(login, trimmed, password)
-            } catch (error: AuthStorageUnavailable) {
-                clearPendingLogin()
-                throw error
-            }
-            finishLogin(session)
-        }
+    val current = screen.value
+    if (!canRefreshSchedule(current)) {
+      return true
     }
-
-    fun confirmRecovery(code: String) {
-        val trimmed = code.trim()
-        if (!screen.value.recoveryDialogVisible || screen.value.codeExpired || trimmed.isEmpty() ||
-            repository.authorization.value.phase != EiosAuthPhase.CODE_REQUIRED
-        ) return
-        runCodeOperation {
-            finishRecovery(repository.confirmRecovery(trimmed))
-        }
+    val owner = authRepository.session ?: return true
+    interruptedScheduleRequest = {
+      val latest = screen.value
+      if (owner.matchesScheduleAccount(authRepository.session) &&
+        latest.section == current.section &&
+        latest.scheduleVisit?.id == current.scheduleVisit?.id &&
+        latest.refreshableSchedule?.key == current.refreshableSchedule?.key
+      ) {
+        resume()
+      }
     }
+    recoveryRequestEvents.tryEmit(Unit)
+    return true
+  }
 
-    fun resendCode() {
-        if (repository.authorization.value.resendSecondsRemaining > 0) return
-        val login = screen.value.pendingLogin ?: return
-        val password = pendingPassword ?: return
-        runCodeOperation {
-            val session = repository.login(login, password)
-            if (session != null) finishLogin(session)
-            else screen.update { it.copy(codeExpired = false) }
-        }
+  private suspend fun onSessionRecovered() {
+    val session = authRepository.session ?: return
+    if (screen.value.logoutPending) {
+      return
     }
-
-    fun requestRecoveryCode() {
-        val authorization = repository.authorization.value
-        if (!screen.value.recoveryDialogVisible || authorization.phase != EiosAuthPhase.CODE_REQUIRED ||
-            authorization.resendSecondsRemaining > 0
-        ) return
-        runCodeOperation { sendRecoveryCode() }
-    }
-
-    private suspend fun sendRecoveryCode() {
-        val session = try {
-            repository.requestRecoveryCode()
-        } catch (error: EiosAuthFailure) {
-            if (repository.authorization.value.phase != EiosAuthPhase.PASSWORD_REQUIRED) throw error
-            openPasswordDialog()
-            return
-        }
-        if (session == null) requireRecoveryCode() else finishRecovery(session)
-    }
-
-    private fun requireRecoveryCode() = screen.update {
-        it.copy(
-            recoveryDialogVisible = true, passwordDialogVisible = false,
-            codeError = null, codeExpired = false
-        )
-    }
-
-    fun closeRecoveryDialog() = screen.update {
-        if (it.busy) it else it.copy(recoveryDialogVisible = false)
-    }
-
-    private fun canRefreshSchedule(state: ScreenState): Boolean =
-        state.hasSession && state.section == ScheduleSection.OWN && !state.scheduleSearchVisible &&
-            !state.busy && !state.cacheClearing && !state.logoutPending && connections.value.online
-
-    private fun restoreSessionForRefresh(resume: suspend () -> Unit): Boolean {
-        val auth = repository.authorization.value
-        if (!auth.phase.waitsForUser) return false
-        val current = screen.value
-        if (!canRefreshSchedule(current) || current.recoveryDialogVisible || current.passwordDialogVisible) return true
-        val owner = repository.session ?: return true
-        interruptedScheduleRequest = {
-            val latest = screen.value
-            if (owner.matchesScheduleAccount(repository.session) && latest.section == current.section &&
-                latest.scheduleVisit?.id == current.scheduleVisit?.id &&
-                latest.refreshableSchedule?.key == current.refreshableSchedule?.key
-            ) resume()
-        }
-        when (auth.phase) {
-            EiosAuthPhase.CODE_REQUIRED -> screen.update { it.copy(recoveryDialogVisible = true, message = null) }
-            EiosAuthPhase.PASSWORD_REQUIRED -> openPasswordDialog()
-            EiosAuthPhase.RECOVERY_REQUIRED -> runOperation {
-                try {
-                    sendRecoveryCode()
-                } catch (error: EiosAuthFailure) {
-                    val warning = error.authNotice()
-                    screen.update {
-                        if (!owner.matchesScheduleAccount(repository.session) || it.logoutPending ||
-                            it.scheduleVisit?.id != current.scheduleVisit?.id || it.section != current.section ||
-                            it.refreshableSchedule?.key != current.refreshableSchedule?.key
-                        ) it else it.copy(message = warning)
-                    }
-                }
-            }
-            else -> Unit
-        }
-        return true
-    }
-
-    private fun openPasswordDialog() = screen.update {
-        if (repository.authorization.value.phase == EiosAuthPhase.PASSWORD_REQUIRED) {
-            it.copy(passwordDialogVisible = true, recoveryDialogVisible = false, message = null)
-        } else it
-    }
-
-    fun closePasswordDialog() = screen.update {
-        if (it.busy) it else it.copy(passwordDialogVisible = false, message = null)
-    }
-
-    fun submitNewPassword(password: String) {
-        if (password.isEmpty() || !screen.value.passwordDialogVisible) return
-        runOperation {
-            val session = repository.replacePassword(password)
-            if (session == null) requireRecoveryCode() else finishRecovery(session)
-        }
-    }
-
-    private suspend fun finishRecovery(session: Session) {
-        if (!screen.value.hasSameAccount(session)) {
-            if (!screen.value.resolvesStudent(session)) resetAccountLoadingOperations()
-            screen.update { it.withAccount(session) }
-        }
-        screen.update {
-            it.copy(
-                recoveryDialogVisible = false, passwordDialogVisible = false, message = null,
-                codeError = null, codeExpired = false
-            )
-                .withAccount(session)
-        }
-        val resume = interruptedScheduleRequest
-        interruptedScheduleRequest = null
-        if (resume != null) resume() else {
-            synchronizeInBackground()
-            profileController.refreshProfile()
-        }
-    }
-
-    private fun runCodeOperation(action: suspend () -> Unit) = runOperation {
-        screen.update { it.copy(codeError = null) }
-        try {
-            action()
-        } catch (error: EiosAuthFailure) {
-            if (error.problem == EiosAuthProblem.CODE_EXPIRED) screen.update { it.copy(codeExpired = true) }
-            screen.update { it.copy(codeError = error.authNotice()) }
-        } catch (error: AuthStorageUnavailable) {
-            if (screen.value.pendingLogin != null || screen.value.recoveryDialogVisible) {
-                screen.update { it.copy(codeError = error.message) }
-            } else throw error
-        } catch (error: EiosError) {
-            if (error is EiosRecoveryCodeRequired) throw error
-            if (screen.value.pendingLogin != null || screen.value.recoveryDialogVisible) {
-                screen.update { it.copy(codeError = error.authNotice()) }
-            } else throw error
-        }
-    }
-
-    fun cancelCode() = runOperation {
-        repository.cancelLogin()
-        clearPendingLogin()
-    }
-
-    private fun clearPendingLogin() {
-        pendingPassword = null
-        screen.update { it.copy(pendingLogin = null, message = null, codeError = null, codeExpired = false) }
-    }
-
-    private suspend fun finishLogin(session: Session) {
+    if (!screen.value.hasSameAccount(session)) {
+      if (!screen.value.resolvesStudent(session)) {
         resetAccountLoadingOperations()
-        pendingPassword = null
-        repository.discardCachedProfile()
-        val savedSubgroups = try {
-      settingsRepository.selectedSubgroups()
-        } catch (_: AuthStorageUnavailable) {
-            emptyMap()
-        }
-        screen.update {
-            it.copy(
-                hasSession = true, preparingSchedule = true, login = "", pendingLogin = null, section = ScheduleSection.OWN,
-                message = null, codeError = null, codeExpired = false,
-                profile = null, profileStudies = null, profileStudiesLoading = false,
-                profileLoading = false, profileCacheReading = false, pendingProfileParts = emptySet(),
-                profileMessage = null, profileRetryable = false,
-                savedSubgroups = savedSubgroups
-            )
-                .withAccount(session)
-                .withSavedSchedules(cachedSchedules)
-        }
-        networkTriggers.onLogin()
+      }
+      screen.update { it.withAccount(session) }
     }
+    screen.update { it.copy(message = null).withAccount(session) }
+    if (connections.value.online) {
+      scheduleSearch.refreshVisibleDirectories()
+    }
+    val resume = interruptedScheduleRequest
+    interruptedScheduleRequest = null
+    if (resume != null) {
+      resume()
+    } else {
+      synchronizeInBackground()
+      profileController.refreshProfile()
+    }
+  }
+
+  private suspend fun onSessionEstablished(account: AccountIdentity) {
+    resetAccountLoadingOperations()
+    repository.discardCachedProfile()
+    val savedSubgroups = try {
+      settingsRepository.selectedSubgroups()
+    } catch (_: AuthStorageUnavailable) {
+      emptyMap()
+    }
+    val currentSession = authRepository.session ?: return
+    if (authRepository.currentAccount()?.sessionGeneration != account.sessionGeneration ||
+      screen.value.logoutPending
+    ) {
+      return
+    }
+    screen.update {
+      it.copy(
+        hasSession = true,
+        preparingSchedule = true,
+        authStorageUnavailable = false,
+        section = ScheduleSection.OWN,
+        message = null,
+        profile = null,
+        profileStudies = null,
+        profileStudiesLoading = false,
+        profileLoading = false,
+        profileCacheReading = false,
+        pendingProfileParts = emptySet(),
+        profileMessage = null,
+        profileRetryable = false,
+        savedSubgroups = savedSubgroups,
+      )
+        .withAccount(currentSession)
+        .withSavedSchedules(cachedSchedules)
+    }
+    networkTriggers.onLogin()
+  }
 
     fun logout() {
         val current = screen.value
@@ -794,7 +728,6 @@ internal class ScheduleViewModel(
         screen.value = ScreenState(ready = true, busy = true, logoutPending = true)
         foreground?.cancel()
         requests.forEach { it.cancel() }
-        pendingPassword = null
         interruptedScheduleRequest = null
         cachedSchedules = emptyList()
         repository.discardCachedProfile()
@@ -1303,32 +1236,6 @@ internal class ScheduleViewModel(
         }
         openRequests.register(key, token, job) {}?.cancel()
         job.start()
-    }
-
-    private fun Exception.authNotice() =
-        failureFor(FailedOperation.AUTH, false, repository.authorization.value.phase).record().message
-
-    private fun runOperation(action: suspend () -> Unit) {
-        if (!screen.value.ready || screen.value.cacheClearing || screen.value.busy || screen.value.logoutPending) return
-        screen.update { it.copy(busy = true, message = null) }
-        accountOperation = viewModelScope.launch(NetworkWork(NetworkPriority.AUTH)) {
-            var message: String? = null
-            try {
-                operations.withLock { action() }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: EiosRecoveryCodeRequired) {
-                // Recovery starts on a manual schedule refresh.
-            } catch (error: EiosError) {
-                message = error.authNotice()
-            } catch (error: AuthStorageUnavailable) {
-                message = error.message
-            } catch (_: Exception) {
-                message = "Не удалось прочитать или сохранить данные."
-            } finally {
-                screen.update { if (it.logoutPending) it else it.copy(busy = false, message = message ?: it.message) }
-            }
-        }
     }
 }
 

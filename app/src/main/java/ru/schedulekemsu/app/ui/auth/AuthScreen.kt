@@ -55,9 +55,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.delay
 import ru.schedulekemsu.app.R
-import ru.schedulekemsu.app.ScheduleViewModel
-import ru.schedulekemsu.app.EiosAuthProblem
-import ru.schedulekemsu.app.ui.state.AuthUiState
+import ru.schedulekemsu.app.presentation.auth.AuthUiState
 import ru.schedulekemsu.app.ui.design.KemsuButton
 import ru.schedulekemsu.app.ui.design.KemsuCard
 import ru.schedulekemsu.app.ui.design.KemsuDimensions
@@ -68,65 +66,158 @@ import ru.schedulekemsu.app.ui.design.KemsuShape
 import ru.schedulekemsu.app.ui.design.KemsuTextField
 import ru.schedulekemsu.app.ui.design.LocalKemsuColors
 
+private enum class LoginScreenMode {
+  LOADING,
+  LOGOUT_PENDING,
+  STORAGE_UNAVAILABLE,
+  LOGIN_FORM,
+  CODE_FORM,
+}
+
+private data class LoginScreenPresentation(
+  val mode: LoginScreenMode,
+  val title: String,
+  val busy: Boolean,
+  val notices: List<String>,
+)
+
+private fun resolveLoginPresentation(
+  state: AuthUiState,
+  ready: Boolean,
+  logoutPending: Boolean,
+  authStorageUnavailable: Boolean,
+  sessionBusy: Boolean,
+  sessionMessage: String?,
+): LoginScreenPresentation {
+  val mode = when {
+    !ready -> LoginScreenMode.LOADING
+    logoutPending -> LoginScreenMode.LOGOUT_PENDING
+    authStorageUnavailable -> LoginScreenMode.STORAGE_UNAVAILABLE
+    state.pendingLogin == null -> LoginScreenMode.LOGIN_FORM
+    else -> LoginScreenMode.CODE_FORM
+  }
+  val title = when (mode) {
+    LoginScreenMode.LOGOUT_PENDING -> "Выход из аккаунта"
+    LoginScreenMode.STORAGE_UNAVAILABLE -> "Восстановление входа"
+    LoginScreenMode.CODE_FORM -> "Подтвердите вход"
+    else -> "Вход"
+  }
+  val sessionControlled = mode == LoginScreenMode.LOGOUT_PENDING ||
+    mode == LoginScreenMode.STORAGE_UNAVAILABLE
+  val effectiveBusy = if (sessionControlled) sessionBusy else state.busy
+  val activeMessage = if (sessionControlled) {
+    sessionMessage
+  } else {
+    state.message ?: sessionMessage.takeIf { !state.busy && state.pendingLogin == null }
+  }
+  val problem = state.authorizationNotice
+    ?.takeIf { !effectiveBusy && mode == LoginScreenMode.LOGIN_FORM && activeMessage == null }
+  return LoginScreenPresentation(
+    mode = mode,
+    title = title,
+    busy = effectiveBusy,
+    notices = listOfNotNull(problem, activeMessage).distinct(),
+  )
+}
+
 @Composable
-internal fun LoginScreen(state: AuthUiState, model: ScheduleViewModel) {
-    val colors = MaterialTheme.colorScheme
-    val hasLoginForm = state.ready && !state.logoutPending &&
-        !state.authStorageUnavailable && state.pendingLogin == null
-    val hasCodeForm = state.ready && !state.logoutPending &&
-        !state.authStorageUnavailable && state.pendingLogin != null
-    val title = when {
-        state.logoutPending -> "Выход из аккаунта"
-        state.authStorageUnavailable -> "Восстановление входа"
-        hasCodeForm -> "Подтвердите вход"
-        else -> "Вход"
-    }
-    Box(
-        Modifier.fillMaxSize().background(colors.background).imePadding()
-            .windowInsetsPadding(WindowInsets.safeDrawing),
-        contentAlignment = Alignment.TopCenter
+internal fun LoginScreen(
+  state: AuthUiState,
+  onLoginChange: (String) -> Unit,
+  onLogin: (String) -> Unit,
+  onConfirmCode: (String) -> Unit,
+  onResendCode: () -> Unit,
+  onCancelCode: () -> Unit,
+  ready: Boolean = true,
+  logoutPending: Boolean = false,
+  authStorageUnavailable: Boolean = false,
+  sessionBusy: Boolean = false,
+  sessionMessage: String? = null,
+  onRetryLogout: () -> Unit = {},
+  onRetrySessionRestore: () -> Unit = {},
+) {
+  val colors = MaterialTheme.colorScheme
+  val presentation = resolveLoginPresentation(
+    state = state,
+    ready = ready,
+    logoutPending = logoutPending,
+    authStorageUnavailable = authStorageUnavailable,
+    sessionBusy = sessionBusy,
+    sessionMessage = sessionMessage,
+  )
+  val title = presentation.title
+  Box(
+    Modifier
+      .fillMaxSize()
+      .background(colors.background)
+      .imePadding()
+      .windowInsetsPadding(WindowInsets.safeDrawing),
+    contentAlignment = Alignment.TopCenter,
+  ) {
+    Column(
+      Modifier
+        .widthIn(max = KemsuDimensions.AuthContentWidth)
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = KemsuDimensions.FormInset)
+        .padding(top = KemsuDimensions.AuthLogoTop, bottom = KemsuDimensions.SectionGap),
+      horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(
-            Modifier.widthIn(max = KemsuDimensions.AuthContentWidth).fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = KemsuDimensions.FormInset)
-                .padding(top = KemsuDimensions.AuthLogoTop, bottom = KemsuDimensions.SectionGap),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Image(
-                painterResource(R.drawable.kemsu_logo),
-                contentDescription = "Кемеровский государственный университет",
-                modifier = Modifier.widthIn(max = KemsuDimensions.AuthLogoWidth).fillMaxWidth().aspectRatio(310f / 126f),
-                colorFilter = ColorFilter.tint(LocalKemsuColors.current.logo)
+      Image(
+        painterResource(R.drawable.kemsu_logo),
+        contentDescription = "Кемеровский государственный университет",
+        modifier = Modifier
+          .widthIn(max = KemsuDimensions.AuthLogoWidth)
+          .fillMaxWidth()
+          .aspectRatio(310f / 126f),
+        colorFilter = ColorFilter.tint(LocalKemsuColors.current.logo),
+      )
+      Spacer(Modifier.height(KemsuDimensions.AuthLogoBottom))
+      Text(
+        title,
+        Modifier.semantics { heading() },
+        color = colors.onBackground,
+        style = MaterialTheme.typography.headlineLarge,
+        textAlign = TextAlign.Center,
+      )
+      Spacer(Modifier.height(KemsuDimensions.AuthTitleGap))
+      Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap)) {
+        when (presentation.mode) {
+          LoginScreenMode.LOADING -> KemsuLoadingSkeleton()
+
+          LoginScreenMode.LOGOUT_PENDING -> {
+            KemsuButton(
+              "Повторить выход",
+              onRetryLogout,
+              Modifier.fillMaxWidth(),
+              enabled = !presentation.busy,
             )
-            Spacer(Modifier.height(KemsuDimensions.AuthLogoBottom))
-            Text(
-                title, Modifier.semantics { heading() },
-                color = colors.onBackground,
-                style = MaterialTheme.typography.headlineLarge, textAlign = TextAlign.Center
+          }
+
+          LoginScreenMode.STORAGE_UNAVAILABLE -> {
+            KemsuButton(
+              "Повторить",
+              onRetrySessionRestore,
+              Modifier.fillMaxWidth(),
+              enabled = !presentation.busy,
             )
-            Spacer(Modifier.height(KemsuDimensions.AuthTitleGap))
-            Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SectionGap)) {
-                when {
-                    !state.ready -> KemsuLoadingSkeleton()
-                    state.logoutPending -> {
-                        KemsuButton("Повторить выход", model::logout, Modifier.fillMaxWidth(), enabled = !state.busy)
-                    }
-                    state.authStorageUnavailable -> {
-                        KemsuButton("Повторить", model::retrySessionRestore, Modifier.fillMaxWidth(), enabled = !state.busy)
-                    }
-                    hasLoginForm -> LoginForm(state.login, !state.busy, model::setLogin, model::login)
-                    else -> LoginCodeForm(state, model::confirm, model::resendCode, model::cancelCode)
-                }
-                val problem = state.authorizationNotice
-                    ?.takeIf { !state.busy && hasLoginForm && state.message == null }
-                listOfNotNull(problem, state.message).distinct().forEach { AuthNotice(it) }
-                if (state.busy && state.ready) {
-                    KemsuLoadingSkeleton()
-                }
-            }
+          }
+
+          LoginScreenMode.LOGIN_FORM -> {
+            LoginForm(state.login, !presentation.busy, onLoginChange, onLogin)
+          }
+
+          LoginScreenMode.CODE_FORM -> {
+            LoginCodeForm(state, onConfirmCode, onResendCode, onCancelCode)
+          }
         }
+        presentation.notices.forEach { notice -> AuthNotice(notice) }
+        if (presentation.busy && ready) {
+          KemsuLoadingSkeleton()
+        }
+      }
     }
+  }
 }
 
 @Composable
@@ -415,7 +506,3 @@ internal fun LoginCodeForm(
         }
     }
 }
-
-
-private val AuthUiState.authorizationNotice: String?
-    get() = authorization.problem?.takeUnless { it == EiosAuthProblem.SERVICE_UNAVAILABLE }?.message
