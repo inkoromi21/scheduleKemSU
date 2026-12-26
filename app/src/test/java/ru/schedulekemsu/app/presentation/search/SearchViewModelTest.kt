@@ -428,15 +428,14 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
           scheduleViewModel.scheduleState.first { state -> state.openedSchedule?.id == 42 }
         }
         assertEquals(groupChoice, opened.openedSchedule)
-        assertEquals(1, opened.scheduleHistory.size)
 
-        // Back closes opened schedule and restores previous schedule state cleanly.
-        scheduleViewModel.closeSchedule()
+        // Returning to OwnRoute restores own schedule cleanly without hand-rolled stack.
+        scheduleViewModel.returnToOwnSchedule()
         val closed = withTimeout(5_000L) {
           scheduleViewModel.scheduleState.first { state -> state.openedSchedule == null }
         }
         assertNull(closed.openedSchedule)
-        assertTrue(closed.scheduleHistory.isEmpty())
+        assertNull(closed.scheduleVisit)
       } finally {
         store.clear()
         container.close()

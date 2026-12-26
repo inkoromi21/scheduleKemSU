@@ -16,7 +16,6 @@ import ru.schedulekemsu.app.domain.calendar.ScheduleRangeResult
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.matchesTeacher
 import ru.schedulekemsu.app.mondayOf
-import ru.schedulekemsu.app.ui.state.PreviousSchedule
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
 import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlot
 import ru.schedulekemsu.app.ui.state.ScheduleSection
@@ -46,7 +45,6 @@ internal data class ScheduleUiState(
   val personalScheduleError: String? = null,
   val openedSchedule: Choice? = null,
   val scheduleVisit: ScheduleVisit? = null,
-  val scheduleHistory: List<PreviousSchedule> = emptyList(),
   val academicPeriod: AcademicPeriod? = null,
   val observedWeeks: Map<Int, ObservedAcademicWeek> = emptyMap(),
   val refreshMessages: Map<Pair<ScheduleKind, Int>, String> = emptyMap(),
@@ -133,7 +131,6 @@ internal data class ScheduleUiState(
       schedule = null,
       openedSchedule = null,
       scheduleVisit = null,
-      scheduleHistory = emptyList(),
       refreshMessages = emptyMap(),
       dayMessages = emptyMap(),
       message = null,
@@ -149,11 +146,6 @@ internal data class ScheduleUiState(
   }
 
   fun withSavedSchedules(tables: List<TimeTable>): ScheduleUiState {
-    val history = scheduleHistory.map { entry ->
-      val key = (entry.choice ?: entry.table?.choice)?.key
-      val table = tables.firstOrNull { it.choice.key == key }
-      if (table == null) entry else entry.copy(table = table)
-    }
     openedSchedule?.let { opened ->
       val selected = tables.firstOrNull { it.choice.key == opened.key } ?: schedule
       val available = if (selected != null && tables.none { it.choice.key == opened.key }) {
@@ -161,12 +153,12 @@ internal data class ScheduleUiState(
       } else {
         tables
       }
-      return copy(saved = available, schedule = selected, scheduleHistory = history)
+      return copy(saved = available, schedule = selected)
     }
     val currentKey = schedule?.choice?.key
     val available = copy(saved = tables).personalSchedules
     val selected = available.firstOrNull { it.choice.key == currentKey } ?: available.firstOrNull()
-    return copy(saved = tables, schedule = selected, scheduleHistory = history)
+    return copy(saved = tables, schedule = selected)
   }
 
   fun afterSynchronization(
@@ -202,18 +194,6 @@ internal data class ScheduleUiState(
     }
     return copy(selectedDay = day, scheduleVisit = visit.copy(selectedDay = day))
   }
-
-  fun withRestoredSchedule(
-    previous: PreviousSchedule?,
-    history: List<PreviousSchedule>,
-  ): ScheduleUiState = copy(
-    schedule = previous?.table,
-    openedSchedule = previous?.choice,
-    message = null,
-    selectedDay = previous?.visit?.selectedDay ?: selectedDay,
-    scheduleVisit = previous?.visit,
-    scheduleHistory = history,
-  )
 
   fun daySchedule(day: Int = selectedDay): DayScheduleResult =
     ScheduleDateQuery.daySchedule(visibleSchedule, day, academicCalendar)

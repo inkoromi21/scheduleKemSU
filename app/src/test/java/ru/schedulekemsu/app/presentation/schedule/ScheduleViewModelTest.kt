@@ -38,6 +38,7 @@ import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.ScheduleNavigationRequest
 import ru.schedulekemsu.app.ScheduleOperations
 import ru.schedulekemsu.app.ScheduleSnapshot
 import ru.schedulekemsu.app.ScheduleViewModel
@@ -697,6 +698,89 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       container.close()
     }
   }
+
+  @Test
+  fun navHostDestinationSyncAvoidsDuplicateLoadsAndParticipantEmitsNavigationRequest() =
+    runBlocking {
+      val groupRequests = AtomicInteger(0)
+      val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+      val api = testApi(coordinator = testCoordinator(clock)) { req ->
+        when (req.url.encodedPath) {
+          "/api/schedule/integration/currentGroupList" -> req.reply(200, OWN_GROUPS)
+
+          "/api/schedule/integration/currentDayInfo" -> req.reply(200, CURRENT_DAY_INFO)
+
+          "/api/schedule/integration/weekList" -> req.reply(200, WEEK_LIST)
+
+          "/api/schedule/integration/getGroupSheduleTable" -> {
+            groupRequests.incrementAndGet()
+            req.reply(200, GROUP_RESPONSE)
+          }
+
+          "/api/schedule/integration/teacherList" -> req.reply(
+            200,
+            """{"teacherList":[{"prepId":77,"fio":"Иванов Иван Иванович"}]}""",
+          )
+
+          else -> req.reply(503, """{"message":"unmocked:${req.url.encodedPath}"}""")
+        }
+      }
+      val container = createContainer(
+        api = api,
+        clock = clock,
+        readStoredSession = { studentSession("student-nav") },
+      )
+      val store = ViewModelStore()
+      try {
+        val model = ViewModelProvider(store, container.scheduleViewModelFactory)[
+          ScheduleViewModel::class.java,
+        ]
+        model.onScreenStarted()
+        model.awaitSchedule { it.hasSession && it.visibleSchedule != null && !it.preparingSchedule }
+        val initialRequests = groupRequests.get()
+
+        // Returning to OwnRoute when already on own schedule must be a no-op.
+        model.returnToOwnSchedule()
+        assertEquals(initialRequests, groupRequests.get())
+
+        // Opening an already cached schedule via NavHost destination sync and returning from Profile
+        // with the same visitId must not trigger extra network loads.
+        val visitId = model.allocateVisitId()
+        val day = model.scheduleState.value.selectedDay
+        model.syncScheduleDestination(GROUP_CHOICE, day, visitId)
+        val opened = model.awaitSchedule {
+          it.openedSchedule?.key == GROUP_CHOICE.key && it.scheduleVisit?.id == visitId
+        }
+        assertEquals(visitId, opened.scheduleVisit?.id)
+        val afterOpenRequests = groupRequests.get()
+
+        model.syncSectionFromNavigation(ru.schedulekemsu.app.ui.state.ScheduleSection.PROFILE)
+        model.awaitSchedule { it.section == ru.schedulekemsu.app.ui.state.ScheduleSection.PROFILE }
+        model.syncScheduleDestination(GROUP_CHOICE, day, visitId)
+        val returned = model.awaitSchedule {
+          it.section == ru.schedulekemsu.app.ui.state.ScheduleSection.OWN &&
+            it.scheduleVisit?.id == visitId
+        }
+        assertEquals(GROUP_CHOICE, returned.openedSchedule)
+        assertEquals(afterOpenRequests, groupRequests.get())
+
+        // Clicking a lesson participant emits a one-shot navigation request for NavController.
+        model.openLessonParticipant(
+          source = GROUP_CHOICE,
+          name = "Иванов И. И.",
+          day = day,
+          kind = ScheduleKind.TEACHER,
+        )
+        val navRequest = withTimeout(5_000L) { model.navigationRequests.first() }
+        val openRequest = navRequest as ScheduleNavigationRequest.OpenSchedule
+        assertEquals(77, openRequest.choice.id)
+        assertEquals(ScheduleKind.TEACHER, openRequest.choice.kind)
+        assertEquals(day, openRequest.day)
+      } finally {
+        store.clear()
+        container.close()
+      }
+    }
 
   private suspend fun ScheduleViewModel.awaitSchedule(
     predicate: (ScheduleUiState) -> Boolean,

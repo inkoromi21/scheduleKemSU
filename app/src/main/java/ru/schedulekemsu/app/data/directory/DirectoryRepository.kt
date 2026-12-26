@@ -44,6 +44,7 @@ import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.number
 import ru.schedulekemsu.app.objects
+import ru.schedulekemsu.app.participantMatches
 import ru.schedulekemsu.app.requiredText
 import ru.schedulekemsu.app.text
 
@@ -108,7 +109,12 @@ internal class DirectoryRepository(
     known: List<TimeTable>,
   ): List<Choice> {
     val account = authorizedClient.currentAccount() ?: return emptyList()
-    val matches = local?.relatedSchedules(name, kind, known).orEmpty()
+    val matches = local?.relatedSchedules(name, kind, known) ?: participantMatches(
+      name = name,
+      kind = kind,
+      choices = directoryCache[kind].orEmpty().map(ScheduleDirectoryEntry::choice) +
+        known.map(TimeTable::choice),
+    )
     return matches.takeIf { authorizedClient.isSameAccount(account) }.orEmpty()
   }
 

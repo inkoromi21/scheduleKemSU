@@ -230,7 +230,7 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
         val day = mondayOf(today) + 21
     val screen = MutableStateFlow(
       ScheduleUiState(hasSession = true).withAccount(repo.session)
-        .withOpenedSchedule(choice, null, ScheduleVisit(1, day), emptyList()),
+        .withOpenedSchedule(choice, null, ScheduleVisit(1, day)),
     )
         ScheduleOperations(screen).readOpeningCache({ true }) { throw java.io.IOException() }
         assertNotNull(screen.value.scheduleVisit?.cacheReadWarning)

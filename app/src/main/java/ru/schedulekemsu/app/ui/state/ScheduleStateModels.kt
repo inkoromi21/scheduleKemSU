@@ -1,8 +1,6 @@
 package ru.schedulekemsu.app.ui.state
 
-import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.TimeTable
 
 internal enum class ScheduleSection(val title: String) {
   OWN("Расписание"),
@@ -16,12 +14,6 @@ internal data class ScheduleVisit(
 )
 
 internal data class ScheduleDayRequest(val key: Pair<ScheduleKind, Int>, val weekStart: Int)
-
-internal data class PreviousSchedule(
-  val choice: Choice?,
-  val table: TimeTable?,
-  val visit: ScheduleVisit?,
-)
 
 internal enum class ScheduleRefreshSlot {
   MANUAL,

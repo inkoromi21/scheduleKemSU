@@ -1,85 +1,85 @@
 package ru.schedulekemsu.app.ui.schedule
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.pullToRefresh
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavHostController
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.NavDestination.Companion.hasRoute
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.currentBackStackEntryAsState
+import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthPhase
+import ru.schedulekemsu.app.GroupDestination
+import ru.schedulekemsu.app.OwnRoute
 import ru.schedulekemsu.app.ProfileRoute
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleNavHost
+import ru.schedulekemsu.app.ScheduleNavigationRequest
 import ru.schedulekemsu.app.ScheduleViewModel
+import ru.schedulekemsu.app.SearchDestination
 import ru.schedulekemsu.app.SettingsRoute
+import ru.schedulekemsu.app.TeacherDestination
+import ru.schedulekemsu.app.isScheduleDestination
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.navigateScheduleTab
+import ru.schedulekemsu.app.openScheduleDestination
+import ru.schedulekemsu.app.openSearchDestination
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
-import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
-import ru.schedulekemsu.app.presentation.search.SearchUiState
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
-import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
-import ru.schedulekemsu.app.ui.state.ScheduleSection
-import ru.schedulekemsu.app.ui.state.isScheduleLoading
-import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
-import ru.schedulekemsu.app.withSpacedInitials
+import ru.schedulekemsu.app.returnToOwnDestination
+import ru.schedulekemsu.app.toScheduleTarget
 import ru.schedulekemsu.app.ui.design.KemsuBottomBar
 import ru.schedulekemsu.app.ui.design.KemsuBottomTab
 import ru.schedulekemsu.app.ui.design.KemsuButton
@@ -90,12 +90,17 @@ import ru.schedulekemsu.app.ui.design.KemsuIconButton
 import ru.schedulekemsu.app.ui.design.KemsuLineIcon
 import ru.schedulekemsu.app.ui.design.KemsuShape
 import ru.schedulekemsu.app.ui.design.KemsuText
-import ru.schedulekemsu.app.ui.design.LocalKemsuColors
 import ru.schedulekemsu.app.ui.design.KemsuTopBar
+import ru.schedulekemsu.app.ui.design.LocalKemsuColors
 import ru.schedulekemsu.app.ui.design.ScheduleAgendaSkeleton
 import ru.schedulekemsu.app.ui.design.rememberLoadingReveal
 import ru.schedulekemsu.app.ui.profile.ProfileContent
 import ru.schedulekemsu.app.ui.profile.ProfileSettingsContent
+import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
+import ru.schedulekemsu.app.ui.state.ScheduleSection
+import ru.schedulekemsu.app.ui.state.isScheduleLoading
+import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
+import ru.schedulekemsu.app.withSpacedInitials
 
 @Composable
 internal fun ScheduleScreen(
@@ -106,81 +111,104 @@ internal fun ScheduleScreen(
   settingsModel: SettingsViewModel,
   navController: NavHostController,
 ) {
-    val tabState = rememberSaveableStateHolder()
   val search by searchModel.uiState.collectAsStateWithLifecycle()
-    var searchSession by rememberSaveable { mutableIntStateOf(0) }
-    val directory = key(searchSession) { rememberDirectoryState(search.query, search.category) }
-    val entry by navController.currentBackStackEntryAsState()
-    val isSettings = entry?.destination?.hasRoute<SettingsRoute>() == true
-    val isProfile = entry?.destination?.hasRoute<ProfileRoute>() == true || isSettings
-    LaunchedEffect(isProfile, state.section, state.hasSession, state.logoutPending) {
-        if (state.hasSession && !state.logoutPending) {
-            val routeSection = if (isProfile) ScheduleSection.PROFILE else ScheduleSection.OWN
-            if (state.section != routeSection) model.syncSectionFromNavigation(routeSection)
-        }
-    }
-    var savedVisitIds by rememberSaveable { mutableStateOf(longArrayOf()) }
-    LaunchedEffect(state.scheduleVisit, state.scheduleHistory) {
-        val activeIds = (state.scheduleHistory.mapNotNull { it.visit?.id } + listOfNotNull(state.scheduleVisit?.id)).toSet()
-        for (id in savedVisitIds) {
-            if (id !in activeIds) tabState.removeState(id)
-        }
-        savedVisitIds = activeIds.toLongArray()
-    }
-    Scaffold(
-        Modifier.imePadding(),
-        topBar = {
-            when {
-                isSettings -> KemsuTopBar("Настройки", leading = {
-                    KemsuIconButton(KemsuIcon.Back, "К профилю", { navController.popBackStack() }, onHeader = true)
-                })
+  var searchSession by rememberSaveable { mutableIntStateOf(0) }
+  val directory = key(searchSession) { rememberDirectoryState(search.query, search.category) }
+  val entry by navController.currentBackStackEntryAsState()
+  val isSettings = entry?.destination?.hasRoute<SettingsRoute>() == true
+  val isProfile = entry?.destination?.hasRoute<ProfileRoute>() == true || isSettings
+  val isSearch = entry?.destination?.hasRoute<SearchDestination>() == true
+  val isOpenedSchedule = entry?.isScheduleDestination() == true
+  val canPopToPreviousSchedule = isOpenedSchedule &&
+    navController.previousBackStackEntry?.isScheduleDestination() == true
 
-        !isProfile && search.visible -> KemsuTopBar(
-          "Поиск расписания",
-          leading = {
-            KemsuIconButton(
-              KemsuIcon.Back,
-              "К расписанию",
-              searchModel::closeSearch,
-              onHeader = true,
-            )
-          },
+  ScheduleNavigationEffects(
+    entry = entry,
+    state = state,
+    model = model,
+    searchModel = searchModel,
+    navController = navController,
+    isProfile = isProfile,
+    isSearch = isSearch,
+    isOpenedSchedule = isOpenedSchedule,
+  )
+  val onReturnToOwn: () -> Unit = {
+    searchSession++
+    returnToOwnDestination(navController)
+  }
+
+  Scaffold(
+    Modifier.imePadding(),
+    topBar = {
+      ScheduleScreenTopBar(
+        state = state,
+        navController = navController,
+        isSettings = isSettings,
+        isProfile = isProfile,
+        isSearch = isSearch,
+        canPopToPreviousSchedule = canPopToPreviousSchedule,
+      )
+    },
+    bottomBar = { if (!isSettings) ScheduleTabs(state, navController, isProfile) },
+  ) { padding ->
+    val contentModifier = Modifier.padding(padding).consumeWindowInsets(padding)
+      .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+    ScheduleNavHost(
+      navController = navController,
+      own = {
+        ScheduleDestinationContent(
+          state = state,
+          model = model,
+          modifier = contentModifier,
+          initialDay = state.selectedDay,
+          onReturnToOwn = onReturnToOwn,
+          isActive = entry?.destination?.hasRoute<OwnRoute>() == true &&
+            state.openedSchedule == null,
         )
-
-                else -> ScheduleTopBar(
-                    state, model,
-                    openProfileSettings = {
-                        if (!isProfile) navController.navigate(ProfileRoute)
-                        else navController.navigate(SettingsRoute)
-                    },
-          onSearch = searchModel::openSearch
-                )
-            }
-        },
-        bottomBar = { if (!isSettings) ScheduleTabs(state, navController, isProfile) }
-    ) { padding ->
-        val contentModifier = Modifier.padding(padding).consumeWindowInsets(padding)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-        ScheduleNavHost(
-            navController = navController,
-            own = {
-                if (!isProfile) ScheduleOwnContent(
-                    state, search, model, contentModifier, tabState, directory, isActive = true,
-          onCloseSearch = searchModel::closeSearch,
-          onSearchQueryChange = searchModel::updateQuery,
-          onSearchCategoryChange = searchModel::updateCategory,
-          onRetrySearch = searchModel::retry,
-          onChooseSearchResult = { choice, day ->
+      },
+      search = {
+        ScheduleDirectory(
+          state = search,
+          directory = directory,
+          onQueryChange = searchModel::updateQuery,
+          onCategoryChange = searchModel::updateCategory,
+          onRetry = searchModel::retry,
+          onChoose = { choice ->
             if (searchModel.chooseResult(choice)) {
-              model.openScheduleFromSearch(choice, day)
+              openScheduleDestination(
+                navController = navController,
+                choice = choice,
+                day = state.selectedDay,
+                visitId = model.allocateVisitId(),
+                popSearch = true,
+              )
             }
           },
-                    onReturnToOwn = {
-                        searchSession++
-                        model.returnToOwnSchedule()
-                    }
-                )
-            },
+          modifier = contentModifier,
+        )
+      },
+      group = { destination ->
+        ScheduleDestinationContent(
+          state = state,
+          model = model,
+          modifier = contentModifier,
+          initialDay = destination.day ?: state.selectedDay,
+          onReturnToOwn = onReturnToOwn,
+          isActive = entry?.destination?.hasRoute<GroupDestination>() == true &&
+            state.openedSchedule?.key == (ScheduleKind.GROUP to destination.id),
+        )
+      },
+      teacher = { destination ->
+        ScheduleDestinationContent(
+          state = state,
+          model = model,
+          modifier = contentModifier,
+          initialDay = destination.day ?: state.selectedDay,
+          onReturnToOwn = onReturnToOwn,
+          isActive = entry?.destination?.hasRoute<TeacherDestination>() == true &&
+            state.openedSchedule?.key == (ScheduleKind.TEACHER to destination.id),
+        )
+      },
       profile = {
         if (entry?.destination?.hasRoute<ProfileRoute>() == true) {
           ProfilePage(
@@ -204,78 +232,164 @@ internal fun ScheduleScreen(
           settingsModel = settingsModel,
           settings = true,
         )
-      }
-        )
-    }
+      },
+    )
+  }
 }
 
 @Composable
-private fun ScheduleOwnContent(
-    state: ScheduleUiState,
-    searchState: SearchUiState,
-    model: ScheduleViewModel,
-    modifier: Modifier,
-    tabState: androidx.compose.runtime.saveable.SaveableStateHolder,
-    directory: DirectoryState,
-    isActive: Boolean,
-  onCloseSearch: () -> Unit,
-  onSearchQueryChange: (String) -> Unit,
-  onSearchCategoryChange: (ScheduleSearchCategory) -> Unit,
-  onRetrySearch: (ScheduleSearchCategory) -> Unit,
-  onChooseSearchResult: (Choice, Int) -> Unit,
-    onReturnToOwn: () -> Unit
+private fun ScheduleNavigationEffects(
+  entry: androidx.navigation.NavBackStackEntry?,
+  state: ScheduleUiState,
+  model: ScheduleViewModel,
+  searchModel: SearchViewModel,
+  navController: NavHostController,
+  isProfile: Boolean,
+  isSearch: Boolean,
+  isOpenedSchedule: Boolean,
 ) {
-        val contentKey = state.scheduleVisit?.id ?: ScheduleSection.OWN.name
-        tabState.SaveableStateProvider(contentKey) {
-        val visitId = state.scheduleVisit?.id
-        var selectedDay by rememberSaveable(visitId) {
-      mutableIntStateOf(state.scheduleVisit?.selectedDay ?: state.selectedDay)
-        }
-        var firstDay by rememberSaveable {
-            mutableIntStateOf(mondayOf(selectedDay) - SCHEDULE_DAYS_BEFORE_ANCHOR)
-        }
-        val daysState = rememberLazyListState(initialFirstVisibleItemIndex = SCHEDULE_DAYS_BEFORE_ANCHOR)
-        val listState = rememberLazyListState()
-        val scope = rememberCoroutineScope()
-        val today = kemerovoDay()
-        val refreshToday = {
-      selectedDay = today
-      model.selectDay(today)
-            firstDay = mondayOf(today) - SCHEDULE_DAYS_BEFORE_ANCHOR
-            scope.launch {
-                daysState.scrollToItem(SCHEDULE_DAYS_BEFORE_ANCHOR)
-                listState.scrollToItem(0)
-            }
-            model.refreshVisibleSchedule(today, missingDay = false)
-        }
-    if (searchState.visible) {
-      BackHandler(enabled = isActive, onBack = onCloseSearch)
-      ScheduleDirectory(
-        state = searchState,
-        directory = directory,
-        onQueryChange = onSearchQueryChange,
-        onCategoryChange = onSearchCategoryChange,
-        onRetry = onRetrySearch,
-        onChoose = { choice -> onChooseSearchResult(choice, selectedDay) },
-        modifier = modifier,
-      )
-    } else {
-            ScheduleContent(
-                state, model, modifier,
-                selectedDay = selectedDay,
-                onDaySelected = { day ->
-          selectedDay = day
-          model.selectDay(day)
-                },
-                daysState = daysState,
-                listState = listState,
-                firstDay = firstDay,
-                onManualRefresh = refreshToday,
-                onReturnToOwn = onReturnToOwn,
-                isActive = isActive
-            )
-        }
+  LaunchedEffect(model, navController) {
+    model.navigationRequests.collect { request ->
+      when (request) {
+        is ScheduleNavigationRequest.OpenSchedule -> openScheduleDestination(
+          navController = navController,
+          choice = request.choice,
+          day = request.day,
+          visitId = model.allocateVisitId(),
+        )
+      }
     }
+  }
+  LaunchedEffect(entry, state.hasSession, state.logoutPending) {
+    if (!state.hasSession || state.logoutPending) {
+      return@LaunchedEffect
+    }
+    val currentEntry = entry ?: return@LaunchedEffect
+    when {
+      isProfile -> model.syncSectionFromNavigation(ScheduleSection.PROFILE)
+
+      isSearch -> model.syncSectionFromNavigation(ScheduleSection.OWN)
+
+      isOpenedSchedule -> currentEntry.toScheduleTarget()?.let { target ->
+        model.syncScheduleDestination(target.choice, target.day, target.visitId)
+      }
+
+      else -> {
+        model.syncSectionFromNavigation(ScheduleSection.OWN)
+        model.returnToOwnSchedule()
+      }
+    }
+  }
+  LaunchedEffect(isSearch) {
+    if (isSearch) {
+      searchModel.openSearch()
+    } else {
+      searchModel.closeSearch()
+    }
+  }
+}
+
+@Composable
+private fun ScheduleScreenTopBar(
+  state: ScheduleUiState,
+  navController: NavHostController,
+  isSettings: Boolean,
+  isProfile: Boolean,
+  isSearch: Boolean,
+  canPopToPreviousSchedule: Boolean,
+) {
+  when {
+    isSettings -> KemsuTopBar(
+      "Настройки",
+      leading = {
+        KemsuIconButton(
+          KemsuIcon.Back,
+          "К профилю",
+          { navController.popBackStack() },
+          onHeader = true,
+        )
+      },
+    )
+
+    isSearch -> KemsuTopBar(
+      "Поиск расписания",
+      leading = {
+        KemsuIconButton(
+          KemsuIcon.Back,
+          "К расписанию",
+          { navController.popBackStack() },
+          onHeader = true,
+        )
+      },
+    )
+
+    else -> ScheduleTopBar(
+      state = state,
+      canNavigateBack = canPopToPreviousSchedule,
+      onNavigateBack = { navController.popBackStack() },
+      openProfileSettings = {
+        if (!isProfile) {
+          navController.navigate(ProfileRoute) { launchSingleTop = true }
+        } else {
+          navController.navigate(SettingsRoute) { launchSingleTop = true }
+        }
+      },
+      onSearch = { openSearchDestination(navController) },
+    )
+  }
+}
+
+@Composable
+private fun ScheduleDestinationContent(
+  state: ScheduleUiState,
+  model: ScheduleViewModel,
+  modifier: Modifier,
+  initialDay: Int,
+  onReturnToOwn: () -> Unit,
+  isActive: Boolean,
+) {
+  var selectedDay by rememberSaveable { mutableIntStateOf(initialDay) }
+  var firstDay by rememberSaveable {
+    mutableIntStateOf(mondayOf(selectedDay) - SCHEDULE_DAYS_BEFORE_ANCHOR)
+  }
+  val daysState = rememberLazyListState(initialFirstVisibleItemIndex = SCHEDULE_DAYS_BEFORE_ANCHOR)
+  val listState = rememberLazyListState()
+  val scope = rememberCoroutineScope()
+  val today = kemerovoDay()
+
+  LaunchedEffect(isActive, selectedDay) {
+    if (isActive) {
+      model.selectDay(selectedDay)
+    }
+  }
+
+  val refreshToday = {
+    selectedDay = today
+    model.selectDay(today)
+    firstDay = mondayOf(today) - SCHEDULE_DAYS_BEFORE_ANCHOR
+    scope.launch {
+      daysState.scrollToItem(SCHEDULE_DAYS_BEFORE_ANCHOR)
+      listState.scrollToItem(0)
+    }
+    model.refreshVisibleSchedule(today, missingDay = false)
+  }
+
+  ScheduleContent(
+    state = state,
+    model = model,
+    modifier = modifier,
+    selectedDay = selectedDay,
+    onDaySelected = { day ->
+      selectedDay = day
+      model.selectDay(day)
+    },
+    daysState = daysState,
+    listState = listState,
+    firstDay = firstDay,
+    onManualRefresh = refreshToday,
+    onReturnToOwn = onReturnToOwn,
+    isActive = isActive,
+  )
 }
 
 @Composable
@@ -332,10 +446,11 @@ private fun ProfilePage(
 
 @Composable
 private fun ScheduleTopBar(
-    state: ScheduleUiState,
-    model: ScheduleViewModel,
-    openProfileSettings: () -> Unit,
-  onSearch: () -> Unit
+  state: ScheduleUiState,
+  canNavigateBack: Boolean,
+  onNavigateBack: () -> Unit,
+  openProfileSettings: () -> Unit,
+  onSearch: () -> Unit,
 ) {
     val focus = LocalFocusManager.current
     val auth = state.authorization
@@ -345,19 +460,22 @@ private fun ScheduleTopBar(
         EiosAuthPhase.PASSWORD_REQUIRED -> "При обновлении расписания потребуется пароль ЭИОС."
         else -> null
     }
-    val back: (@Composable () -> Unit)? = if (state.section == ScheduleSection.OWN && state.scheduleHistory.size > 1) {
-        {
-            KemsuIconButton(
-                KemsuIcon.Back,
-                "Назад",
-                onClick = {
-                    focus.clearFocus()
-                    model.closeSchedule()
-                },
-                onHeader = true
-            )
-        }
-    } else null
+  val showBack = state.section == ScheduleSection.OWN && canNavigateBack
+  val back: (@Composable () -> Unit)? = if (showBack) {
+    {
+      KemsuIconButton(
+        KemsuIcon.Back,
+        "Назад",
+        onClick = {
+          focus.clearFocus()
+          onNavigateBack()
+        },
+        onHeader = true,
+      )
+    }
+  } else {
+    null
+  }
     Column {
         KemsuTopBar(title = state.section.title, leading = back, action = {
             when (state.section) {
@@ -487,25 +605,34 @@ private fun ScheduleContent(
     val loadedContentReveal = rememberLoadingReveal(scheduleLoading)
     val refreshEnabled = !afterSemester && state.hasSession && !state.offline && !state.busy && !state.cacheClearing && !state.logoutPending &&
         (if (refreshChoice == null) !state.personalSyncActive else !checkingCache)
-    LaunchedEffect(
-        scheduleKey, state.scheduleVisit, selectedDay, state.offline, state.authorization.phase.waitsForUser,
-    state.cacheClearing, state.logoutPending, state.hasSession, state.section,
-        checkingCache, loadingDay, refreshing, dayLoadFailed, state.dayLoadFailures, state.dayLoads, schedule,
-        state.academicPeriod, state.observedWeeks
-    ) {
-        if (state.shouldEnsureScheduleDay(selectedDay)) {
-            refreshChoice?.let { model.ensureScheduleDay(it, selectedDay) }
-        }
+  LaunchedEffect(
+    isActive,
+    scheduleKey,
+    state.scheduleVisit,
+    selectedDay,
+    state.offline,
+    state.authorization.phase.waitsForUser,
+    state.cacheClearing,
+    state.logoutPending,
+    state.hasSession,
+    state.section,
+    checkingCache,
+    loadingDay,
+    refreshing,
+    dayLoadFailed,
+    state.dayLoadFailures,
+    state.dayLoads,
+    schedule,
+    state.academicPeriod,
+    state.observedWeeks,
+  ) {
+    if (isActive && state.shouldEnsureScheduleDay(selectedDay)) {
+      refreshChoice?.let { model.ensureScheduleDay(it, selectedDay) }
     }
+  }
   DisposableEffect(model) {
     onDispose { model.cancelParticipantLookup() }
   }
-
-    val focus = LocalFocusManager.current
-    BackHandler(enabled = isActive && opened != null) {
-        focus.clearFocus()
-        model.closeSchedule()
-    }
 
     BoxWithConstraints(
         modifier.fillMaxSize().pullToRefresh(

@@ -44,8 +44,6 @@ import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlot
 import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlotKey
 import ru.schedulekemsu.app.ui.state.ScheduleSection
 import ru.schedulekemsu.app.ui.state.ScheduleVisit
-import ru.schedulekemsu.app.ui.state.scheduleHistoryForVisit
-import ru.schedulekemsu.app.ui.state.withClosedSchedule
 import ru.schedulekemsu.app.ui.state.withOpenedSchedule
 import ru.schedulekemsu.app.ui.state.withOwnScheduleRestored
 
@@ -64,6 +62,8 @@ internal class ScheduleViewModel(
   private val appShell = MutableStateFlow(AppUiState())
   private val recoveryRequestChannel = Channel<Unit>(Channel.CONFLATED)
   val recoveryRequests: Flow<Unit> = recoveryRequestChannel.receiveAsFlow()
+  private val navigationRequestChannel = Channel<ScheduleNavigationRequest>(Channel.BUFFERED)
+  val navigationRequests: Flow<ScheduleNavigationRequest> = navigationRequestChannel.receiveAsFlow()
   val appState: StateFlow<AppUiState> = appShell.asStateFlow()
   val scheduleState: StateFlow<ScheduleUiState> = combine(
     screen,
@@ -179,7 +179,6 @@ internal class ScheduleViewModel(
           saved = emptyList(),
           schedule = null,
           openedSchedule = null,
-          scheduleHistory = emptyList(),
           scheduleVisit = null,
           academicPeriod = null,
           observedWeeks = emptyMap(),
@@ -211,7 +210,6 @@ internal class ScheduleViewModel(
         saved = emptyList(),
         schedule = null,
         openedSchedule = null,
-        scheduleHistory = emptyList(),
         scheduleVisit = null,
         academicPeriod = null,
         observedWeeks = emptyMap(),
@@ -419,7 +417,6 @@ internal class ScheduleViewModel(
             val cached = scheduleRepository.localCache.value.schedules
             val allChoices = cached.map { it.choice } +
               current.saved.map { it.choice } +
-              current.scheduleHistory.mapNotNull { it.choice ?: it.table?.choice } +
               listOfNotNull(current.refreshableSchedule)
             allChoices.distinctBy { it.key }
           },
@@ -1058,40 +1055,54 @@ internal class ScheduleViewModel(
     }
   }
 
-    fun selectSection(section: ScheduleSection) {
-        val current = screen.value
-        if (!current.hasSession || current.logoutPending) return
-        if (current.section == section) {
-      if (section == ScheduleSection.OWN) closeSchedule()
+  fun syncSectionFromNavigation(section: ScheduleSection) {
+    val current = screen.value
+    if (!current.hasSession || current.logoutPending || current.section == section) {
       return
-        }
-        updateSection(section)
     }
+    updateSection(section)
+  }
 
-    fun syncSectionFromNavigation(section: ScheduleSection) {
-        val current = screen.value
-        if (!current.hasSession || current.logoutPending || current.section == section) return
-        updateSection(section)
+  private fun updateSection(section: ScheduleSection) {
+    if (section != ScheduleSection.OWN) {
+      cancelScheduleLoadingOperations()
     }
+    screen.update { it.withNavigationSection(section) }
+  }
 
-    private fun updateSection(section: ScheduleSection) {
-        if (section != ScheduleSection.OWN) cancelScheduleLoadingOperations()
-        screen.update { it.withNavigationSection(section) }
-    }
+  fun allocateVisitId(): Long = ++nextVisitId
 
-  fun closeSchedule() {
+  fun returnToOwnSchedule() {
     if (screen.value.openedSchedule == null) {
       return
     }
     cancelScheduleLoadingOperations()
     val cachedSchedules = scheduleRepository.localCache.value.schedules
-    screen.update { it.withClosedSchedule(cachedSchedules) }
+    screen.update { it.withOwnScheduleRestored(cachedSchedules) }
   }
 
-  fun returnToOwnSchedule() {
+  fun syncScheduleDestination(choice: Choice, day: Int?, visitId: Long) {
+    val current = screen.value
+    if (!current.hasSession || current.cacheClearing || current.logoutPending) {
+      return
+    }
+    if (choice.kind != ScheduleKind.TEACHER && choice.kind != ScheduleKind.GROUP) {
+      return
+    }
+    if (current.section != ScheduleSection.OWN) {
+      updateSection(ScheduleSection.OWN)
+    }
+    val latest = screen.value
+    val effectiveVisitId = if (visitId > 0L) visitId else allocateVisitId()
+    if (latest.openedSchedule?.key == choice.key && latest.scheduleVisit?.id == effectiveVisitId) {
+      return
+    }
     cancelScheduleLoadingOperations()
-    val cachedSchedules = scheduleRepository.localCache.value.schedules
-    screen.update { it.withOwnScheduleRestored(cachedSchedules) }
+    val visit = ScheduleVisit(effectiveVisitId, day ?: latest.selectedDay)
+    val cached = scheduleRepository.localCache.value.schedules
+    val snapshot = (latest.saved + cached).firstOrNull { it.choice.key == choice.key }
+    screen.update { it.withOpenedSchedule(choice, snapshot, visit) }
+    readOpenedSchedule(choice)
   }
 
   fun updateScheduleVisitDay(visitId: Long, day: Int) {
@@ -1099,18 +1110,10 @@ internal class ScheduleViewModel(
   }
 
   fun openScheduleFromSearch(choice: Choice, day: Int) {
-    val current = screen.value
-    if (!current.hasSession ||
-      current.logoutPending ||
-      current.cacheClearing ||
-      current.section != ScheduleSection.OWN
-    ) {
+    if (screen.value.section != ScheduleSection.OWN) {
       return
     }
-    if (choice.kind != ScheduleKind.TEACHER && choice.kind != ScheduleKind.GROUP) {
-      return
-    }
-    navigateToSchedule(choice, day)
+    syncScheduleDestination(choice, day, allocateVisitId())
   }
 
   fun cancelParticipantLookup() {
@@ -1153,7 +1156,7 @@ internal class ScheduleViewModel(
       }
       val target = choices.singleOrNull()
       if (target != null) {
-        navigateToSchedule(target, day)
+        navigationRequestChannel.trySend(ScheduleNavigationRequest.OpenSchedule(target, day))
       } else {
         screen.update {
           it.copy(message = "Не удалось однозначно определить расписание для «$name».")
@@ -1190,20 +1193,6 @@ internal class ScheduleViewModel(
         emptyList()
       }
     }
-  }
-
-  private fun navigateToSchedule(choice: Choice, day: Int? = null) {
-    val current = screen.value
-    if (!current.hasSession || current.cacheClearing || current.logoutPending) {
-      return
-    }
-    cancelScheduleLoadingOperations()
-    val history = current.scheduleHistoryForVisit(day)
-    val visit = ScheduleVisit(++nextVisitId, day ?: kemerovoDay())
-    val cached = scheduleRepository.localCache.value.schedules
-    val snapshot = (current.saved + cached).firstOrNull { it.choice.key == choice.key }
-    screen.update { it.withOpenedSchedule(choice, snapshot, visit, history) }
-    readOpenedSchedule(choice)
   }
 
   fun ensureScheduleDay(choice: Choice, selectedDay: Int, retry: Boolean = false) {
@@ -1431,10 +1420,6 @@ internal class ScheduleViewModel(
       val updated = it.copy(
         schedule = saved,
         saved = (listOf(saved) + it.saved).distinctBy { item -> item.choice.key },
-        scheduleHistory = it.scheduleHistory.map { entry ->
-          val entryKey = (entry.choice ?: entry.table?.choice)?.key
-          if (entryKey == key) entry.copy(table = saved) else entry
-        },
         academicPeriod = cache.academicPeriod,
         observedWeeks = cache.observedWeeks,
       )

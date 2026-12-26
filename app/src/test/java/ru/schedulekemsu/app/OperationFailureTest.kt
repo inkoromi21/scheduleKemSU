@@ -124,8 +124,8 @@ internal class OperationFailureTest {
       hasSession = true,
       section = ScheduleSection.OWN,
     ).withAccount(account)
-            .withOpenedSchedule(choice, null, ScheduleVisit(1, day), emptyList())
-            .withScheduleFailure(target, day, ScheduleRefreshSlot.DAY, "missing")
+      .withOpenedSchedule(choice, null, ScheduleVisit(1, day))
+      .withScheduleFailure(target, day, ScheduleRefreshSlot.DAY, "missing")
     assertFalse(state.shouldEnsureScheduleDay(day))
     assertTrue(state.shouldEnsureScheduleDay(day + 7))
         assertEquals("missing", state.dayMessages[target])

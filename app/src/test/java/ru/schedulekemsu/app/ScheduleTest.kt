@@ -20,7 +20,6 @@ import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.search.directoryMatches
-import ru.schedulekemsu.app.ui.state.PreviousSchedule
 import ru.schedulekemsu.app.ui.state.ScheduleSection
 import ru.schedulekemsu.app.ui.state.ScheduleVisit
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
@@ -949,20 +948,17 @@ internal class ScheduleTest : EiosApiTestSupport() {
         val group = TimeTable(Choice(42, "ПИ-251", ScheduleKind.GROUP), json(groupResponse), Week.ODD, personal = true)
         val teacher = TimeTable(Choice(18, "Петров Пётр", ScheduleKind.TEACHER), json(teacherResponse), Week.ODD)
         val visit = ScheduleVisit(1, selectedDay = 20_796)
-        val history = listOf(PreviousSchedule(null, group, null))
     val profile = ScheduleUiState(
-            section = ScheduleSection.PROFILE,
-            openedSchedule = teacher.choice,
-            schedule = teacher,
-            scheduleVisit = visit,
-            scheduleHistory = history
-        ).withSavedSchedules(listOf(group, teacher))
+      section = ScheduleSection.PROFILE,
+      openedSchedule = teacher.choice,
+      schedule = teacher,
+      scheduleVisit = visit,
+    ).withSavedSchedules(listOf(group, teacher))
 
         assertNull(profile.visibleSchedule)
         val returned = profile.copy(section = ScheduleSection.OWN)
         assertEquals(teacher, returned.visibleSchedule)
         assertEquals(visit, returned.scheduleVisit)
-        assertEquals(history, returned.scheduleHistory)
         assertEquals(group, profile.copy(openedSchedule = null, schedule = group)
             .withSavedSchedules(listOf(group, teacher)).schedule)
     }
@@ -982,12 +978,11 @@ internal class ScheduleTest : EiosApiTestSupport() {
         )
         val visit = ScheduleVisit(id = 7, selectedDay = 20_796)
     val state = ScheduleUiState(
-            hasSession = true,
-            schedule = table,
-            openedSchedule = table.choice,
-            scheduleVisit = visit,
-            scheduleHistory = listOf(PreviousSchedule(null, table, null))
-        )
+      hasSession = true,
+      schedule = table,
+      openedSchedule = table.choice,
+      scheduleVisit = visit,
+    )
 
         val profile = state.withNavigationSection(ScheduleSection.PROFILE)
         val settingsBack = profile.withNavigationSection(ScheduleSection.PROFILE)
@@ -997,28 +992,26 @@ internal class ScheduleTest : EiosApiTestSupport() {
             assertEquals(table, current.schedule)
             assertEquals(table.choice, current.openedSchedule)
             assertEquals(visit, current.scheduleVisit)
-            assertEquals(state.scheduleHistory, current.scheduleHistory)
         }
         assertEquals(ScheduleSection.OWN, schedule.section)
     }
 
-    @Test
-    fun selectedDayAndVisitIdentitySurviveScheduleReturn() {
-        val source = ScheduleVisit(id = 3, selectedDay = 20_796)
-        val detail = ScheduleVisit(id = 4, selectedDay = 20_803)
+  @Test
+  fun selectedDayUpdatesOnlyMatchingVisitIdentity() {
+    val source = ScheduleVisit(id = 3, selectedDay = 20_796)
+    val detail = ScheduleVisit(id = 4, selectedDay = 20_803)
     val sourceState = ScheduleUiState(scheduleVisit = source)
-        val selectedSource = sourceState.withScheduleVisitDay(source.id, 20_810)
-        val detailState = selectedSource.copy(
-            scheduleVisit = detail,
-            scheduleHistory = listOf(PreviousSchedule(null, null, selectedSource.scheduleVisit))
-        )
+    val selectedSource = sourceState.withScheduleVisitDay(source.id, 20_810)
+    val detailState = selectedSource.copy(scheduleVisit = detail)
 
-        val returned = detailState.withRestoredSchedule(detailState.scheduleHistory.last(), emptyList())
-
-        assertEquals(source.id, returned.scheduleVisit?.id)
-        assertEquals(20_810, returned.scheduleVisit?.selectedDay)
-        assertEquals(detail.id, detailState.withScheduleVisitDay(source.id, 20_817).scheduleVisit?.id)
-    }
+    assertEquals(source.id, selectedSource.scheduleVisit?.id)
+    assertEquals(20_810, selectedSource.scheduleVisit?.selectedDay)
+    assertEquals(detail.id, detailState.withScheduleVisitDay(source.id, 20_817).scheduleVisit?.id)
+    assertEquals(
+      20_803,
+      detailState.withScheduleVisitDay(source.id, 20_817).scheduleVisit?.selectedDay,
+    )
+  }
 
   @Test
   fun searchQueryAndCategorySurviveVisibilityAndScheduleNavigationChanges() = runBlocking {

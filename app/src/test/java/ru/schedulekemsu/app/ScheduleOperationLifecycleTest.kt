@@ -261,8 +261,10 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
 
     private fun opened() = MutableStateFlow(
     ScheduleUiState(hasSession = true).withAccount(account).withOpenedSchedule(
-            Choice(41, "A", ScheduleKind.GROUP), null, ScheduleVisit(1, 700), emptyList()
-        )
+      Choice(41, "A", ScheduleKind.GROUP),
+      null,
+      ScheduleVisit(1, 700),
+    ),
     )
 
     @Test fun cacheMissStorageFailureAndStaleVisitRemainDistinct() = runBlocking {
@@ -341,11 +343,15 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
         assertTrue(first.isCancelled && refresh.isCancelled)
         assertTrue(screen.value.manualRefreshes.isEmpty() && screen.value.openingSchedules.isEmpty())
         screen.value = screen.value.withOpenedSchedule(
-            Choice(91, "B", ScheduleKind.TEACHER), null, ScheduleVisit(2, 700), emptyList()
+      Choice(91, "B", ScheduleKind.TEACHER),
+      null,
+      ScheduleVisit(2, 700),
         )
         assertFalse(loads.ownsRefresh(manualKey, owner, account, account, ScheduleSection.OWN, 1))
         screen.value = screen.value.withOpenedSchedule(
-            Choice(41, "A", ScheduleKind.GROUP), null, ScheduleVisit(3, 700), emptyList()
+      Choice(41, "A", ScheduleKind.GROUP),
+      null,
+      ScheduleVisit(3, 700),
         )
         val next = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         loads.startOpening(schedule, Any(), next)
@@ -383,7 +389,9 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
         assertTrue(loads.syncCanPublish(schedule))
         assertTrue(screen.value.manualRefreshes.isEmpty())
         screen.value = screen.value.withAccount(next).withOpenedSchedule(
-            Choice(41, "A", ScheduleKind.GROUP), null, ScheduleVisit(4, 700), emptyList()
+      Choice(41, "A", ScheduleKind.GROUP),
+      null,
+      ScheduleVisit(4, 700),
         )
         val newSync = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         val newManual = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
