@@ -39,7 +39,9 @@ import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.ScheduleResponse
-import ru.schedulekemsu.app.dayDataOn
+import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
+import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
+import ru.schedulekemsu.app.domain.calendar.ScheduleRangeResult
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.findTeacher
 import ru.schedulekemsu.app.kemerovoDay
@@ -123,11 +125,53 @@ internal class ScheduleRepository(
       ttl = policy.relatedScheduleSyncInterval,
     )
 
+  fun queryDay(table: TimeTable?, day: Int, calendar: LocalAcademicCalendar): DayScheduleResult =
+    ScheduleDateQuery.daySchedule(table, day, calendar)
+
+  fun queryWeek(
+    table: TimeTable?,
+    day: Int,
+    calendar: LocalAcademicCalendar,
+  ): ScheduleRangeResult = ScheduleDateQuery.weekSchedule(table, day, calendar)
+
+  fun queryRange(
+    table: TimeTable?,
+    fromDay: Int,
+    toDay: Int,
+    calendar: LocalAcademicCalendar,
+  ): ScheduleRangeResult = ScheduleDateQuery.rangeSchedule(table, fromDay, toDay, calendar)
+
+  fun isDayCovered(table: TimeTable?, day: Int, calendar: LocalAcademicCalendar): Boolean =
+    ScheduleDateQuery.isDayCovered(table, day, calendar)
+
+  fun needsNetworkLoadForDay(
+    table: TimeTable?,
+    day: Int,
+    calendar: LocalAcademicCalendar,
+  ): Boolean = !isDayCovered(table, day, calendar)
+
+  suspend fun loadDayIfUncovered(
+    choice: Choice,
+    cached: TimeTable?,
+    knownPersonal: Boolean,
+    day: Int,
+    calendar: LocalAcademicCalendar,
+  ): TimeTable {
+    if (cached != null && isDayCovered(cached, day, calendar)) {
+      return cached
+    }
+    return loadRequestedSchedule(
+      choice = choice,
+      knownPersonal = knownPersonal,
+      selectedDay = day,
+    )
+  }
+
   // Missing days belong to the DAY slot. A silent TTL refresh has no manual
   // indicator, so starting it too would let the screen request the same day.
   fun shouldRefreshOnOpen(table: TimeTable, day: Int, calendar: LocalAcademicCalendar): Boolean =
     !table.snapshot.personal &&
-      table.dayDataOn(day, calendar) != null &&
+      isDayCovered(table, day, calendar) &&
       shouldRefreshRelatedSchedule(table)
 
   suspend fun mergeLocalSchedules(

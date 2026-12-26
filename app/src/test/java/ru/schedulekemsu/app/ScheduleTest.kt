@@ -1143,7 +1143,12 @@ internal class ScheduleTest : EiosApiTestSupport() {
         assertNull(restored.snapshot.firstDay)
         assertNull(restored.snapshot.lastDay)
         assertTrue(restored.snapshot.semesterWeeks.isEmpty())
-        assertEquals(listOf("История"), restored.lessonsOn(21004 - 7 * 35)?.map { it.subject })
+    assertEquals(
+      listOf("История" to WeekRange.Bounded(1, 15)),
+      restored.days.single().lessons.map { lesson -> lesson.subject to lesson.weeks },
+    )
+    // Without a known academic week number, a bounded lesson is not reported as confirmed.
+    assertNull(restored.lessonsOn(21004 - 7 * 35))
     }
 
     @Test

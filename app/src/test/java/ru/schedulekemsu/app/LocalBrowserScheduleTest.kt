@@ -348,13 +348,20 @@ internal class LocalBrowserScheduleTest {
         val explicit = browserSnapshot(referenceWeek = null, week = null).table()
         val week3Monday = period.firstDay + 14
 
-        val data = explicit.dayDataOn(week3Monday, noBinding)
-        assertNotNull(data)
-        assertNull(data?.weekNumber)
-        assertNull(data?.parity)
-        assertEquals(listOf("Математика", "Физика", "История").sorted(), data?.lessons?.map(Lesson::subject)?.sorted())
-        assertEquals(ObservedAcademicWeek(week3Monday, null, null), explicit.academicWeekOn(week3Monday, noBinding))
-        assertNull(explicit.dayDataOn(week3Monday + 7, noBinding))
+    // Monday has bounded and parity-dependent lessons that cannot be confirmed without week/parity.
+    assertNull(explicit.dayDataOn(week3Monday, noBinding))
+    assertNull(explicit.academicWeekOn(week3Monday, noBinding))
+    // Tuesday is genuinely empty in the loaded matrix, so it remains a confirmed empty day.
+    val emptyDay = explicit.dayDataOn(week3Monday + 1, noBinding)
+    assertNotNull(emptyDay)
+    assertNull(emptyDay?.weekNumber)
+    assertNull(emptyDay?.parity)
+    assertEquals(emptyList<Lesson>(), emptyDay?.lessons)
+    assertEquals(
+      ObservedAcademicWeek(week3Monday + 1, null, null),
+      explicit.academicWeekOn(week3Monday + 1, noBinding),
+    )
+    assertNull(explicit.dayDataOn(week3Monday + 7, noBinding))
     }
 
     @Test

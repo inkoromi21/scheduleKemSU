@@ -62,7 +62,7 @@ internal sealed interface WeekRange {
 
   fun matchesWeek(weekNumber: Int?): Boolean = when (this) {
     AllWeeks -> weekNumber == null || weekNumber > 0
-    is Bounded -> weekNumber == null || weekNumber in first..last
+    is Bounded -> weekNumber != null && weekNumber in first..last
     Invalid -> false
   }
 

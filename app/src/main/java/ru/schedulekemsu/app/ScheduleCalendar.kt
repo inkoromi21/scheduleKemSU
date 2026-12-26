@@ -11,6 +11,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
+import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
+import ru.schedulekemsu.app.domain.calendar.ScheduleUncoveredReason
 
 private const val MILLIS_PER_DAY = 86_400_000L
 internal val lessonTimeRange = Regex("^\\s*(\\d{1,2}:\\d{2})\\s*[-–—−]\\s*(\\d{1,2}:\\d{2})\\s*$")
@@ -35,7 +38,7 @@ internal fun lessonProgressAt(day: Int, time: String?, now: Long): Float? {
     return ((localMinute - start) / (end - start)).toFloat()
 }
 
-internal fun weekdayIndex(day: Int): Int = Math.floorMod(day + 3, 7)
+internal fun weekdayIndex(day: Int): Int = Math.floorMod(day.toLong() + 3L, 7L).toInt()
 
 internal fun mondayOf(day: Int): Int = day - weekdayIndex(day)
 
@@ -169,30 +172,15 @@ internal fun TimeTable.lessonsOn(day: Int, activePeriod: AcademicPeriod? = null)
 
 // Browser matrices contain the whole semester, so a confirmed calendar can resolve any date inside its bounds.
 // Older explicitly loaded weeks stay available through the legacy snapshot fallback without inventing parity.
-internal fun TimeTable.dayDataOn(day: Int, calendar: LocalAcademicCalendar): ScheduleDayData? {
-    localDayDataOn(day, calendar)?.let { return it }
-    val explicit = tableOn(day, calendar.period) ?: return null
-    if (explicit.snapshot.isSavedBrowserMatrix()) {
-    // An explicitly loaded week with no number remains readable. A rejected
-    // numbered matrix or conflicting calendar must not bypass checks through the legacy path.
-    if (
-      explicit.snapshot.referenceWeek != null ||
-      calendar.hasConflictingObservations() ||
-      !explicit.hasBrowserDay(day) ||
-      !explicit.snapshot.compatibleWith(calendar.period, null)
-    ) {
-      return null
-    }
-    }
-    return explicit.dayInPeriod(day)
-}
+internal fun TimeTable.dayDataOn(day: Int, calendar: LocalAcademicCalendar): ScheduleDayData? =
+  (ScheduleDateQuery.daySchedule(this, day, calendar) as? DayScheduleResult.Covered)?.data
 
 // The browser timetable uses a six-day teaching week. Missing teaching columns
 // in a partial matrix are different from columns with no matching lessons.
-private fun TimeTable.hasBrowserDay(day: Int): Boolean =
-    weekdayIndex(day) == 6 || days.any { it.number == weekdayIndex(day) + 1 }
+internal fun TimeTable.hasBrowserDay(day: Int): Boolean =
+  weekdayIndex(day) == 6 || days.any { it.number == weekdayIndex(day) + 1 }
 
-private fun LocalAcademicCalendar.numberedWeeks() = observedWeeks.values.filter {
+internal fun LocalAcademicCalendar.numberedWeeks() = observedWeeks.values.filter {
     (it.number ?: 0) > 0 && (period == null || it.day in period.firstDay..period.lastDay)
 }
 
@@ -207,13 +195,13 @@ private fun List<ObservedAcademicWeek>.conflicting(period: AcademicPeriod?): Boo
     }
 }
 
-private fun ObservedAcademicWeek.validParity() =
+internal fun ObservedAcademicWeek.validParity() =
     parity == null || parity == Week.BOTH || number?.weekParity() == parity
 
-private fun LocalAcademicCalendar.hasConflictingObservations(): Boolean =
+internal fun LocalAcademicCalendar.hasConflictingObservations(): Boolean =
   numberedWeeks().conflicting(period)
 
-private fun LocalAcademicCalendar.validObservationsFor(day: Int): List<ObservedAcademicWeek>? {
+internal fun LocalAcademicCalendar.validObservationsFor(day: Int): List<ObservedAcademicWeek>? {
   if (period != null && day !in period.firstDay..period.lastDay) {
     return null
   }
@@ -221,72 +209,44 @@ private fun LocalAcademicCalendar.validObservationsFor(day: Int): List<ObservedA
   return observations.takeUnless { it.conflicting(period) }
 }
 
-private fun Lesson.matchesScheduleDay(weekNumber: Int?, parity: Week?): Boolean =
-  (parity == null || parity == Week.BOTH || week == Week.BOTH || week == parity) &&
-    weeks.matchesWeek(weekNumber)
-
 internal fun TimeTable.lessonsOn(day: Int, calendar: LocalAcademicCalendar): List<Lesson>? =
     dayDataOn(day, calendar)?.lessons
 
 internal fun TimeTable.localLessonsOn(day: Int, calendar: LocalAcademicCalendar): List<Lesson>? =
     localDayDataOn(day, calendar)?.lessons
 
-internal fun TimeTable.localDayDataOn(day: Int, calendar: LocalAcademicCalendar): ScheduleDayData? {
-    val period = calendar.period
-  val observations = calendar.validObservationsFor(day) ?: return null
-    val calendarAnchor = observations.maxByOrNull { it.day }
-    val calendarWeek = calendarAnchor?.let { academicWeekForDay(day, it, period) }
-    if (calendarAnchor != null && calendarWeek == null) return null
-    val candidates = (listOf(this) + previousPeriods).filter { table ->
-        val snapshot = table.snapshot
-        snapshot.isSavedBrowserMatrix() && table.hasBrowserDay(day) &&
-            snapshot.compatibleWith(period, calendarAnchor)
-    }.sortedWith(
-        compareByDescending<TimeTable> { it.snapshot.receivedAt ?: 0L }
-            .thenByDescending { it.snapshot.savedAt }
-    )
-    for (candidate in candidates) {
-        val anchor = calendarAnchor ?: candidate.snapshot.calendarAnchor() ?: continue
-        if (!anchor.validParity()) continue
-        val week = calendarWeek ?: academicWeekForDay(day, anchor, period) ?: continue
-        val weekNumber = week.number?.takeIf { it > 0 } ?: continue
-        if (period == null) {
-            val anchorNumber = anchor.number?.takeIf { it > 0 } ?: continue
-            val lastWeek = maxOf(anchorNumber, candidate.explicitLastLessonWeek() ?: anchorNumber)
-            val firstDay = mondayOf(anchor.day) + 7 * (1 - anchorNumber)
-            val lastDay = mondayOf(anchor.day) + 7 * (lastWeek - anchorNumber) + 6
-            if (day !in firstDay..lastDay) continue
-        }
-        val parity = week.parity?.takeIf { it != Week.BOTH } ?: weekNumber.weekParity()
-        val lessons = candidate.lessonsForWeekday(weekdayIndex(day) + 1).filter { lesson ->
-      lesson.matchesScheduleDay(weekNumber, parity)
-        }
-        return ScheduleDayData(candidate.snapshot, lessons, weekNumber, parity)
-    }
-    return null
-}
+internal fun TimeTable.localDayDataOn(day: Int, calendar: LocalAcademicCalendar): ScheduleDayData? =
+  (ScheduleDateQuery.resolveLocalBrowserDay(this, day, calendar) as? DayScheduleResult.Covered)
+    ?.data
 
-private fun ScheduleSnapshot.isSavedBrowserMatrix(): Boolean =
-    kind != ScheduleKind.ROOM &&
+internal fun ScheduleSnapshot.isSavedBrowserMatrix(): Boolean = kind != ScheduleKind.ROOM &&
         (storedPeriodKey?.startsWith("browser:") == true || "table" in body) &&
         (personal || kind == ScheduleKind.GROUP || kind == ScheduleKind.TEACHER)
 
-private fun ScheduleSnapshot.compatibleWith(
+private fun ScheduleSnapshot.matchesPeriod(period: AcademicPeriod, anchor: Int?): Boolean {
+  if (anchor != null && anchor !in period.firstDay..period.lastDay) {
+    return false
+  }
+  val periodSemester = period.key
+    .takeIf { key -> key.startsWith("semester:") }
+    ?.removePrefix("semester:")
+    ?.toIntOrNull()
+  if (semesterId != null && periodSemester != null && semesterId != periodSemester) {
+    return false
+  }
+  return anchor != null || semesterId != null
+}
+
+internal fun ScheduleSnapshot.compatibleWith(
     period: AcademicPeriod?, calendarAnchor: ObservedAcademicWeek?
 ): Boolean {
     val anchor = anchorDay()
     if (storedPeriodKey?.startsWith("browser:") == true && anchor != null &&
         storedPeriodKey != "browser:${mondayOf(anchor)}"
     ) return false
-    if (period != null) {
-        if (anchor != null && anchor !in period.firstDay..period.lastDay) return false
-        val periodSemester = period.key
-            .takeIf { it.startsWith("semester:") }
-            ?.removePrefix("semester:")
-            ?.toIntOrNull()
-        if (semesterId != null && periodSemester != null && semesterId != periodSemester) return false
-        if (anchor == null && semesterId == null) return false
-    }
+  if (period != null && !matchesPeriod(period, anchor)) {
+    return false
+  }
     if (calendarAnchor == null) return true
     if (anchor == null) return false
     val reference = referenceWeek?.takeIf { it > 0 } ?: return false
@@ -297,19 +257,18 @@ private fun ScheduleSnapshot.compatibleWith(
     return reference.weekParity() == expectedParity
 }
 
-private fun ScheduleSnapshot.calendarAnchor(): ObservedAcademicWeek? {
+internal fun ScheduleSnapshot.calendarAnchor(): ObservedAcademicWeek? {
     val anchor = anchorDay() ?: return null
     val reference = referenceWeek?.takeIf { it > 0 } ?: return null
     return ObservedAcademicWeek(anchor, reference, week)
 }
 
-private fun TimeTable.explicitLastLessonWeek(): Int? =
-    (listOf(this) + weekTables.values)
-        .asSequence()
-        .flatMap { it.days.asSequence() }
-        .flatMap { it.lessons.asSequence() }
-    .mapNotNull { (it.weeks as? WeekRange.Bounded)?.last }
-        .maxOrNull()
+internal fun TimeTable.explicitLastLessonWeek(): Int? = (listOf(this) + weekTables.values)
+  .asSequence()
+  .flatMap { it.days.asSequence() }
+  .flatMap { it.lessons.asSequence() }
+  .mapNotNull { (it.weeks as? WeekRange.Bounded)?.last }
+  .maxOrNull()
 
 internal fun TimeTable.tableOn(day: Int, activePeriod: AcademicPeriod?): TimeTable? {
     // A browser key identifies the explicit week independently of the university period ID.
@@ -418,7 +377,7 @@ internal fun TimeTable.academicWeekOn(day: Int, calendar: LocalAcademicCalendar)
     return panel?.copy(day = day) ?: data?.let { ObservedAcademicWeek(day, null, it.parity) }
 }
 
-private fun Int.weekParity(): Week = if (Math.floorMod(this, 2) == 0) Week.EVEN else Week.ODD
+internal fun Int.weekParity(): Week = if (Math.floorMod(this, 2) == 0) Week.EVEN else Week.ODD
 
 private fun Week.parityAfterWeeks(weekOffset: Int): Week = when {
   Math.floorMod(weekOffset, 2) == 0 -> this
@@ -435,31 +394,62 @@ private fun ScheduleSnapshot.parityAt(offset: Int, number: Int?): Week? {
 internal fun TimeTable.lessonsInPeriod(day: Int, selectedWeek: Int? = null): List<Lesson>? =
     dayInPeriod(day, selectedWeek)?.lessons
 
-internal fun TimeTable.dayInPeriod(day: Int, selectedWeek: Int? = null): ScheduleDayData? {
-    if (snapshot.firstDay?.let { day < it } == true || snapshot.lastDay?.let { day > it } == true) return null
-    val anchor = snapshot.anchorDay()
+internal fun TimeTable.dayInPeriod(day: Int, selectedWeek: Int? = null): ScheduleDayData? =
+  (resolveDayInPeriod(day, selectedWeek) as? DayScheduleResult.Covered)?.data
+
+private fun ScheduleSnapshot.isWithinPeriodCoverage(
+  day: Int,
+  anchor: Int?,
+  weekNumber: Int?,
+): Boolean {
+  val beforeFirst = firstDay != null && day < firstDay
+  val afterLast = lastDay != null && day > lastDay
+  if (beforeFirst || afterLast) {
+    return false
+  }
+  if (
+    weekNumber != null &&
+    (weekNumber < 1 || (semesterWeeks.isNotEmpty() && weekNumber !in semesterWeeks))
+  ) {
+    return false
+  }
+  if (semesterWeeks.isEmpty() && firstDay == null && lastDay == null) {
+    return anchor != null && mondayOf(day) == mondayOf(anchor)
+  }
+  return true
+}
+
+internal fun TimeTable.resolveDayInPeriod(day: Int, selectedWeek: Int? = null): DayScheduleResult {
+  val anchor = snapshot.anchorDay()
   val rawReferenceWeek = snapshot.referenceWeek
   if (rawReferenceWeek != null && rawReferenceWeek < 1) {
-    return null
+    return DayScheduleResult.Uncovered(day, ScheduleUncoveredReason.INCOMPATIBLE_CALENDAR)
   }
-  val referenceWeek = rawReferenceWeek
-    val offset = if (selectedWeek != null && referenceWeek != null) selectedWeek - referenceWeek
-        else anchor?.let { (mondayOf(day) - mondayOf(it)) / 7 } ?: 0
-    val weekNumber = selectedWeek ?: referenceWeek?.let { it + offset }
-    if (weekNumber != null &&
-        (weekNumber < 1 || (snapshot.semesterWeeks.isNotEmpty() && weekNumber !in snapshot.semesterWeeks))
-    ) return null
-    if (snapshot.semesterWeeks.isEmpty() && snapshot.firstDay == null && snapshot.lastDay == null &&
-        (anchor == null || mondayOf(day) != mondayOf(anchor))
-    ) return null
-    val storedWeek = weekNumber?.let { weekTables[it] }
-    if (storedWeek != null) return storedWeek.dayInPeriod(day, selectedWeek = weekNumber)
-    if (snapshot.sourceWeekId != null && snapshot.weekIds.isNotEmpty() &&
-        weekNumber?.let(snapshot.weekIds::get) != snapshot.sourceWeekId
-    ) return null
-    val parity = snapshot.parityAt(offset, weekNumber)
-  val lessons = lessonsForWeekday(weekdayIndex(day) + 1).filter { lesson ->
-    lesson.matchesScheduleDay(weekNumber, parity)
+  val offset = if (selectedWeek != null && rawReferenceWeek != null) {
+    selectedWeek - rawReferenceWeek
+  } else {
+    anchor?.let { anchorDay -> (mondayOf(day) - mondayOf(anchorDay)) / 7 } ?: 0
   }
-    return ScheduleDayData(snapshot, lessons, weekNumber, parity)
+  val weekNumber = selectedWeek ?: rawReferenceWeek?.let { reference -> reference + offset }
+  if (!snapshot.isWithinPeriodCoverage(day, anchor, weekNumber)) {
+    return DayScheduleResult.Uncovered(day, ScheduleUncoveredReason.OUTSIDE_COVERAGE)
+  }
+  val storedWeek = weekNumber?.let { number -> weekTables[number] }
+  if (storedWeek != null) {
+    return storedWeek.resolveDayInPeriod(day, selectedWeek = weekNumber)
+  }
+  if (
+    snapshot.sourceWeekId != null &&
+    snapshot.weekIds.isNotEmpty() &&
+    weekNumber?.let(snapshot.weekIds::get) != snapshot.sourceWeekId
+  ) {
+    return DayScheduleResult.Uncovered(day, ScheduleUncoveredReason.MISSING_SCHEDULE_DATA)
+  }
+  return ScheduleDateQuery.evaluateDayLessons(
+    day = day,
+    snapshot = snapshot,
+    weekdayLessons = lessonsForWeekday(weekdayIndex(day) + 1),
+    weekNumber = weekNumber,
+    parity = snapshot.parityAt(offset, weekNumber),
+  )
 }

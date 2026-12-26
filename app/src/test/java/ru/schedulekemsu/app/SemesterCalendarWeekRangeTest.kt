@@ -270,11 +270,16 @@ internal class SemesterCalendarWeekRangeTest {
       referenceWeek = null,
       week = null,
     ).table()
-    val fallbackSubjects = unnumberedTable
-      .dayDataOn(dayInWeek(3), LocalAcademicCalendar(null, emptyMap()))
-      ?.lessons
-      ?.map(Lesson::subject)
-    assertEquals(listOf("Все недели", "Семестр 1..16"), fallbackSubjects)
+    // Unknown week number with bounded lessons cannot be confirmed as complete or empty.
+    assertNull(
+      unnumberedTable.dayDataOn(dayInWeek(3), LocalAcademicCalendar(null, emptyMap())),
+    )
+    // Tuesday in the same unnumbered matrix has zero lessons, so it stays a confirmed empty day.
+    val emptyCalendar = LocalAcademicCalendar(null, emptyMap())
+    assertEquals(
+      emptyList<Lesson>(),
+      unnumberedTable.lessonsOn(dayInWeek(3, weekdayOffset = 1), emptyCalendar),
+    )
   }
 
   @Test
@@ -357,10 +362,12 @@ internal class SemesterCalendarWeekRangeTest {
       week = Week.ODD,
     ).table()
 
-    // Confirmed empty day inside period (week 5, all lessons ended or invalid).
-    val emptyWeek5 = table.dayDataOn(dayInWeek(5), calendar)
-    assertNotNull(emptyWeek5)
-    assertEquals(emptyList<Lesson>(), emptyWeek5?.lessons)
+    // Week 5 has a finished lesson plus a corrupted lesson -> NOT falsely reported as empty day.
+    assertNull(table.dayDataOn(dayInWeek(5), calendar))
+    // Tuesday (day 2) has no corrupted lessons -> confirmed empty day inside period.
+    val emptyWeek5Tuesday = table.dayDataOn(dayInWeek(5, weekdayOffset = 1), calendar)
+    assertNotNull(emptyWeek5Tuesday)
+    assertEquals(emptyList<Lesson>(), emptyWeek5Tuesday?.lessons)
 
     // Dates outside confirmed period coverage return null.
     assertNull(table.dayDataOn(period.firstDay - 1, calendar))
@@ -458,7 +465,7 @@ internal class SemesterCalendarWeekRangeTest {
     assertTrue(WeekRange.Bounded(1, 16).matchesWeek(1))
     assertTrue(WeekRange.Bounded(1, 16).matchesWeek(16))
     assertFalse(WeekRange.Bounded(1, 16).matchesWeek(17))
-    assertTrue(WeekRange.Bounded(1, 16).matchesWeek(null))
+    assertFalse(WeekRange.Bounded(1, 16).matchesWeek(null))
     assertFalse(WeekRange.Invalid.matchesWeek(1))
     assertFalse(WeekRange.Invalid.matchesWeek(null))
   }
