@@ -18,8 +18,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import ru.schedulekemsu.app.room.RoomUniversityStorage
 import ru.schedulekemsu.app.room.UniversityRoomDatabase
-import ru.schedulekemsu.app.ui.design.AppThemeMode
-import ru.schedulekemsu.app.ui.design.AppearanceSettings
+import ru.schedulekemsu.app.data.settings.AppearanceSettings
+import ru.schedulekemsu.app.domain.model.AppThemeMode
 import java.io.File
 import kotlin.coroutines.CoroutineContext
 import java.util.concurrent.CountDownLatch

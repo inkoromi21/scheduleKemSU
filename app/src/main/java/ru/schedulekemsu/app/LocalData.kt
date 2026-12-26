@@ -36,6 +36,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 internal class AuthStorageUnavailable : Exception(
     "Защищённое хранилище недоступно. Попробуйте ещё раз."
@@ -116,6 +117,16 @@ internal class LocalData(
     @Volatile private var generation = activeGeneration
     // Capture when starting account work, before waiting for a response or a writer lock.
     val accountContext: CoroutineContext get() = generation + cacheGeneration
+
+  suspend fun <T> withCapturedGeneration(captured: CoroutineContext, block: suspend () -> T): T {
+    val caller = currentCoroutineContext()
+    val accountElement =
+      if (caller[AccountGeneration] == null) captured[AccountGeneration] else null
+    val cacheElement =
+      if (caller[CacheGeneration] == null) captured[CacheGeneration] else null
+    val merged = (accountElement ?: EmptyCoroutineContext) + (cacheElement ?: EmptyCoroutineContext)
+    return if (merged === EmptyCoroutineContext) block() else withContext(merged) { block() }
+  }
 
     private fun bindAccount(login: String?, newSession: Boolean = false) {
         if (newSession || login == null || activeGeneration.login != login) {
@@ -514,6 +525,7 @@ internal class LocalData(
         dropLegacyPreferences()
         check(context.deleteSharedPreferences(ACCOUNT_SCHEDULE_CACHE))
         check(context.deleteSharedPreferences(ACCOUNT_DATA))
+    check(context.deleteSharedPreferences(SUBGROUP_PREFERENCES))
         deleteIfPresent(pendingFile)
         deleteIfPresent(pendingScheduleFile)
         deleteIfPresent(scheduleFile)

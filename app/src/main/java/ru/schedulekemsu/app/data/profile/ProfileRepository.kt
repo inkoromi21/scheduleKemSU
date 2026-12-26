@@ -2,6 +2,7 @@ package ru.schedulekemsu.app.data.profile
 
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -196,12 +197,32 @@ internal class ProfileRepository(
   }
 
   suspend fun saveProfile(profile: UserProfile, stillCurrent: () -> Boolean = { true }) {
-    val startEpoch = cacheEpoch
+    saveProfileGuarded(
+      profile = profile,
+      startEpoch = cacheEpoch,
+      storageContext = local?.accountContext,
+      stillCurrent = stillCurrent,
+    )
+  }
+
+  private suspend fun saveProfileGuarded(
+    profile: UserProfile,
+    startEpoch: Any,
+    storageContext: CoroutineContext?,
+    stillCurrent: () -> Boolean,
+  ) {
     val account = authorizedClient.currentAccount() ?: throw EiosSessionUnavailable()
-    if (profile.role != account.role || !isOperationCurrent(account, stillCurrent)) {
+    if (profile.role != account.role ||
+      !isOperationCurrent(account, stillCurrent) ||
+      cacheEpoch !== startEpoch
+    ) {
       throw EiosSessionUnavailable()
     }
-    local?.saveProfile(account.login, profile)
+    if (local != null && storageContext != null) {
+      local.withCapturedGeneration(storageContext) {
+        local.saveProfile(account.login, profile)
+      }
+    }
     if (!isOperationCurrent(account, stillCurrent) || cacheEpoch !== startEpoch) {
       throw EiosSessionUnavailable()
     }
@@ -225,9 +246,10 @@ internal class ProfileRepository(
 
   suspend fun loadOwnGroups(): List<Choice> = withContext(Dispatchers.IO) {
     val startEpoch = cacheEpoch
+    val storageContext = local?.accountContext
     val requestAccount = authorizedClient.currentAccount() ?: throw EiosSessionUnavailable()
     val items = requestGate.read(Catalog.OWN.method).objects(Catalog.OWN.list)
-    if (!authorizedClient.isSameAccount(requestAccount)) {
+    if (!authorizedClient.isSameAccount(requestAccount) || cacheEpoch !== startEpoch) {
       throw EiosSessionUnavailable()
     }
     val updatedGroups = items.map { item ->
@@ -245,8 +267,15 @@ internal class ProfileRepository(
     if (hasSemesterChanged(previousGroups, updatedGroups)) {
       onSemesterChanged()
     }
-    local?.saveOwnGroups(requestAccount.login, updatedGroups)
-    if (!authorizedClient.isSameAccount(requestAccount)) {
+    if (!authorizedClient.isSameAccount(requestAccount) || cacheEpoch !== startEpoch) {
+      throw EiosSessionUnavailable()
+    }
+    if (local != null && storageContext != null) {
+      local.withCapturedGeneration(storageContext) {
+        local.saveOwnGroups(requestAccount.login, updatedGroups)
+      }
+    }
+    if (!authorizedClient.isSameAccount(requestAccount) || cacheEpoch !== startEpoch) {
       throw EiosSessionUnavailable()
     }
     updateProfileState(requestAccount, startEpoch) { current ->
@@ -355,6 +384,7 @@ internal class ProfileRepository(
   private data class ProfileLoadContext(
     val account: AccountIdentity,
     val startEpoch: Any,
+    val storageContext: CoroutineContext?,
     val refreshOwnGroups: Boolean,
     val forceRefresh: Boolean,
     val onPartFinished: (ProfileRequest) -> Unit,
@@ -381,6 +411,7 @@ internal class ProfileRepository(
     val context = ProfileLoadContext(
       account = account,
       startEpoch = cacheEpoch,
+      storageContext = local?.accountContext,
       refreshOwnGroups = refreshOwnGroups,
       forceRefresh = forceRefresh,
       onPartFinished = onPartFinished,
@@ -413,7 +444,11 @@ internal class ProfileRepository(
       }
     }
     ensureEpochAndAccount(context)
-    local?.markProfileUpdated(account.login, clock.epochMillis())
+    if (local != null && context.storageContext != null) {
+      local.withCapturedGeneration(context.storageContext) {
+        local.markProfileUpdated(account.login, clock.epochMillis())
+      }
+    }
     ensureEpochAndAccount(context)
     return tracker.profile
   }
@@ -479,7 +514,12 @@ internal class ProfileRepository(
   ) {
     currentCoroutineContext().ensureActive()
     ensureEpochAndAccount(context)
-    saveProfile(updated, context.stillCurrent)
+    saveProfileGuarded(
+      profile = updated,
+      startEpoch = context.startEpoch,
+      storageContext = context.storageContext,
+      stillCurrent = context.stillCurrent,
+    )
     tracker.profile = updated
     context.onPart(updated)
   }

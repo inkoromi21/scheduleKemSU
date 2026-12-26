@@ -1,21 +1,23 @@
 package ru.schedulekemsu.app
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
-import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.domain.model.AppThemeMode
 
 internal class ScheduleRepository(
     api: EiosApi,
   private val authRepository: AuthRepository,
   private val authorizedClient: EiosAuthorizedClient,
-  private val requestGate: ScheduleRequestGate,
   private val scheduleRepository: DomainScheduleRepository,
   private val profileRepository: ProfileRepository,
   internal val directoryRepository: DirectoryRepository,
+  internal val settingsRepository: SettingsRepository,
     private val local: LocalData? = null,
 ) {
     private val browser = api.browser
@@ -23,6 +25,7 @@ internal class ScheduleRepository(
   val supportsPerWeekDownload: Boolean get() = scheduleRepository.supportsPerWeekDownload
   val authorization = authRepository.authorization
   val account = authRepository.account
+  val theme: StateFlow<AppThemeMode> = settingsRepository.theme
   val profileStudyChanges: Flow<Int> = profileRepository.profileStudyChanges
 
   var session: Session?
@@ -46,25 +49,15 @@ internal class ScheduleRepository(
 
   suspend fun logout() = authRepository.logout()
 
-    suspend fun cacheUsage(login: String): CacheUsage? {
-    val account = authorizedClient.currentAccount()?.takeIf { it.login == login } ?: return null
-        val usage = local?.cacheUsage(login) ?: return null
-    return usage.takeIf { authorizedClient.isSameAccount(account) }
-    }
+  suspend fun setTheme(mode: AppThemeMode) {
+    settingsRepository.setTheme(mode)
+  }
 
-    suspend fun clearCachedData(login: String) {
-    val account = authorizedClient.currentAccount()
-      ?.takeIf { it.login == login }
-      ?: throw EiosSessionUnavailable()
-    try {
-      local?.clearCachedData(login)
-      if (!authorizedClient.isSameAccount(account)) {
-        throw EiosSessionUnavailable()
-      }
-    } finally {
-      clearRepositoryCaches()
-    }
-    }
+  suspend fun cacheUsage(login: String): CacheUsage? = settingsRepository.cacheUsage(login)
+
+  suspend fun clearCachedData(login: String) {
+    settingsRepository.clearCachedData(login)
+  }
 
   suspend fun profileCache(stillCurrent: () -> Boolean = { true }): ProfileCache? =
     profileRepository.profileCache(stillCurrent)
@@ -110,13 +103,6 @@ internal class ScheduleRepository(
     onPart = onPart,
   )
 
-  private fun clearRepositoryCaches() {
-    directoryRepository.clearMemoryCache()
-    profileRepository.clearMemoryCache()
-    scheduleRepository.clearMemoryCache()
-    requestGate.resetScope()
-  }
-
   suspend fun restoreSession() = authRepository.restoreSession()
 
     suspend fun restoreLocalData(): RestoredLocalData? {
@@ -129,7 +115,7 @@ internal class ScheduleRepository(
     val calendar = local?.cachedCalendar()
     val restored = RestoredLocalData(
       session = restoredSession,
-      selectedSubgroups = local?.selectedSubgroups(account.login).orEmpty(),
+      selectedSubgroups = settingsRepository.selectedSubgroups(),
       schedules = local?.readSchedules(account.login).orEmpty(),
       academicPeriod = calendar?.period,
       observedWeeks = calendar?.observedWeeks.orEmpty(),
@@ -141,23 +127,10 @@ internal class ScheduleRepository(
     return restored
     }
 
-    suspend fun selectedSubgroups(): Map<Int, Int> {
-    val account = authorizedClient.currentAccount() ?: return emptyMap()
-        val selected = local?.selectedSubgroups(account.login).orEmpty()
-    return selected.takeIf { authorizedClient.isSameAccount(account) }.orEmpty()
-    }
+  suspend fun selectedSubgroups(): Map<Int, Int> = settingsRepository.selectedSubgroups()
 
-    suspend fun saveSelectedSubgroup(groupId: Int, subgroupId: Int?): Map<Int, Int> {
-    val account = authorizedClient.currentAccount() ?: throw EiosSessionUnavailable()
-    if (!authorizedClient.isSameAccount(account)) {
-      throw EiosSessionUnavailable()
-    }
-        val selected = local?.setSelectedSubgroup(account.login, groupId, subgroupId).orEmpty()
-    if (!authorizedClient.isSameAccount(account)) {
-      throw EiosSessionUnavailable()
-    }
-        return selected
-    }
+  suspend fun saveSelectedSubgroup(groupId: Int, subgroupId: Int?): Map<Int, Int> =
+    settingsRepository.saveSelectedSubgroup(groupId, subgroupId)
 
   suspend fun scheduleDirectory(kind: ScheduleKind): List<ScheduleDirectoryEntry> =
     directoryRepository.scheduleDirectory(kind)

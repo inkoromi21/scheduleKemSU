@@ -16,8 +16,8 @@ import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.*
 import org.junit.Test
-import ru.schedulekemsu.app.ui.design.AppThemeMode
-import ru.schedulekemsu.app.ui.design.AppearanceSettings
+import ru.schedulekemsu.app.data.settings.AppearanceSettings
+import ru.schedulekemsu.app.domain.model.AppThemeMode
 import java.io.File
 import java.security.KeyStore
 import java.util.concurrent.CountDownLatch
@@ -184,7 +184,7 @@ internal class LocalDataTest : StorageFixture() {
         other.setSelectedSubgroup(second, 11, 102)
         other.clearAccount()
         login(other)
-        assertEquals(mapOf(11 to 101), other.selectedSubgroups(first))
+    assertTrue(other.selectedSubgroups(first).isEmpty())
         assertTrue(other.readSchedules(first).isEmpty())
     }
 

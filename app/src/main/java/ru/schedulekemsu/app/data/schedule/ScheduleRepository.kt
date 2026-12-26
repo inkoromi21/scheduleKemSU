@@ -68,6 +68,9 @@ internal class ScheduleRepository(
   private val freshness = CacheFreshness(policy)
 
   @Volatile
+  private var cacheEpoch: Any = Any()
+
+  @Volatile
   private var semesterCalendar: ScheduleCalendarData? = null
 
   @Volatile
@@ -85,6 +88,7 @@ internal class ScheduleRepository(
   }
 
   fun clearMemoryCache() {
+    cacheEpoch = Any()
     semesterCalendar = null
     accountScheduleKeys = emptySet()
   }
@@ -175,12 +179,18 @@ internal class ScheduleRepository(
     if (fresh.isEmpty() || !stillCurrent() || !canWrite()) {
       return emptyList()
     }
+    val startEpoch = cacheEpoch
+    val storageContext = local?.accountContext
     val account = authorizedClient.currentAccount() ?: return emptyList()
-    if (!canContinueWrite(account, stillCurrent, canWrite)) {
+    if (!canContinueWrite(account, stillCurrent, canWrite) || cacheEpoch !== startEpoch) {
       return emptyList()
     }
-    local?.saveSchedules(account.login, fresh)
-    if (!canContinueWrite(account, stillCurrent, canWrite)) {
+    if (local != null && storageContext != null) {
+      local.withCapturedGeneration(storageContext) {
+        local.saveSchedules(account.login, fresh)
+      }
+    }
+    if (!canContinueWrite(account, stillCurrent, canWrite) || cacheEpoch !== startEpoch) {
       return emptyList()
     }
     val savedPersonal = if (fresh.any { table -> table.snapshot.personal }) {
@@ -188,13 +198,13 @@ internal class ScheduleRepository(
     } else {
       emptyList()
     }
-    if (!canContinueWrite(account, stillCurrent, canWrite)) {
+    if (!canContinueWrite(account, stillCurrent, canWrite) || cacheEpoch !== startEpoch) {
       return emptyList()
     }
     val updated = fresh.distinctBy { table -> table.choice.key }.map { table ->
       resolveStoredTable(table, savedPersonal)
     }
-    if (!canContinueWrite(account, stillCurrent, canWrite)) {
+    if (!canContinueWrite(account, stillCurrent, canWrite) || cacheEpoch !== startEpoch) {
       return emptyList()
     }
     return updated
@@ -700,14 +710,23 @@ internal class ScheduleRepository(
     if (confirmedToday != null) {
       return confirmedToday.number to confirmedToday.parity
     }
+    val startEpoch = cacheEpoch
+    val storageContext = local?.accountContext
     val response = readCurrentDayInfo(allowDayFallback)
     val today = response?.optionalObject("currentDay")
     val parity = parseWeekParity(today?.strictOptionalText("weekType"))
     val weekNumber = (today?.get("weekNum") as? JsonPrimitive)?.intOrNull?.takeIf { num ->
       num > 0
     }
-    if (response != null && referenceDay == kemerovoDay(clock.epochMillis())) {
-      local?.saveObservedAcademicWeek(ObservedAcademicWeek(referenceDay, weekNumber, parity))
+    if (response != null &&
+      referenceDay == kemerovoDay(clock.epochMillis()) &&
+      cacheEpoch === startEpoch &&
+      local != null &&
+      storageContext != null
+    ) {
+      local.withCapturedGeneration(storageContext) {
+        local.saveObservedAcademicWeek(ObservedAcademicWeek(referenceDay, weekNumber, parity))
+      }
     }
     return weekNumber to parity
   }
@@ -744,6 +763,8 @@ internal class ScheduleRepository(
     weekNumber: Int?,
     parity: Week?,
   ): ScheduleCalendarData {
+    val startEpoch = cacheEpoch
+    val storageContext = local?.accountContext
     val weeks = requestGate.read("weekList").objects("result")
     val weekIds = buildMap {
       for (row in weeks) {
@@ -764,10 +785,22 @@ internal class ScheduleRepository(
     val observed = weekNumber?.let { num ->
       academicPeriod(calendar.periodKey, referenceDay, num, weekIds.keys)
     }
-    val saved = observed?.let { period -> local?.observeAcademicPeriod(period) ?: period }
+    val saved = observed?.let { period ->
+      if (cacheEpoch === startEpoch && local != null && storageContext != null) {
+        local.withCapturedGeneration(storageContext) {
+          local.observeAcademicPeriod(period)
+        }
+      } else {
+        period
+      }
+    }
     return calendar
       .copy(period = saved?.takeIf { period -> period.key == calendar.periodKey })
-      .also { resolved -> semesterCalendar = resolved }
+      .also { resolved ->
+        if (cacheEpoch === startEpoch) {
+          semesterCalendar = resolved
+        }
+      }
   }
 
   private fun ObservedAcademicWeek.isConfirmed(): Boolean = (number ?: 0) > 0 && parity != null
@@ -776,6 +809,8 @@ internal class ScheduleRepository(
     today: Int,
     account: AccountIdentity,
   ): ObservedAcademicWeek? {
+    val startEpoch = cacheEpoch
+    val storageContext = local?.accountContext
     val observations = local?.observedAcademicWeeks().orEmpty()
     val storedConfirmed = local?.let {
       observations[today]?.takeIf { observation -> observation.isConfirmed() }
@@ -798,10 +833,17 @@ internal class ScheduleRepository(
       observations = observations.filterValues { observation -> observation.isConfirmed() },
     )
     val week = academicWeekForDay(today, anchor, period)
-    if (storedConfirmed == null && confirmed != null) {
-      local?.saveObservedAcademicWeek(confirmed)
-      if (week != null && week.day != confirmed.day) {
-        local?.saveObservedAcademicWeek(week)
+    if (storedConfirmed == null &&
+      confirmed != null &&
+      cacheEpoch === startEpoch &&
+      local != null &&
+      storageContext != null
+    ) {
+      local.withCapturedGeneration(storageContext) {
+        local.saveObservedAcademicWeek(confirmed)
+        if (week != null && week.day != confirmed.day) {
+          local.saveObservedAcademicWeek(week)
+        }
       }
     }
     return week

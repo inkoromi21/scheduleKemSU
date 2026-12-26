@@ -9,6 +9,7 @@ import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.PhotoCodec
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.settings.SettingsRepository
 
 internal fun scheduleRepository(
   api: EiosApi,
@@ -69,14 +70,24 @@ internal fun scheduleRepository(
     },
     readOwnGroups = profileRepository::currentOwnGroups,
   )
+  val settingsRepository = SettingsRepository(
+    authorizedClient = authorizedClient,
+    local = local,
+    clearMemoryCaches = {
+      directoryRepository.clearMemoryCache()
+      profileRepository.clearMemoryCache()
+      domainScheduleRepository.clearMemoryCache()
+      requestGate.resetScope()
+    },
+  )
   val facade = ScheduleRepository(
     api = api,
     authRepository = authRepository,
     authorizedClient = authorizedClient,
-    requestGate = requestGate,
     scheduleRepository = domainScheduleRepository,
     profileRepository = profileRepository,
     directoryRepository = directoryRepository,
+    settingsRepository = settingsRepository,
     local = local,
   )
   authRepository.addSessionChangeListener(requestGate::onSessionChanged)

@@ -46,9 +46,14 @@ import ru.schedulekemsu.app.ui.state.withOwnScheduleRestored
 internal class ScheduleViewModel(application: Application) : AndroidViewModel(application) {
     private val runtime = ScheduleRuntime.get(application)
     private val repository = runtime.repository
+  private val settingsRepository = runtime.settingsRepository
     private val connectivity = runtime.connectivity
     private val screen = MutableStateFlow(ScreenState())
-    private val composedState = combine(screen, repository.authorization, runtime.appearance.theme) { current, authorization, theme ->
+  private val composedState = combine(
+    screen,
+    repository.authorization,
+    settingsRepository.theme,
+  ) { current, authorization, theme ->
         current.copy(authorization = authorization, themeMode = theme)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, screen.value)
     val appState = composedState.map(ScreenState::toAppUiState).distinctUntilChanged()
@@ -63,13 +68,13 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toProfileUiState())
     val cacheSettingsState = composedState.map(ScreenState::toCacheSettingsUiState).distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toCacheSettingsUiState())
-    val theme = runtime.appearance.theme
+  val theme = settingsRepository.theme
 
     fun setTheme(mode: AppThemeMode) {
         viewModelScope.launch {
             try {
-                runtime.appearance.setTheme(mode)
-                screen.update { it.copy(themeMessage = null) }
+        settingsRepository.setTheme(mode)
+        screen.update { it.copy(themeMessage = null) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -741,7 +746,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         pendingPassword = null
         repository.discardCachedProfile()
         val savedSubgroups = try {
-            repository.selectedSubgroups()
+      settingsRepository.selectedSubgroups()
         } catch (_: AuthStorageUnavailable) {
             emptyMap()
         }
@@ -827,9 +832,10 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         cacheMeasurement = viewModelScope.launch(runtime.accountStorageContext) {
             screen.update { it.copy(cacheUsageLoading = true) }
             try {
-                val usage = repository.cacheUsage(account.login)
-                if (!screen.value.logoutPending && repository.session?.login == account.login)
-                    screen.update { it.copy(cacheUsage = usage) }
+        val usage = settingsRepository.cacheUsage(account.login)
+        if (!screen.value.logoutPending && repository.session?.login == account.login) {
+          screen.update { it.copy(cacheUsage = usage) }
+        }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -863,7 +869,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                     operations.withLock {
                         scheduleStorage.withLock {
                             try {
-                                repository.clearCachedData(account.login)
+                settingsRepository.clearCachedData(account.login)
                             } finally {
                                 cachedSchedules = emptyList()
                                 cachedAcademicPeriod = null
@@ -967,7 +973,7 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
             try {
                 scheduleStorage.withLock {
                     if (!account.matchesScheduleAccount(repository.session)) return@withLock
-                    val savedSubgroups = repository.saveSelectedSubgroup(groupId, subgroupId)
+          val savedSubgroups = settingsRepository.saveSelectedSubgroup(groupId, subgroupId)
                     screen.update {
                         if (it.logoutPending || !it.hasSameAccount(account) || !account.matchesScheduleAccount(repository.session)) it
                         else it.copy(

@@ -1,6 +1,7 @@
 package ru.schedulekemsu.app.data.directory
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -68,6 +69,7 @@ internal class DirectoryRepository(
     val requestEpoch: Any,
     val cacheEpoch: Any,
     val account: AccountIdentity,
+    val storageContext: CoroutineContext?,
   )
 
   private val freshness = CacheFreshness(policy)
@@ -124,7 +126,7 @@ internal class DirectoryRepository(
     val initialEpoch = requestGate.currentEpoch()
     val initialCacheEpoch = cacheEpoch
     val initialAccount = authorizedClient.currentAccount() ?: throw EiosSessionUnavailable()
-    val guard = LoadGuard(initialEpoch, initialCacheEpoch, initialAccount)
+    val guard = LoadGuard(initialEpoch, initialCacheEpoch, initialAccount, local?.accountContext)
     return lock.withLock {
       loadLockedDirectory(catalog, guard, onFirstGroups, force, online)
     }
@@ -135,6 +137,7 @@ internal class DirectoryRepository(
       require(catalog != Catalog.OWN) { "Catalog.OWN is owned by ProfileRepository." }
       val requestEpoch = requestGate.currentEpoch()
       val requestCacheEpoch = cacheEpoch
+      val requestStorageContext = local?.accountContext
       val requestAccount = authorizedClient.currentAccount()
       val query = if (faculty == null) emptyMap() else mapOf("facultyId" to faculty)
       val method = if (browser && catalog == Catalog.TEACHERS) "teacherList2" else catalog.method
@@ -158,7 +161,11 @@ internal class DirectoryRepository(
       ) {
         throw EiosSessionUnavailable()
       }
-      local?.saveUniversityCatalog(catalog, faculty, entries)
+      if (local != null && requestStorageContext != null) {
+        local.withCapturedGeneration(requestStorageContext) {
+          local.saveUniversityCatalog(catalog, faculty, entries)
+        }
+      }
       entries.map(CatalogEntry::choice).sortedBy(Choice::name)
     }
 
@@ -194,11 +201,23 @@ internal class DirectoryRepository(
   ) {
     val completedAt = clock.epochMillis()
     if (local != null) {
-      local.completeDirectory(
-        catalog,
-        entries.mapTo(mutableSetOf()) { entry -> entry.choice.id },
-        completedAt,
-      )
+      checkOwner(guard)
+      val captured = guard.storageContext
+      if (captured != null) {
+        local.withCapturedGeneration(captured) {
+          local.completeDirectory(
+            catalog,
+            entries.mapTo(mutableSetOf()) { entry -> entry.choice.id },
+            completedAt,
+          )
+        }
+      } else {
+        local.completeDirectory(
+          catalog,
+          entries.mapTo(mutableSetOf()) { entry -> entry.choice.id },
+          completedAt,
+        )
+      }
       if (catalog == Catalog.GROUPS) {
         synchronized(directoryCache) {
           if (cacheEpoch === guard.cacheEpoch) {

@@ -47,6 +47,7 @@ import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.reply
 
 internal class ProfileRepositoryTest : EiosApiTestSupport() {
@@ -802,14 +803,23 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
       },
       readOwnGroups = profileRepository::currentOwnGroups,
     )
+    val settingsRepository = SettingsRepository(
+      authorizedClient = authorizedClient,
+      clearMemoryCaches = {
+        directoryRepository.clearMemoryCache()
+        profileRepository.clearMemoryCache()
+        scheduleRepository.clearMemoryCache()
+        requestGate.resetScope()
+      },
+    )
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
       authorizedClient = authorizedClient,
-      requestGate = requestGate,
       scheduleRepository = scheduleRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
+      settingsRepository = settingsRepository,
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)

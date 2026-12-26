@@ -15,7 +15,8 @@ import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
-import ru.schedulekemsu.app.ui.design.AppearanceSettings
+import ru.schedulekemsu.app.data.settings.AppearanceSettings
+import ru.schedulekemsu.app.data.settings.SettingsRepository
 
 internal class ScheduleRuntime private constructor(context: Context) {
     val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -92,14 +93,25 @@ internal class ScheduleRuntime private constructor(context: Context) {
     readOwnGroups = profileRepository::currentOwnGroups,
     diagnosticLog = debugLog,
   )
+  val settingsRepository = SettingsRepository(
+    authorizedClient = authorizedClient,
+    appearanceStore = appearance,
+    local = data,
+    clearMemoryCaches = {
+      directoryRepository.clearMemoryCache()
+      profileRepository.clearMemoryCache()
+      scheduleRepository.clearMemoryCache()
+      requestGate.resetScope()
+    },
+  )
   val repository = ScheduleRepository(
     api = api,
     authRepository = authRepository,
     authorizedClient = authorizedClient,
-    requestGate = requestGate,
     scheduleRepository = scheduleRepository,
     profileRepository = profileRepository,
     directoryRepository = directoryRepository,
+    settingsRepository = settingsRepository,
     local = data,
   ).also {
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
