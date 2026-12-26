@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -73,20 +74,32 @@ import ru.schedulekemsu.app.ui.design.loadingSemantics
 
 private val searchCategories = listOf(ScheduleSearchCategory.TEACHERS, ScheduleSearchCategory.GROUPS)
 
+private val stringListSaver = listSaver<List<String>, String>(
+  save = { items -> items },
+  restore = { items -> items },
+)
+
 internal class DirectoryState(
-    val expanded: MutableState<ArrayList<String>>,
-    val collapsedMatches: MutableState<ArrayList<String>>,
-    val listState: LazyListState
+  val expanded: MutableState<List<String>>,
+  val collapsedMatches: MutableState<List<String>>,
+  val listState: LazyListState,
 )
 
 @Composable
-internal fun rememberDirectoryState(query: String, category: ScheduleSearchCategory): DirectoryState {
-    val expanded = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    val collapsed = rememberSaveable(query, category) { mutableStateOf(arrayListOf<String>()) }
-    val list = rememberLazyListState()
-    return remember(query, category, expanded, collapsed, list) {
-        DirectoryState(expanded, collapsed, list)
-    }
+internal fun rememberDirectoryState(
+  query: String,
+  category: ScheduleSearchCategory,
+): DirectoryState {
+  val expanded = rememberSaveable(stateSaver = stringListSaver) {
+    mutableStateOf(emptyList())
+  }
+  val collapsed = rememberSaveable(query, category, stateSaver = stringListSaver) {
+    mutableStateOf(emptyList())
+  }
+  val list = rememberLazyListState()
+  return remember(query, category, expanded, collapsed, list) {
+    DirectoryState(expanded, collapsed, list)
+  }
 }
 
 @Composable
@@ -229,9 +242,9 @@ private fun DirectoryResultsList(
       collapsedMatches = collapsedMatches,
       onToggleInstitute = { key, open ->
         if (searching) {
-          collapsedMatches = ArrayList(if (open) collapsedMatches + key else collapsedMatches - key)
+          collapsedMatches = if (open) collapsedMatches + key else collapsedMatches - key
         } else {
-          expanded = ArrayList(if (open) expanded - key else expanded + key)
+          expanded = if (open) expanded - key else expanded + key
         }
       },
       onChoose = onChoose,

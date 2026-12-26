@@ -229,7 +229,7 @@ private fun ScheduleOwnContent(
         tabState.SaveableStateProvider(contentKey) {
         val visitId = state.scheduleVisit?.id
         var selectedDay by rememberSaveable(visitId) {
-            mutableIntStateOf(state.scheduleVisit?.selectedDay ?: kemerovoDay())
+      mutableIntStateOf(state.scheduleVisit?.selectedDay ?: state.selectedDay)
         }
         var firstDay by rememberSaveable {
             mutableIntStateOf(mondayOf(selectedDay) - SCHEDULE_DAYS_BEFORE_ANCHOR)
@@ -239,7 +239,8 @@ private fun ScheduleOwnContent(
         val scope = rememberCoroutineScope()
         val today = kemerovoDay()
         val refreshToday = {
-            selectedDay = today
+      selectedDay = today
+      model.selectDay(today)
             firstDay = mondayOf(today) - SCHEDULE_DAYS_BEFORE_ANCHOR
             scope.launch {
                 daysState.scrollToItem(SCHEDULE_DAYS_BEFORE_ANCHOR)
@@ -263,9 +264,8 @@ private fun ScheduleOwnContent(
                 state, model, modifier,
                 selectedDay = selectedDay,
                 onDaySelected = { day ->
-                    selectedDay = day
+          selectedDay = day
           model.selectDay(day)
-          visitId?.let { model.updateScheduleVisitDay(it, day) }
                 },
                 daysState = daysState,
                 listState = listState,
