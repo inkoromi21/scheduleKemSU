@@ -46,9 +46,9 @@ import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.ProfileStudy
 import ru.schedulekemsu.app.decodeProfileBitmap
 import ru.schedulekemsu.app.presentation.profile.ProfileUiState
+import ru.schedulekemsu.app.presentation.settings.SettingsUiState
 import ru.schedulekemsu.app.subgroupLabel
 import ru.schedulekemsu.app.ui.design.AppThemeMode
-import ru.schedulekemsu.app.ui.state.ProfileSettingsUiState
 import ru.schedulekemsu.app.ui.design.KemsuButton
 import ru.schedulekemsu.app.ui.design.KemsuCard
 import ru.schedulekemsu.app.ui.design.KemsuChoiceMenu
@@ -65,13 +65,20 @@ import ru.schedulekemsu.app.ui.design.rememberLoadingReveal
 
 @Composable
 internal fun ProfileSettingsContent(
-  state: ProfileSettingsUiState,
+  state: SettingsUiState,
   onSelectTheme: (AppThemeMode) -> Unit,
   onLogout: () -> Unit,
+  sessionBusy: Boolean = false,
+  logoutPending: Boolean = false,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.LogoutGap)) {
     ProfileThemeSettings(state, onSelectTheme)
-    ProfileLogout(state, onLogout)
+    ProfileLogout(
+      cacheClearing = state.cacheClearing,
+      sessionBusy = sessionBusy,
+      logoutPending = logoutPending,
+      logout = onLogout,
+    )
   }
 }
 
@@ -507,10 +514,7 @@ private fun ProfileSubgroupSettings(
 }
 
 @Composable
-private fun ProfileThemeSettings(
-  state: ProfileSettingsUiState,
-  onSelectTheme: (AppThemeMode) -> Unit,
-) {
+private fun ProfileThemeSettings(state: SettingsUiState, onSelectTheme: (AppThemeMode) -> Unit) {
     KemsuCard(
         Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(
@@ -537,9 +541,14 @@ private fun ProfileThemeSettings(
 }
 
 @Composable
-private fun ProfileLogout(state: ProfileSettingsUiState, logout: () -> Unit) {
+private fun ProfileLogout(
+  cacheClearing: Boolean,
+  sessionBusy: Boolean,
+  logoutPending: Boolean,
+  logout: () -> Unit,
+) {
     var confirmation by rememberSaveable { mutableStateOf(false) }
-    val enabled = !state.busy && !state.cacheClearing && !state.logoutPending
+  val enabled = !sessionBusy && !cacheClearing && !logoutPending
     KemsuButton(
         "Выйти из аккаунта", { confirmation = true }, Modifier.fillMaxWidth(),
         enabled = enabled, secondary = true, destructive = true

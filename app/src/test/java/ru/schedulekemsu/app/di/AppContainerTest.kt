@@ -35,6 +35,7 @@ import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
+import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
 import ru.schedulekemsu.app.reply
 
 internal class AppContainerTest : EiosApiTestSupport() {
@@ -146,16 +147,24 @@ internal class AppContainerTest : EiosApiTestSupport() {
       try {
         val viewModel = container.scheduleViewModelFactory.create(ScheduleViewModel::class.java)
         assertNotNull(viewModel)
-        assertEquals(AppThemeMode.LIGHT, viewModel.theme.value)
-
-        container.settingsRepository.setTheme(AppThemeMode.DARK)
-        assertEquals(AppThemeMode.DARK, viewModel.theme.value)
         assertTrue(container.networkStatus.connections.first().online)
 
         val unsupported = runCatching {
           container.scheduleViewModelFactory.create(DummyViewModel::class.java)
         }.exceptionOrNull()
         assertTrue(unsupported is IllegalArgumentException)
+
+        val settingsViewModel = container.settingsViewModelFactory.create(
+          SettingsViewModel::class.java,
+        )
+        assertNotNull(settingsViewModel)
+        assertEquals(AppThemeMode.LIGHT, settingsViewModel.theme.value)
+        container.settingsRepository.setTheme(AppThemeMode.DARK)
+        assertEquals(AppThemeMode.DARK, settingsViewModel.theme.value)
+        val unsupportedSettings = runCatching {
+          container.settingsViewModelFactory.create(DummyViewModel::class.java)
+        }.exceptionOrNull()
+        assertTrue(unsupportedSettings is IllegalArgumentException)
 
         val authViewModel = container.authViewModelFactory.create(AuthViewModel::class.java)
         assertNotNull(authViewModel)

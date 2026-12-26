@@ -74,6 +74,7 @@ import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
 import ru.schedulekemsu.app.presentation.search.SearchUiState
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
+import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
 import ru.schedulekemsu.app.ui.state.ScheduleSection
 import ru.schedulekemsu.app.ui.state.isScheduleLoading
@@ -102,6 +103,7 @@ internal fun ScheduleScreen(
   model: ScheduleViewModel,
   profileModel: ProfileViewModel,
   searchModel: SearchViewModel,
+  settingsModel: SettingsViewModel,
   navController: NavHostController,
 ) {
     val tabState = rememberSaveableStateHolder()
@@ -187,6 +189,7 @@ internal fun ScheduleScreen(
             groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
             model = model,
             profileModel = profileModel,
+            settingsModel = settingsModel,
             settings = false,
           )
         }
@@ -198,6 +201,7 @@ internal fun ScheduleScreen(
           groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
           model = model,
           profileModel = profileModel,
+          settingsModel = settingsModel,
           settings = true,
         )
       }
@@ -281,10 +285,11 @@ private fun ProfilePage(
   groupsDirectoryLoading: Boolean,
   model: ScheduleViewModel,
   profileModel: ProfileViewModel,
+  settingsModel: SettingsViewModel,
   settings: Boolean,
 ) {
   val profileState by profileModel.uiState.collectAsStateWithLifecycle()
-  val settingsState by model.profileSettingsState.collectAsStateWithLifecycle()
+  val settingsState by settingsModel.uiState.collectAsStateWithLifecycle()
   if (!settings) {
     DisposableEffect(profileModel) {
       profileModel.onProfileScreenVisible(true)
@@ -305,15 +310,17 @@ private fun ProfilePage(
       if (settings) {
         ProfileSettingsContent(
           state = settingsState,
-          onSelectTheme = model::setTheme,
+          onSelectTheme = settingsModel::setTheme,
           onLogout = model::logout,
+          sessionBusy = scheduleState.busy,
+          logoutPending = scheduleState.logoutPending,
         )
       } else {
         ProfileContent(
           state = profileState,
           onRetry = profileModel::retryProfile,
           onSelectSubgroup = profileModel::selectSubgroup,
-          cacheClearing = scheduleState.cacheClearing,
+          cacheClearing = settingsState.cacheClearing,
           logoutPending = scheduleState.logoutPending,
           personalSyncActive = scheduleState.personalSyncActive,
           groupsDirectoryLoading = groupsDirectoryLoading,

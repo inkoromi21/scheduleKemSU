@@ -2,7 +2,6 @@ package ru.schedulekemsu.app.ui.state
 
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.AcademicPeriod
-import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.LocalAcademicCalendar
@@ -13,7 +12,6 @@ import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.matchesTeacher
-import ru.schedulekemsu.app.ui.design.AppThemeMode
 
 internal enum class ScheduleSection(val title: String) {
     OWN("Расписание"),
@@ -28,12 +26,7 @@ internal data class PreviousSchedule(val choice: Choice?, val table: TimeTable?,
 
 
 internal data class ScreenState(
-    val cacheUsage: CacheUsage? = null,
     val cacheClearing: Boolean = false,
-    val cacheUsageLoading: Boolean = false,
-    val cacheMessage: String? = null,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    val themeMessage: String? = null,
     val ready: Boolean = false,
     val busy: Boolean = false,
     val hasSession: Boolean = false,

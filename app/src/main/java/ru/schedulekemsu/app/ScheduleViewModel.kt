@@ -34,7 +34,6 @@ import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleRangeResult
 import ru.schedulekemsu.app.domain.model.AccountIdentity
-import ru.schedulekemsu.app.ui.design.AppThemeMode
 import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
 import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlot
 import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlotKey
@@ -43,8 +42,6 @@ import ru.schedulekemsu.app.ui.state.ScheduleVisit
 import ru.schedulekemsu.app.ui.state.ScreenState
 import ru.schedulekemsu.app.ui.state.scheduleHistoryForVisit
 import ru.schedulekemsu.app.ui.state.toAppUiState
-import ru.schedulekemsu.app.ui.state.toCacheSettingsUiState
-import ru.schedulekemsu.app.ui.state.toProfileSettingsUiState
 import ru.schedulekemsu.app.ui.state.toScheduleUiState
 import ru.schedulekemsu.app.ui.state.withClosedSchedule
 import ru.schedulekemsu.app.ui.state.withDayResult
@@ -70,12 +67,12 @@ internal class ScheduleViewModel(
   private val composedState = combine(
     screen,
     authRepository.authorization,
-    settingsRepository.theme,
+    settingsRepository.cacheClearState,
     settingsRepository.selectedSubgroups,
-  ) { current, authorization, theme, selectedSubgroups ->
+  ) { current, authorization, clearState, selectedSubgroups ->
     current.copy(
       authorization = authorization,
-      themeMode = theme,
+      cacheClearing = clearState.clearing,
       savedSubgroups = if (current.hasSession) selectedSubgroups else emptyMap(),
     )
   }.stateIn(viewModelScope, SharingStarted.Eagerly, screen.value)
@@ -83,28 +80,6 @@ internal class ScheduleViewModel(
     .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toAppUiState())
   val scheduleState = composedState.map(ScreenState::toScheduleUiState).distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toScheduleUiState())
-  val profileSettingsState = composedState
-    .map(ScreenState::toProfileSettingsUiState)
-    .distinctUntilChanged()
-    .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toProfileSettingsUiState())
-  val cacheSettingsState = composedState
-    .map(ScreenState::toCacheSettingsUiState)
-    .distinctUntilChanged()
-    .stateIn(viewModelScope, SharingStarted.Eagerly, screen.value.toCacheSettingsUiState())
-  val theme = settingsRepository.theme
-
-  fun setTheme(mode: AppThemeMode) {
-    viewModelScope.launch {
-      try {
-        settingsRepository.setTheme(mode)
-        screen.update { it.copy(themeMessage = null) }
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (_: Exception) {
-        screen.update { it.copy(themeMessage = "Не удалось сохранить тему. Попробуйте ещё раз.") }
-      }
-    }
-  }
 
   private var lastHandledSessionGeneration: Long? = null
   private var interruptedScheduleRequest: (suspend () -> Unit)? = null
@@ -114,8 +89,6 @@ internal class ScheduleViewModel(
   private val scheduleRefreshRequests = loads.refresh
   private var nextVisitId = 0L
   private var warmedVisitId: Long? = null
-  private var cacheCleanup: Job? = null
-  private var cacheMeasurement: Job? = null
   private var participantLookup: Job? = null
   private var accountOperation: Job? = null
   private var logoutJob: Job? = null
@@ -181,6 +154,84 @@ internal class ScheduleViewModel(
           scheduleReconnectSync()
         }
       }
+    }
+    viewModelScope.launch {
+      restoration.join()
+      var lastClearGeneration = settingsRepository.cacheClearState.value.generation
+      settingsRepository.cacheClearState.collect { clearState ->
+        if (clearState.clearing) {
+          onCacheClearingStarted()
+        } else if (clearState.generation != lastClearGeneration) {
+          lastClearGeneration = clearState.generation
+          onCacheClearingFinished()
+        }
+      }
+    }
+  }
+
+  private fun onCacheClearingStarted() {
+    loads.cancelAll()
+    warmedVisitId = null
+    interruptedScheduleRequest = null
+    localApplication?.cancel()
+    participantLookup?.cancel()
+    if (!screen.value.logoutPending) {
+      screen.update { current ->
+        current.copy(
+          cacheClearing = true,
+          saved = emptyList(),
+          schedule = null,
+          openedSchedule = null,
+          scheduleHistory = emptyList(),
+          scheduleVisit = null,
+          academicPeriod = null,
+          observedWeeks = emptyMap(),
+          refreshMessages = emptyMap(),
+          dayMessages = emptyMap(),
+          refreshErrors = emptySet(),
+          manualRefreshes = emptyMap(),
+          openingSchedules = emptySet(),
+          dayLoadFailures = emptySet(),
+          dayLoads = emptyMap(),
+          partialScheduleUpdate = false,
+          personalSyncActive = false,
+          personalSyncOwner = null,
+        )
+      }
+    }
+  }
+
+  private fun onCacheClearingFinished() {
+    if (screen.value.logoutPending) {
+      return
+    }
+    loads.cancelAll()
+    warmedVisitId = null
+    interruptedScheduleRequest = null
+    screen.update { current ->
+      current.copy(
+        cacheClearing = false,
+        saved = emptyList(),
+        schedule = null,
+        openedSchedule = null,
+        scheduleHistory = emptyList(),
+        scheduleVisit = null,
+        academicPeriod = null,
+        observedWeeks = emptyMap(),
+        refreshMessages = emptyMap(),
+        dayMessages = emptyMap(),
+        refreshErrors = emptySet(),
+        manualRefreshes = emptyMap(),
+        openingSchedules = emptySet(),
+        dayLoadFailures = emptySet(),
+        dayLoads = emptyMap(),
+        partialScheduleUpdate = false,
+        personalSyncActive = false,
+        personalSyncOwner = null,
+      )
+    }
+    if (screen.value.hasSession && authRepository.session != null) {
+      synchronizeInBackground()
     }
   }
 
@@ -950,8 +1001,7 @@ internal class ScheduleViewModel(
     reconnectSyncJob = null
     startupSyncJob?.cancel()
     startupSyncJob = null
-    val requests = loadingJobs +
-      listOfNotNull(cacheCleanup, cacheMeasurement)
+    val requests = loadingJobs
     participantLookup?.cancel()
     localApplication?.cancel()
     screen.update {
@@ -1009,102 +1059,6 @@ internal class ScheduleViewModel(
     private fun updateSection(section: ScheduleSection) {
         if (section != ScheduleSection.OWN) cancelScheduleLoadingOperations()
         screen.update { it.withNavigationSection(section) }
-    }
-
-    fun loadCacheUsage() {
-        if (screen.value.cacheClearing || cacheMeasurement?.isActive == true || screen.value.logoutPending) return
-    val account = authRepository.session ?: return
-    cacheMeasurement = viewModelScope.launch(accountStorageContextProvider()) {
-            screen.update { it.copy(cacheUsageLoading = true) }
-            try {
-        val usage = settingsRepository.cacheUsage(account.login)
-        if (!screen.value.logoutPending && authRepository.session?.login == account.login) {
-          screen.update { it.copy(cacheUsage = usage) }
-        }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (!screen.value.logoutPending) screen.update { it.copy(cacheMessage = "Не удалось определить размер кеша.") }
-            } finally {
-                screen.update { it.copy(cacheUsageLoading = false) }
-            }
-        }
-    }
-
-    fun clearCache() {
-        val current = screen.value
-    val account = authRepository.session ?: return
-    if (!current.hasSession ||
-      current.busy ||
-      current.logoutPending ||
-      current.cacheClearing
-    ) {
-      return
-    }
-        screen.update { it.copy(cacheClearing = true, busy = true, cacheMessage = null) }
-        val loadingJobs = loads.cancelAll()
-        warmedVisitId = null
-    val producers = (
-      loadingJobs +
-        listOfNotNull(accountOperation, localApplication, participantLookup, cacheMeasurement)
-      ).distinct()
-    producers.forEach { it.cancel() }
-    cacheCleanup = viewModelScope.launch(accountStorageContextProvider()) {
-            var message = "Кеш очищен. Личное расписание будет получено обычным обновлением."
-            try {
-                producers.forEach { it.join() }
-                // Foreground cancellation may have reset busy; cacheClearing remains the authoritative guard.
-                screen.update { if (it.logoutPending) it else it.copy(busy = true) }
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-          operations.withLock {
-            scheduleRepository.withStorageLock {
-              try {
-                settingsRepository.clearCachedData(account.login)
-              } finally {
-                scheduleRepository.clearMemoryCache()
-                interruptedScheduleRequest = null
-                if (!screen.value.logoutPending) {
-                  screen.update {
-                    it.copy(
-                      saved = emptyList(),
-                      schedule = null,
-                      openedSchedule = null,
-                      scheduleHistory = emptyList(),
-                      scheduleVisit = null,
-                      academicPeriod = null,
-                      observedWeeks = emptyMap(),
-                      refreshMessages = emptyMap(),
-                      dayMessages = emptyMap(),
-                      refreshErrors = emptySet(),
-                      manualRefreshes = emptyMap(),
-                      openingSchedules = emptySet(),
-                      dayLoadFailures = emptySet(),
-                      dayLoads = emptyMap(),
-                      partialScheduleUpdate = false,
-                      personalSyncActive = false,
-                      personalSyncOwner = null,
-                      cacheUsage = null,
-                    )
-                  }
-                }
-              }
-            }
-          }
-        }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                message = "Кеш очищен не полностью. Попробуйте ещё раз."
-            } finally {
-                if (!screen.value.logoutPending) {
-                    screen.update { it.copy(cacheClearing = false, busy = false, cacheMessage = message) }
-                    loadCacheUsage()
-          if (authRepository.session?.login == account.login) {
-            synchronizeInBackground()
-          }
-                }
-            }
-        }
     }
 
   fun closeSchedule() {

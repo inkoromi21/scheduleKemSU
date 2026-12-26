@@ -20,8 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import ru.schedulekemsu.app.ScheduleViewModel
-import ru.schedulekemsu.app.ui.state.CacheSettingsUiState
+import ru.schedulekemsu.app.presentation.settings.SettingsUiState
 import ru.schedulekemsu.app.ui.design.KemsuButton
 import ru.schedulekemsu.app.ui.design.KemsuCard
 import ru.schedulekemsu.app.ui.design.KemsuDialog
@@ -30,14 +29,21 @@ import ru.schedulekemsu.app.ui.design.KemsuLoadingSkeleton
 import ru.schedulekemsu.app.ui.design.KemsuText
 
 @Composable
-internal fun CacheSettings(state: CacheSettingsUiState, model: ScheduleViewModel) {
+internal fun CacheSettings(
+  state: SettingsUiState,
+  onLoadCacheUsage: () -> Unit,
+  onClearCache: () -> Unit,
+  modifier: Modifier = Modifier,
+  sessionBusy: Boolean = false,
+  logoutPending: Boolean = false,
+) {
     var confirmation by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
-    LaunchedEffect(state.profile, state.saved) { model.loadCacheUsage() }
-    val canClear = !state.busy && !state.cacheClearing && !state.logoutPending
-    val canMeasure = !state.cacheClearing && !state.cacheUsageLoading && !state.logoutPending
+  LaunchedEffect(Unit) { onLoadCacheUsage() }
+  val canClear = !sessionBusy && !state.cacheClearing && !logoutPending
+  val canMeasure = !state.cacheClearing && !state.cacheUsageLoading && !logoutPending
 
-    KemsuCard(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  KemsuCard(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ProfileHeading("Локальное хранилище")
         val usage = state.cacheUsage
         if (usage != null) {
@@ -65,7 +71,13 @@ internal fun CacheSettings(state: CacheSettingsUiState, model: ScheduleViewModel
             KemsuLoadingSkeleton()
         }
         state.cacheMessage?.let { ProfileNote(it, announce = true) }
-        KemsuButton("Обновить размер", model::loadCacheUsage, Modifier.fillMaxWidth(), enabled = canMeasure, secondary = true)
+    KemsuButton(
+      "Обновить размер",
+      onLoadCacheUsage,
+      Modifier.fillMaxWidth(),
+      enabled = canMeasure,
+      secondary = true,
+    )
         KemsuButton(
             "Очистить кеш", { confirmation = true }, Modifier.fillMaxWidth(),
             enabled = canClear, secondary = true, destructive = true
@@ -89,7 +101,7 @@ internal fun CacheSettings(state: CacheSettingsUiState, model: ScheduleViewModel
             confirmButton = {
                 KemsuButton("Очистить", {
                     confirmation = false
-                    model.clearCache()
+          onClearCache()
                 }, enabled = canClear, destructive = true)
             },
             dismissButton = { KemsuButton("Отмена", { confirmation = false }, secondary = true) }

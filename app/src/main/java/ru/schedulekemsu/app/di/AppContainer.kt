@@ -48,6 +48,7 @@ import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
+import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
 
 /**
  * Single process-level composition root creating and wiring shared infrastructure
@@ -251,6 +252,33 @@ internal class AppContainer internal constructor(
           network = network,
           networkStatus = networkStatus,
           cacheClearState = settingsRepository.cacheClearState,
+          accountStorageContextProvider = { accountStorageContext },
+        )
+      }
+      return viewModel as Model
+    }
+  }
+
+  val settingsViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <Model : ViewModel> create(modelClass: Class<Model>): Model {
+      require(modelClass.isAssignableFrom(SettingsViewModel::class.java)) {
+        "Unsupported ViewModel class: ${modelClass.name}"
+      }
+      val injectedScope = viewModelScopeFactory?.invoke()
+      val viewModel = if (injectedScope != null) {
+        SettingsViewModel(
+          settingsRepository = settingsRepository,
+          authRepository = authRepository,
+          scheduleRepository = scheduleRepository,
+          accountStorageContextProvider = { accountStorageContext },
+          coroutineScope = injectedScope,
+        )
+      } else {
+        SettingsViewModel(
+          settingsRepository = settingsRepository,
+          authRepository = authRepository,
+          scheduleRepository = scheduleRepository,
           accountStorageContextProvider = { accountStorageContext },
         )
       }

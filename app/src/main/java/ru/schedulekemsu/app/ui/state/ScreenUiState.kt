@@ -1,10 +1,6 @@
 package ru.schedulekemsu.app.ui.state
 
-import ru.schedulekemsu.app.CacheUsage
-import ru.schedulekemsu.app.TimeTable
-import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
-import ru.schedulekemsu.app.ui.design.AppThemeMode
 
 internal data class AppUiState(
   val ready: Boolean,
@@ -14,25 +10,6 @@ internal data class AppUiState(
   val authStorageUnavailable: Boolean,
   val sessionBusy: Boolean = false,
   val sessionMessage: String? = null,
-)
-
-internal data class ProfileSettingsUiState(
-  val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-  val themeMessage: String? = null,
-  val busy: Boolean = false,
-  val cacheClearing: Boolean = false,
-  val logoutPending: Boolean = false,
-)
-
-internal data class CacheSettingsUiState(
-    val profile: UserProfile?,
-    val saved: List<TimeTable>,
-    val cacheUsage: CacheUsage?,
-    val cacheUsageLoading: Boolean,
-    val cacheClearing: Boolean,
-    val cacheMessage: String?,
-    val busy: Boolean,
-    val logoutPending: Boolean
 )
 
 internal fun ScreenState.toAppUiState() = AppUiState(
@@ -75,23 +52,4 @@ internal fun ScreenState.toScheduleUiState() = ScheduleUiState(
     offline = offline,
     partialScheduleUpdate = partialScheduleUpdate,
     savedSubgroups = savedSubgroups
-)
-
-internal fun ScreenState.toProfileSettingsUiState() = ProfileSettingsUiState(
-  themeMode = themeMode,
-  themeMessage = themeMessage,
-  busy = busy,
-  cacheClearing = cacheClearing,
-  logoutPending = logoutPending,
-)
-
-internal fun ScreenState.toCacheSettingsUiState() = CacheSettingsUiState(
-  profile = null,
-    saved = saved,
-    cacheUsage = cacheUsage,
-    cacheUsageLoading = cacheUsageLoading,
-    cacheClearing = cacheClearing,
-    cacheMessage = cacheMessage,
-    busy = busy,
-    logoutPending = logoutPending
 )

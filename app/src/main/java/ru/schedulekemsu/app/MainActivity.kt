@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
+import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
 import ru.schedulekemsu.app.ui.auth.LoginCodeForm
 import ru.schedulekemsu.app.ui.auth.LoginPasswordDialog
 import ru.schedulekemsu.app.ui.auth.LoginScreen
@@ -35,6 +36,9 @@ class MainActivity : ComponentActivity() {
   private val searchModel by lazy {
     ViewModelProvider(this, appContainer.searchViewModelFactory)[SearchViewModel::class.java]
   }
+  private val settingsModel by lazy {
+    ViewModelProvider(this, appContainer.settingsViewModelFactory)[SettingsViewModel::class.java]
+  }
   private val model by lazy {
     ViewModelProvider(this, appContainer.scheduleViewModelFactory)[ScheduleViewModel::class.java]
   }
@@ -45,7 +49,7 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         setContent {
-            val theme by model.theme.collectAsStateWithLifecycle()
+      val theme by settingsModel.theme.collectAsStateWithLifecycle()
             val app by model.appState.collectAsStateWithLifecycle()
       val session by appContainer.authRepository.state.collectAsStateWithLifecycle()
             val showSchedule = app.hasSession && !app.logoutPending
@@ -64,7 +68,7 @@ class MainActivity : ComponentActivity() {
                     else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
         if (showSchedule && navController != null) {
-          ScheduleRoute(model, profileModel, searchModel, navController)
+          ScheduleRoute(model, profileModel, searchModel, settingsModel, navController)
         }
         AuthRoute(
           authModel = authModel,
@@ -163,8 +167,9 @@ private fun ScheduleRoute(
   model: ScheduleViewModel,
   profileModel: ProfileViewModel,
   searchModel: SearchViewModel,
+  settingsModel: SettingsViewModel,
   navController: androidx.navigation.NavHostController,
 ) {
   val schedule by model.scheduleState.collectAsStateWithLifecycle()
-  ScheduleScreen(schedule, model, profileModel, searchModel, navController)
+  ScheduleScreen(schedule, model, profileModel, searchModel, settingsModel, navController)
 }
