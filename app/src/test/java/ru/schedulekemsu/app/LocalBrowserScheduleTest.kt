@@ -222,8 +222,20 @@ internal class LocalBrowserScheduleTest {
                 ScheduleDay(
                     "Понедельник",
                     listOf(
-                        Lesson(1, "08:30–10:00", Week.BOTH, "Математика", weeks = 1..15),
-                        Lesson(1, "08:30–10:00", Week.EVEN, "Физика", weeks = 2..10)
+            Lesson(
+              1,
+              "08:30–10:00",
+              Week.BOTH,
+              "Математика",
+              weeks = WeekRange.Bounded(1, 15),
+            ),
+            Lesson(
+              1,
+              "08:30–10:00",
+              Week.EVEN,
+              "Физика",
+              weeks = WeekRange.Bounded(2, 10),
+            )
                     ),
                     1
                 ),

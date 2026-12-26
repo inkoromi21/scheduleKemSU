@@ -231,7 +231,15 @@ internal class ScheduleLoadingStateTest {
         listOf(
             ScheduleDay(
                 "Понедельник",
-                listOf(Lesson(1, "08:30–10:00", Week.BOTH, "Математика", weeks = 1..15)),
+        listOf(
+          Lesson(
+            1,
+            "08:30–10:00",
+            Week.BOTH,
+            "Математика",
+            weeks = WeekRange.Bounded(1, 15),
+          )
+        ),
                 1
             ),
             ScheduleDay("Вторник", emptyList(), 2)

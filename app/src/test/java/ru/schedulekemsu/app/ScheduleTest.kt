@@ -47,7 +47,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
         assertEquals("Математика", parsed.single().lessons.first().subject)
         assertEquals("Лекция", parsed.single().lessons.first().details)
         assertEquals("105", parsed.single().lessons.first().room)
-        assertEquals(3..8, parsed.single().lessons.last().weeks)
+    assertEquals(WeekRange.Bounded(3, 8), parsed.single().lessons.last().weeks)
     }
 
     @Test
@@ -85,7 +85,15 @@ internal class ScheduleTest : EiosApiTestSupport() {
         } + days.first().lessons
         assertEquals(listOf(Week.BOTH, Week.BOTH, Week.EVEN, Week.ODD), lessons.map { it.week })
         assertEquals(listOf(2, 2, 2, 2), lessons.map { it.number })
-        assertEquals(listOf(2..9, 4..6, 2..10, 1..15), lessons.map { it.weeks })
+    assertEquals(
+      listOf(
+        WeekRange.Bounded(2, 9),
+        WeekRange.Bounded(4, 6),
+        WeekRange.Bounded(2, 10),
+        WeekRange.Bounded(1, 15),
+      ),
+      lessons.map { it.weeks },
+    )
         assertEquals("Программирование (п/г 1)", lessons[0].subject)
         assertEquals("Иванов", lessons[0].teacherName)
         assertEquals("201", lessons[0].room)
@@ -137,7 +145,15 @@ internal class ScheduleTest : EiosApiTestSupport() {
         val lessons = days.first().lessons
         assertEquals(listOf(1, 1, 1, 2), lessons.map { it.number })
         assertEquals(listOf(Week.BOTH, Week.BOTH, Week.EVEN, Week.ODD), lessons.map { it.week })
-        assertEquals(listOf(1..8, 3..10, 2..6, 5..9), lessons.map { it.weeks })
+    assertEquals(
+      listOf(
+        WeekRange.Bounded(1, 8),
+        WeekRange.Bounded(3, 10),
+        WeekRange.Bounded(2, 6),
+        WeekRange.Bounded(5, 9),
+      ),
+      lessons.map { it.weeks },
+    )
         assertEquals(listOf("ПИ-251", "ПИ-252", "ПИ-251 / ПИ-252", "ПИ-251"), lessons.map { it.groupName })
         assertEquals(listOf("105", "106", "301", "203"), lessons.map { it.room })
         assertEquals(listOf("Практика", "Практика", "Лекция", "Семинар"), lessons.map { it.lessonType })
@@ -182,9 +198,21 @@ internal class ScheduleTest : EiosApiTestSupport() {
 
     @Test
     fun teacherDayCombinesGroupsOnlyForTheSameLesson() {
-        val first = Lesson(5, "15:30–17:05", Week.ODD, "Философия", room = "7326",
-            weeks = 1..17, lessonType = "Практика", groupName = "ПБм-261")
-        val otherGroups = first.copy(week = Week.BOTH, weeks = 5..10, groupName = "РСм-261 / ЖСм-261; пбм-261")
+    val first = Lesson(
+      5,
+      "15:30–17:05",
+      Week.ODD,
+      "Философия",
+      room = "7326",
+      weeks = WeekRange.Bounded(1, 17),
+      lessonType = "Практика",
+      groupName = "ПБм-261",
+    )
+    val otherGroups = first.copy(
+      week = Week.BOTH,
+      weeks = WeekRange.Bounded(5, 10),
+      groupName = "РСм-261 / ЖСм-261; пбм-261",
+    )
         val differentRoom = first.copy(room = "7327", groupName = "ОПм-261")
         val differentType = first.copy(lessonType = "Лекция", groupName = "ОПм-261")
         val differentSlot = first.copy(number = 6, time = "17:15–18:50", groupName = "ОПм-261")
@@ -204,8 +232,17 @@ internal class ScheduleTest : EiosApiTestSupport() {
         val parsed = roomSchedule(json(roomResponse))
         assertEquals(listOf("Понедельник", "Вторник"), parsed.map { it.name })
         assertEquals(
-            listOf(Lesson(1, "08:30–10:00", Week.ODD, "Информатика", details = "ПИ-251", weeks = 3..8,
-                groupName = "ПИ-251")),
+      listOf(
+        Lesson(
+          1,
+          "08:30–10:00",
+          Week.ODD,
+          "Информатика",
+          details = "ПИ-251",
+          weeks = WeekRange.Bounded(3, 8),
+          groupName = "ПИ-251",
+        )
+      ),
             parsed.first().lessons
         )
         assertEquals(
@@ -1066,8 +1103,15 @@ internal class ScheduleTest : EiosApiTestSupport() {
         assertEquals(original.days, restored.days)
         assertEquals(listOf(Week.BOTH, Week.BOTH, Week.EVEN, Week.ODD),
             restored.days.flatMap { it.lessons }.map { it.week })
-        assertEquals(listOf(2..15, 4..6, 2..10, 1..15),
-            restored.days.flatMap { it.lessons }.map { it.weeks })
+    assertEquals(
+      listOf(
+        WeekRange.Bounded(2, 15),
+        WeekRange.Bounded(4, 6),
+        WeekRange.Bounded(2, 10),
+        WeekRange.Bounded(1, 15),
+      ),
+      restored.days.flatMap { it.lessons }.map { it.weeks },
+    )
         assertEquals(listOf("Программирование (п/г 1)"),
             restored.lessonsOn(monday)!!.map { it.subject })
         assertEquals(listOf("Программирование (п/г 1)", "Программирование (п/г 2)", "Физика"),

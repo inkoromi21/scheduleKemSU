@@ -48,6 +48,47 @@ internal sealed interface LessonAudience {
     }
 }
 
+internal sealed interface WeekRange {
+  data object AllWeeks : WeekRange
+
+  data class Bounded(val first: Int, val last: Int) : WeekRange {
+    init {
+      require(first > 0) { "Week range start must be positive: $first" }
+      require(last >= first) { "Week range end ($last) must be >= start ($first)" }
+    }
+  }
+
+  data object Invalid : WeekRange
+
+  fun matchesWeek(weekNumber: Int?): Boolean = when (this) {
+    AllWeeks -> weekNumber == null || weekNumber > 0
+    is Bounded -> weekNumber == null || weekNumber in first..last
+    Invalid -> false
+  }
+
+  // Room v8 stores first_week/last_week without schema changes:
+  // (null, null) = AllWeeks, (first, last) = Bounded, (0, 0) = Invalid.
+  fun storedBounds(): Pair<Int?, Int?> = when (this) {
+    AllWeeks -> null to null
+    is Bounded -> first to last
+    Invalid -> INVALID_STORED_WEEK to INVALID_STORED_WEEK
+  }
+
+  companion object {
+    private const val INVALID_STORED_WEEK = 0
+
+    fun fromStoredBounds(firstWeek: Int?, lastWeek: Int?): WeekRange {
+      if (firstWeek == null && lastWeek == null) {
+        return AllWeeks
+      }
+      if (firstWeek != null && lastWeek != null && firstWeek > 0 && lastWeek >= firstWeek) {
+        return Bounded(firstWeek, lastWeek)
+      }
+      return Invalid
+    }
+  }
+}
+
 internal data class Lesson(
     val number: Int,
     val time: String,
@@ -55,7 +96,7 @@ internal data class Lesson(
     val subject: String,
     val room: String? = null,
     val details: String = "",
-    val weeks: IntRange? = null,
+  val weeks: WeekRange = WeekRange.AllWeeks,
     val lessonType: String? = null,
     val teacherName: String? = null,
     val groupName: String? = null,

@@ -22,6 +22,7 @@ import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UniversityDepartment
 import ru.schedulekemsu.app.UniversityStorage
 import ru.schedulekemsu.app.Week
+import ru.schedulekemsu.app.WeekRange
 import ru.schedulekemsu.app.currentPeriodTable
 import ru.schedulekemsu.app.lessonAudience
 import ru.schedulekemsu.app.matchesNameQuery
@@ -269,9 +270,10 @@ internal class RoomUniversityStorage(private val db: UniversityRoomDatabase) : U
             schedules.insertEntries(candidates.mapIndexed { position, (lesson, group, teacher, candidate) ->
                 checkInterrupted()
                 val key = candidate?.takeIf { counts[it] == 1 }
+        val (firstWeek, lastWeek) = lesson.weeks.storedBounds()
                 val lessonId = key?.let(schedules::sharedLesson) ?: schedules.createLesson(
                     key, lesson.number, lesson.time, lesson.week.name, lesson.subject, lesson.room,
-                    lesson.lessonType, lesson.weeks?.first, lesson.weeks?.last, group, teacher
+          lesson.lessonType, firstWeek, lastWeek, group, teacher
                 )
                 ScheduleLessonEntity(id, day.number, position, lessonId, lesson.details, lesson.teacherName,
                     lesson.groupName, lesson.periodType, lesson.audience.structuredAudience()?.let {
@@ -348,12 +350,28 @@ private fun checkInterrupted() {
 }
 
 private fun Lesson.mergeKey(period: String, weekday: Int, group: Int?, teacher: Int?): String? {
-    if (period == "undated" || group == null || teacher == null || weeks == null ||
-        room.isNullOrBlank() || lessonType.isNullOrBlank() || subject == "Занятие" ||
-        audience is LessonAudience.Subgroups
-    ) return null
-    return listOf(period, weekday, number, time, week.name, subject, room, lessonType,
-        weeks.first, weeks.last, group, teacher).joinToString("") { "${it.toString().length}:$it" }
+  val boundedWeeks = weeks as? WeekRange.Bounded
+  if (
+    period == "undated" || group == null || teacher == null || boundedWeeks == null ||
+    room.isNullOrBlank() || lessonType.isNullOrBlank() || subject == "Занятие" ||
+    audience is LessonAudience.Subgroups
+  ) {
+    return null
+  }
+  return listOf(
+    period,
+    weekday,
+    number,
+    time,
+    week.name,
+    subject,
+    room,
+    lessonType,
+    boundedWeeks.first,
+    boundedWeeks.last,
+    group,
+    teacher,
+  ).joinToString("") { value -> "${value.toString().length}:$value" }
 }
 
 private fun StoredDayRow.toLesson(kind: ScheduleKind): Lesson? {
@@ -361,6 +379,18 @@ private fun StoredDayRow.toLesson(kind: ScheduleKind): Lesson? {
     val resolved = audience?.let { Json.decodeFromString<LessonAudience>(it) }?.structuredAudience()
         ?: subgroupId?.takeIf { it > 0 }?.let { LessonAudience.Subgroups(mapOf(it to subgroupName)) }
         ?: lessonAudience(kind, row.subject, groupName)
-    return Lesson(row.number, row.time, Week.valueOf(row.parity), row.subject, row.room, checkNotNull(details),
-        row.firstWeek?.let { it..(row.lastWeek ?: 0) }, row.lessonType, teacherName, groupName, periodType, resolved)
+  return Lesson(
+    number = row.number,
+    time = row.time,
+    week = Week.valueOf(row.parity),
+    subject = row.subject,
+    room = row.room,
+    details = checkNotNull(details),
+    weeks = WeekRange.fromStoredBounds(row.firstWeek, row.lastWeek),
+    lessonType = row.lessonType,
+    teacherName = teacherName,
+    groupName = groupName,
+    periodType = periodType,
+    audience = resolved,
+  )
 }

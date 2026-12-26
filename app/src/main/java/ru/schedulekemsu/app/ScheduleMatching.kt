@@ -68,7 +68,7 @@ internal fun List<Lesson>.mergeTeacherDayLessons(weekNumber: Int?, parity: Week?
             room = lesson.room?.participantNameKey(),
             details = "",
             week = if (parity == Week.ODD || parity == Week.EVEN) Week.BOTH else lesson.week,
-            weeks = if (weekNumber == null) lesson.weeks else null,
+      weeks = if (weekNumber == null) lesson.weeks else WeekRange.AllWeeks,
             lessonType = lesson.lessonType?.participantNameKey(),
             teacherName = lesson.teacherName?.participantNameKey(),
             groupName = null,

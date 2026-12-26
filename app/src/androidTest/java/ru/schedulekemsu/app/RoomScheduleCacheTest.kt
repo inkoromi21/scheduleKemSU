@@ -104,8 +104,20 @@ internal class RoomScheduleCacheTest : StorageFixture() {
         room.saveSchedules(tables.toList())
     }
 
-    private fun lesson(subject: String) = Lesson(1, "08:00–09:35", Week.ODD, subject, "А-11",
-        "описание", 1..3, "лекция", teacher.name, group.name, "основной", LessonAudience.WholeGroup)
+  private fun lesson(subject: String) = Lesson(
+    number = 1,
+    time = "08:00–09:35",
+    week = Week.ODD,
+    subject = subject,
+    room = "А-11",
+    details = "описание",
+    weeks = WeekRange.Bounded(1, 3),
+    lessonType = "лекция",
+    teacherName = teacher.name,
+    groupName = group.name,
+    periodType = "основной",
+    audience = LessonAudience.WholeGroup,
+  )
 
     private fun table(
         owner: Choice = group, time: Long = 500, subject: String = "Предмет", week: Int? = 1,
@@ -290,8 +302,9 @@ internal class RoomScheduleCacheTest : StorageFixture() {
     @Test fun semesterOnlyRoomTimetablePreservesParityAndWeekRanges() = both {
         val owner = Choice(55, "А-55", ScheduleKind.ROOM)
         val base = table(owner, week = null, lessons = listOf(
-            lesson("Нечётная"), lesson("Чётная").copy(week = Week.EVEN, weeks = 2..2),
-            lesson("Общая").copy(week = Week.BOTH, weeks = null)
+      lesson("Нечётная"),
+      lesson("Чётная").copy(week = Week.EVEN, weeks = WeekRange.Bounded(2, 2)),
+      lesson("Общая").copy(week = Week.BOTH, weeks = WeekRange.AllWeeks),
         ))
         save(TimeTable(base.snapshot.copy(weekIds = emptyMap(), semesterId = 44), base.days))
         compareRead(owner)
@@ -358,8 +371,15 @@ internal class RoomScheduleCacheTest : StorageFixture() {
         assertEquals(source.days, restored.days)
         assertEquals(listOf(Week.BOTH, Week.BOTH, Week.EVEN, Week.ODD),
             restored.days.flatMap { it.lessons }.map { it.week })
-        assertEquals(listOf(2..15, 4..6, 2..10, 1..15),
-            restored.days.flatMap { it.lessons }.map { it.weeks })
+    assertEquals(
+      listOf(
+        WeekRange.Bounded(2, 15),
+        WeekRange.Bounded(4, 6),
+        WeekRange.Bounded(2, 10),
+        WeekRange.Bounded(1, 15),
+      ),
+      restored.days.flatMap { it.lessons }.map { it.weeks },
+    )
         assertEquals(listOf("Программирование (п/г 1)"),
             restored.lessonsOn(MONDAY, room.activePeriod())!!.map { it.subject })
         assertEquals(listOf("История"),

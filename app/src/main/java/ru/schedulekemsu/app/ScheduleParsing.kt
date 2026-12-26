@@ -2,6 +2,7 @@ package ru.schedulekemsu.app
 
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -27,8 +28,30 @@ internal fun JsonObject.flag(key: String): Boolean? =
 
 internal fun JsonObject.number(key: String): Int = numberOrNull(key) ?: invalid(key)
 
-internal fun JsonObject.numberOrNull(key: String): Int? =
-    (this[key] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+internal fun JsonObject.numberOrNull(key: String): Int? = this[key]?.strictIntOrNull()
+
+private fun JsonElement?.isMissingOrNull(): Boolean = this == null || this is JsonNull
+
+private fun JsonElement.strictIntOrNull(): Int? =
+  (this as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+
+internal fun parseWeekRange(entry: JsonObject, firstKey: String, lastKey: String): WeekRange {
+  val rawFirst = entry[firstKey]
+  val rawLast = entry[lastKey]
+  if (rawFirst.isMissingOrNull() && rawLast.isMissingOrNull()) {
+    return WeekRange.AllWeeks
+  }
+  if (rawFirst.isMissingOrNull() || rawLast.isMissingOrNull()) {
+    return WeekRange.Invalid
+  }
+  val first = rawFirst?.strictIntOrNull()
+  val last = rawLast?.strictIntOrNull()
+  return if (first != null && last != null && first > 0 && last >= first) {
+    WeekRange.Bounded(first, last)
+  } else {
+    WeekRange.Invalid
+  }
+}
 
 internal fun JsonObject.requiredText(key: String): String = text(key) ?: invalid(key)
 
@@ -51,11 +74,12 @@ private fun lessons(
 ): List<Lesson> = buckets.flatMap { (key, week) ->
     slot.optionalList(key).mapNotNull { entry ->
         val values = fields.associateWith { field -> entry.text(field)?.takeIf(String::isNotBlank) }
-        val first = entry.numberOrNull(firstWeek)
-        val last = entry.numberOrNull(lastWeek)
-        val weeks = if (first != null && last != null && first > 0 && last >= first) first..last else null
-        val subject = values[fields.first()] ?: "Занятие"
-        if (values.values.all { it == null } && weeks == null) null else Lesson(
+    val weeks = parseWeekRange(entry, firstWeek, lastWeek)
+    val subject = values[fields.first()] ?: "Занятие"
+    if (values.values.all { it == null } && weeks == WeekRange.AllWeeks) {
+      return@mapNotNull null
+    }
+    Lesson(
             period.number("Num"), period.requiredText("Description"), week,
             subject = subject,
             room = values["AuditoryName"] ?: values["auditoryName"],

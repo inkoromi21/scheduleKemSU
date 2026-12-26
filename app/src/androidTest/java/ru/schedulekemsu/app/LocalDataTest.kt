@@ -134,8 +134,15 @@ internal class LocalDataTest : StorageFixture() {
         assertEquals(browserPersonal().snapshot.body, table.snapshot.body)
         assertEquals(listOf(Week.BOTH, Week.BOTH, Week.EVEN, Week.ODD),
             table.days.flatMap { it.lessons }.map { it.week })
-        assertEquals(listOf(2..15, 4..6, 2..10, 1..15),
-            table.days.flatMap { it.lessons }.map { it.weeks })
+    assertEquals(
+      listOf(
+        WeekRange.Bounded(2, 15),
+        WeekRange.Bounded(4, 6),
+        WeekRange.Bounded(2, 10),
+        WeekRange.Bounded(1, 15),
+      ),
+      table.days.flatMap { it.lessons }.map { it.weeks },
+    )
         assertEquals(listOf("Программирование (п/г 1)"),
             table.lessonsOn(MONDAY)!!.map { it.subject })
         assertEquals(listOf("История"), table.lessonsOn(MONDAY + 1)!!.map { it.subject })

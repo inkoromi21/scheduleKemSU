@@ -168,8 +168,14 @@ internal class ScheduleCalendarTest {
         assertNull(academicWeekForDay(period.firstDay - 1, anchor, period))
         assertNull(academicWeekForDay(period.lastDay + 1, anchor, period))
 
-        val lesson = Lesson(1, "08:30–10:00", Week.ODD, "Математика", weeks = 1..9)
-        assertEquals(9, lesson.weeks?.last)
+    val lesson = Lesson(
+      1,
+      "08:30–10:00",
+      Week.ODD,
+      "Математика",
+      weeks = WeekRange.Bounded(1, 9),
+    )
+    assertEquals(9, (lesson.weeks as WeekRange.Bounded).last)
         assertEquals(17, academicWeekForDay(period.lastDay, anchor, period)?.number)
 
         val firstWeekAnchor = ObservedAcademicWeek(day(2026, 8, 24), 1, Week.ODD)

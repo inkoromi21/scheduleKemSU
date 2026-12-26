@@ -448,12 +448,13 @@ internal class UniversityScheduleDb(private val context: Context) :
             val counts = keys.filterNotNull().groupingBy { it }.eachCount()
             entries.forEachIndexed { position, (lesson, people) ->
                 val mergeKey = keys[position]?.takeIf { counts[it] == 1 }
+        val (firstWeek, lastWeek) = lesson.weeks.storedBounds()
                 val lessonId = mergeKey?.let { id("SELECT id FROM lesson WHERE merge_key = ?", it) }
                     ?: insertOrThrow("lesson", null, values(
                         "merge_key" to mergeKey, "number" to lesson.number, "time" to lesson.time,
                         "parity" to lesson.week.name, "subject" to lesson.subject, "room" to lesson.room,
-                        "lesson_type" to lesson.lessonType, "first_week" to lesson.weeks?.first,
-                        "last_week" to lesson.weeks?.last, "group_id" to people.first,
+            "lesson_type" to lesson.lessonType, "first_week" to firstWeek,
+            "last_week" to lastWeek, "group_id" to people.first,
                         "teacher_id" to people.second
                     ))
                 val audience = lesson.audience.structuredAudience()
@@ -542,7 +543,7 @@ internal class UniversityScheduleDb(private val context: Context) :
                 lessons += Lesson(
                     cursor.getInt(3), cursor.getString(4), Week.valueOf(cursor.getString(5)),
                     subject, cursor.getString(7), cursor.getString(8),
-                    cursor.intOrNull(9)?.let { it..cursor.getInt(10) },
+          WeekRange.fromStoredBounds(cursor.intOrNull(9), cursor.intOrNull(10)),
                     cursor.getString(11), cursor.getString(12), groupName,
                     cursor.getString(14), audience
                 )
@@ -575,15 +576,29 @@ internal class UniversityScheduleDb(private val context: Context) :
     }
 
     private fun mergeKey(period: String, weekday: Int, lesson: Lesson, people: Pair<Long?, Long?>): String? {
-        if (period == "undated" || people.first == null || people.second == null || lesson.weeks == null ||
-            lesson.room.isNullOrBlank() || lesson.lessonType.isNullOrBlank() || lesson.subject == "Занятие" ||
-            lesson.audience is LessonAudience.Subgroups
-        ) return null
-        return listOf(period, weekday, lesson.number, lesson.time, lesson.week.name,
-            lesson.subject, lesson.room, lesson.lessonType,
-            lesson.weeks.first, lesson.weeks.last, people.first, people.second)
-            .joinToString("") { "${it.toString().length}:$it" }
+    val boundedWeeks = lesson.weeks as? WeekRange.Bounded
+    if (
+      period == "undated" || people.first == null || people.second == null ||
+      boundedWeeks == null || lesson.room.isNullOrBlank() || lesson.lessonType.isNullOrBlank() ||
+      lesson.subject == "Занятие" || lesson.audience is LessonAudience.Subgroups
+    ) {
+      return null
     }
+    return listOf(
+      period,
+      weekday,
+      lesson.number,
+      lesson.time,
+      lesson.week.name,
+      lesson.subject,
+      lesson.room,
+      lesson.lessonType,
+      boundedWeeks.first,
+      boundedWeeks.last,
+      people.first,
+      people.second,
+    ).joinToString("") { value -> "${value.toString().length}:$value" }
+  }
 
     private fun String.nameKey() = trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
 }
