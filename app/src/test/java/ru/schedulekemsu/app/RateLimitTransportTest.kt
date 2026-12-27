@@ -96,33 +96,47 @@ internal class RateLimitTransportTest : EiosApiTestSupport() {
         }
     }
 
-    @Test
-    fun restartLogoutReplacementCacheCleanupAndReconnectionKeepDeadlineAndCachedData() = runBlocking {
-        var count = 0
-        val network = coordinator()
-        val repo = scheduleRepository(testApi(coordinator = network) {
-            count++
-            Response(429, "{}", retryAfter = "3600")
-        })
-        repo.session = session("first")
-        runCatching { repo.catalog(Catalog.TEACHERS) }
-        val table = TimeTable(ScheduleSnapshot(1, "test", ScheduleKind.GROUP, null, buildJsonObject {}, "saved"), emptyList())
-        assertSame(table, repo.refreshLocalSchedules("first", listOf(table)).single())
-        repo.clearCachedData("first")
-        repo.session = session("second")
-        assertTrue(runCatching { repo.catalog(Catalog.TEACHERS) }.exceptionOrNull() is NetworkPaused)
-        repo.logout()
-        repo.session = session("third")
-        assertTrue(runCatching { repo.catalog(Catalog.GROUPS) }.exceptionOrNull() is NetworkPaused)
-        clock.advanceBy(90.seconds)
-        val restored = coordinator()
-        for (offline in listOf(true, false)) {
-            val api = testApi(offline = offline, coordinator = restored) { count++; it.reply(200, "{}") }
-            val error = runCatching { api.SessionTransport().send("/read") }.exceptionOrNull()
-            assertEquals(3_510_000L, (error as NetworkPaused).remainingMillis)
-        }
-        assertEquals(1, count)
+  @Test
+  fun restartLogoutReplacementCacheCleanupAndReconnectionKeepDeadlineAndCachedData() = runBlocking {
+    var count = 0
+    val network = coordinator()
+    val initialApi = testApi(coordinator = network) {
+      count++
+      Response(429, "{}", retryAfter = "3600")
     }
+    val graph = scheduleRepositoryTestGraph(initialApi)
+    graph.authRepository.session = session("first")
+    val directory = graph.directoryRepository
+    val firstFailure = runCatching { directory.catalog(Catalog.TEACHERS) }.exceptionOrNull()
+    assertEquals("3600", (firstFailure as EiosTransientFailure).retryAfter)
+    val table = TimeTable(
+      ScheduleSnapshot(1, "test", ScheduleKind.GROUP, null, buildJsonObject {}, "saved"),
+      emptyList(),
+    )
+    assertSame(table, graph.cacheStore.refreshLocalSchedules("first", listOf(table)).single())
+    val beforeClear = graph.cacheStore.capture()
+    graph.settingsRepository.clearCachedData("first")
+    assertFalse(graph.cacheStore.isScheduleCurrent(beforeClear))
+    graph.authRepository.session = session("second")
+    val afterReplacement = runCatching { directory.catalog(Catalog.TEACHERS) }.exceptionOrNull()
+    assertTrue(afterReplacement is NetworkPaused)
+    graph.authRepository.logout()
+    assertNull(graph.authRepository.session)
+    graph.authRepository.session = session("third")
+    val afterLogout = runCatching { directory.catalog(Catalog.GROUPS) }.exceptionOrNull()
+    assertTrue(afterLogout is NetworkPaused)
+    clock.advanceBy(90.seconds)
+    val restored = coordinator()
+    for (offline in listOf(true, false)) {
+      val api = testApi(offline = offline, coordinator = restored) {
+        count++
+        it.reply(200, "{}")
+      }
+      val error = runCatching { api.SessionTransport().send("/read") }.exceptionOrNull()
+      assertEquals(3_510_000L, (error as NetworkPaused).remainingMillis)
+    }
+    assertEquals(1, count)
+  }
 
     @Test
     fun onlyOneRealProbeThenSerialRecoveryAndNormalParallelismAfterRestart() = runBlocking {
@@ -342,19 +356,22 @@ internal class RateLimitTransportTest : EiosApiTestSupport() {
         }
     }
 
-    @Test
-    fun calendarFallbackCannotStartAnotherRequestAfterOverload() = runBlocking {
-        val paths = mutableListOf<String>()
-        val network = coordinator()
-        val repo = scheduleRepository(testApi(coordinator = network) {
-            paths += it.url.encodedPath
-            it.reply(503, "{}")
-        })
-        repo.session = session("first")
-        val error = runCatching { repo.load(Choice(1, "test", ScheduleKind.GROUP)) }.exceptionOrNull()
-        assertTrue(error is NetworkPaused)
-        assertEquals(listOf("/api/schedule/integration/currentDayInfo"), paths)
+  @Test
+  fun calendarFallbackCannotStartAnotherRequestAfterOverload() = runBlocking {
+    val paths = mutableListOf<String>()
+    val network = coordinator()
+    val api = testApi(coordinator = network) {
+      paths += it.url.encodedPath
+      it.reply(503, "{}")
     }
+    val graph = scheduleRepositoryTestGraph(api)
+    graph.authRepository.session = session("first")
+    val error = runCatching {
+      graph.tableLoader.load(Choice(1, "test", ScheduleKind.GROUP))
+    }.exceptionOrNull()
+    assertTrue(error is NetworkPaused)
+    assertEquals(listOf("/api/schedule/integration/currentDayInfo"), paths)
+  }
 
     @Test
     fun explicitServerDelayOn408PreventsImmediateRetry() = runBlocking {

@@ -85,88 +85,106 @@ internal class EiosTransportTest : EiosApiTestSupport() {
         assertTrue(content.isClosedForRead)
     }
 
-    @Test
-    fun onlySafeTimeoutsRepeatAndLongPausesPreserveHeaders() = runBlocking {
-        for (status in listOf(408, 429, 500, 503, 599)) {
-            var count = 0
-            val repo = scheduleRepository(testApi {
-                count++
-                Response(status, "{}", retryAfter = "0")
-            })
-            repo.session = session
-            val error = runCatching { repo.catalog(Catalog.FACULTIES) }.exceptionOrNull()
-            assertEquals("0", (error as EiosTransientFailure).retryAfter)
-            assertEquals("HTTP $status", if (status == 408) 2 else 1, count)
-        }
-        for (pause in listOf("11", "Thu, 01 Jan 2099 00:00:00 GMT")) {
-            var count = 0
-            val repo = scheduleRepository(testApi {
-                count++
-                Response(429, "{}", retryAfter = pause)
-            })
-            repo.session = session
-            val error = runCatching { repo.catalog(Catalog.FACULTIES) }.exceptionOrNull()
-            assertEquals(pause, (error as EiosTransientFailure).retryAfter)
-            assertEquals(1, count)
-        }
+  @Test
+  fun onlySafeTimeoutsRepeatAndLongPausesPreserveHeaders() = runBlocking {
+    for (status in listOf(408, 429, 500, 503, 599)) {
+      var count = 0
+      val api = testApi {
+        count++
+        Response(status, "{}", retryAfter = "0")
+      }
+      val graph = scheduleRepositoryTestGraph(api)
+      graph.authRepository.session = session
+      val error = runCatching {
+        graph.directoryRepository.catalog(Catalog.FACULTIES)
+      }.exceptionOrNull()
+      assertEquals("0", (error as EiosTransientFailure).retryAfter)
+      assertEquals("HTTP $status", if (status == 408) 2 else 1, count)
     }
+    for (pause in listOf("11", "Thu, 01 Jan 2099 00:00:00 GMT")) {
+      var count = 0
+      val api = testApi {
+        count++
+        Response(429, "{}", retryAfter = pause)
+      }
+      val graph = scheduleRepositoryTestGraph(api)
+      graph.authRepository.session = session
+      val error = runCatching {
+        graph.directoryRepository.catalog(Catalog.FACULTIES)
+      }.exceptionOrNull()
+      assertEquals(pause, (error as EiosTransientFailure).retryAfter)
+      assertEquals(1, count)
+    }
+  }
 
-    @Test
-    fun forbiddenAndMissingCatalogDoNotRetryOrRenew() = runBlocking {
-        for (status in listOf(403, 404)) {
-            var count = 0
-            val repo = scheduleRepository(testApi {
-                count++
-                it.reply(status, """{"message":"jwt expired"}""")
-            })
-            repo.session = session
-            val error = runCatching { repo.catalog(Catalog.FACULTIES) }.exceptionOrNull()
-            if (status == 404) assertEquals(404, (error as EiosHttpFailure).status)
-            else assertEquals("ЭИОС вернула ошибку расписания (HTTP 403).", error?.message)
-            assertEquals(1, count)
-            assertSame(session, repo.session)
-        }
+  @Test
+  fun forbiddenAndMissingCatalogDoNotRetryOrRenew() = runBlocking {
+    for (status in listOf(403, 404)) {
+      var count = 0
+      val api = testApi {
+        count++
+        it.reply(status, """{"message":"jwt expired"}""")
+      }
+      val graph = scheduleRepositoryTestGraph(api)
+      graph.authRepository.session = session
+      val error = runCatching {
+        graph.directoryRepository.catalog(Catalog.FACULTIES)
+      }.exceptionOrNull()
+      if (status == 404) {
+        assertEquals(404, (error as EiosHttpFailure).status)
+      } else {
+        assertEquals("ЭИОС вернула ошибку расписания (HTTP 403).", error?.message)
+      }
+      assertEquals(1, count)
+      assertSame(session, graph.authRepository.session)
     }
+  }
 
-    @Test
-    fun wrappedTlsFailureIsTerminalEvenOfflineAndTimeoutIsTransient() = runBlocking {
-        var count = 0
-        val repo = scheduleRepository(testApi(offline = true) {
-            count++
-            throw IOException("connection", SSLHandshakeException("handshake"))
-        })
-        repo.session = session
-        assertTrue(runCatching { repo.catalog(Catalog.FACULTIES) }.exceptionOrNull() is EiosConnectionSecurityFailure)
-        assertEquals(1, count)
-        val transport = testApi {
-            count++
-            throw SocketTimeoutException()
-        }.SessionTransport()
-        assertTrue(runCatching { transport.send("/data") }.exceptionOrNull() is EiosTransientFailure)
-        assertEquals(3, count) // one TLS failure and two timed-out GETs
+  @Test
+  fun wrappedTlsFailureIsTerminalEvenOfflineAndTimeoutIsTransient() = runBlocking {
+    var count = 0
+    val api = testApi(offline = true) {
+      count++
+      throw IOException("connection", SSLHandshakeException("handshake"))
     }
+    val graph = scheduleRepositoryTestGraph(api)
+    graph.authRepository.session = session
+    val failure = runCatching {
+      graph.directoryRepository.catalog(Catalog.FACULTIES)
+    }.exceptionOrNull()
+    assertTrue(failure is EiosConnectionSecurityFailure)
+    assertEquals(1, count)
+    val transport = testApi {
+      count++
+      throw SocketTimeoutException()
+    }.SessionTransport()
+    assertTrue(runCatching { transport.send("/data") }.exceptionOrNull() is EiosTransientFailure)
+    assertEquals(3, count) // one TLS failure and two timed-out GETs
+  }
 
-    @Test
-    fun cancellingCatalogReadDoesNotRetryOrInvalidateSession() = runBlocking {
-        withTimeout(5_000) {
-            val started = CompletableDeferred<Unit>()
-            var count = 0
-            val repo = scheduleRepository(testApi {
-                if (++count == 1) {
-                    started.complete(Unit)
-                    awaitCancellation()
-                }
-                it.reply(200, """{"result":[]}""")
-            })
-            repo.session = session
-            val read = async { repo.catalog(Catalog.FACULTIES) }
-            started.await()
-            read.cancel()
-            assertTrue(runCatching { read.await() }.exceptionOrNull() is CancellationException)
-            assertTrue(repo.catalog(Catalog.FACULTIES).isEmpty())
-            assertEquals(2, count)
+  @Test
+  fun cancellingCatalogReadDoesNotRetryOrInvalidateSession() = runBlocking {
+    withTimeout(5_000) {
+      val started = CompletableDeferred<Unit>()
+      var count = 0
+      val api = testApi {
+        if (++count == 1) {
+          started.complete(Unit)
+          awaitCancellation()
         }
+        it.reply(200, """{"result":[]}""")
+      }
+      val graph = scheduleRepositoryTestGraph(api)
+      graph.authRepository.session = session
+      val read = async { graph.directoryRepository.catalog(Catalog.FACULTIES) }
+      started.await()
+      read.cancel()
+      assertTrue(runCatching { read.await() }.exceptionOrNull() is CancellationException)
+      assertSame(session, graph.authRepository.session)
+      assertTrue(graph.directoryRepository.catalog(Catalog.FACULTIES).isEmpty())
+      assertEquals(2, count)
     }
+  }
 
     @Test
     fun protectedRedirectsRejectDowngradePortChangesAndLoops() = runBlocking {

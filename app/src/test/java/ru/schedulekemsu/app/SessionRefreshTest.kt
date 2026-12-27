@@ -151,61 +151,83 @@ internal class SessionRefreshTest : EiosApiTestSupport() {
         }
     }
 
-    @Test
-    fun repositoryDoesNotRetryRefreshErrorsOrStartPasswordRecovery() = runBlocking {
-        for (status in listOf(400, 404, 405, 408, 429, 500, 501, 502, 503, 504, 599)) {
-            val requests = CopyOnWriteArrayList<String>()
-            val api = testApi {
-                requests += it.url.encodedPath
-                if (it.url.encodedPath == refreshPath) Response(status, "{}", retryAfter = "3600", date = date)
-                else it.reply(401, expiredReply)
-            }
-            val repo = scheduleRepository(api, saveSession = { fail("Unexpected persistence") })
-            val original = session("old")
-            repo.session = original
-            repeat(3) {
-                val error = runCatching { repo.catalog(Catalog.FACULTIES) }.exceptionOrNull() as EiosRefreshFailure
-                assertEquals(status, error.http?.status)
-                assertEquals(date, error.http?.serverDate)
-                assertEquals("3600", error.retryAfter)
-            }
-            assertEquals(listOf("/api/schedule/integration/facultyList", refreshPath), requests)
-            assertSame(original, repo.session)
-            assertFalse(repo.authorization.value.phase.waitsForUser)
+  @Test
+  fun repositoryDoesNotRetryRefreshErrorsOrStartPasswordRecovery() = runBlocking {
+    for (status in listOf(400, 404, 405, 408, 429, 500, 501, 502, 503, 504, 599)) {
+      val requests = CopyOnWriteArrayList<String>()
+      val api = testApi {
+        requests += it.url.encodedPath
+        if (it.url.encodedPath == refreshPath) {
+          Response(status, "{}", retryAfter = "3600", date = date)
+        } else {
+          it.reply(401, expiredReply)
         }
+      }
+      val graph = scheduleRepositoryTestGraph(
+        api = api,
+        saveSession = { fail("Unexpected persistence") },
+      )
+      val original = session("old")
+      graph.authRepository.session = original
+      repeat(3) {
+        val error = runCatching {
+          graph.directoryRepository.catalog(Catalog.FACULTIES)
+        }.exceptionOrNull() as EiosRefreshFailure
+        assertEquals(status, error.http?.status)
+        assertEquals(date, error.http?.serverDate)
+        assertEquals("3600", error.retryAfter)
+      }
+      assertEquals(listOf("/api/schedule/integration/facultyList", refreshPath), requests)
+      assertSame(original, graph.authRepository.session)
+      assertFalse(graph.authRepository.authorization.value.phase.waitsForUser)
     }
+  }
 
-    @Test
-    fun timeoutAndMalformedSuccessKeepOriginalTokensAndCookies() = runBlocking {
-        val bodies = listOf(null, "", "{", "{}", """{"success":false}""",
-            """{"accessToken":"new"}""", """{"refreshToken":"new"}""",
-            """{"accessToken":"$expired","refreshToken":"next"}""",
-            """{"accessToken":"new","refreshToken":"$expired"}""",
-            """{"accessToken":"new","refreshToken":" "}""")
-        for (body in bodies) {
-            val requests = CopyOnWriteArrayList<String>()
-            val api = testApi {
-                requests += it.url.encodedPath
-                if (body == null) throw SocketTimeoutException()
-                Response(200, body, setCookies = listOf("sid=discard; Path=/"), date = date)
-            }
-            val repo = scheduleRepository(api, saveSession = { fail("Unexpected persistence") })
-            val original = session().withCookies(listOf("sid=original; Path=/"))
-            repo.session = original
-            val error = runCatching { repo.catalog(Catalog.FACULTIES) }.exceptionOrNull() as EiosRefreshFailure
-            val failure = NetworkFailure.classify(error)
-            if (body == null) {
-                assertEquals(NetworkFailureKind.TIMEOUT, failure.kind)
-            } else {
-                assertEquals(NetworkFailureKind.INVALID_RESPONSE, failure.kind)
-                assertEquals(200, failure.http?.status)
-                assertEquals(date, failure.http?.serverDate)
-            }
-            assertSame(original, repo.session)
-            assertFalse(repo.authorization.value.phase.waitsForUser)
-            assertEquals(listOf(refreshPath), requests)
+  @Test
+  fun timeoutAndMalformedSuccessKeepOriginalTokensAndCookies() = runBlocking {
+    val bodies = listOf(
+      null,
+      "",
+      "{",
+      "{}",
+      """{"success":false}""",
+      """{"accessToken":"new"}""",
+      """{"refreshToken":"new"}""",
+      """{"accessToken":"$expired","refreshToken":"next"}""",
+      """{"accessToken":"new","refreshToken":"$expired"}""",
+      """{"accessToken":"new","refreshToken":" "}""",
+    )
+    for (body in bodies) {
+      val requests = CopyOnWriteArrayList<String>()
+      val api = testApi {
+        requests += it.url.encodedPath
+        if (body == null) {
+          throw SocketTimeoutException()
         }
+        Response(200, body, setCookies = listOf("sid=discard; Path=/"), date = date)
+      }
+      val graph = scheduleRepositoryTestGraph(
+        api = api,
+        saveSession = { fail("Unexpected persistence") },
+      )
+      val original = session().withCookies(listOf("sid=original; Path=/"))
+      graph.authRepository.session = original
+      val error = runCatching {
+        graph.directoryRepository.catalog(Catalog.FACULTIES)
+      }.exceptionOrNull() as EiosRefreshFailure
+      val failure = NetworkFailure.classify(error)
+      if (body == null) {
+        assertEquals(NetworkFailureKind.TIMEOUT, failure.kind)
+      } else {
+        assertEquals(NetworkFailureKind.INVALID_RESPONSE, failure.kind)
+        assertEquals(200, failure.http?.status)
+        assertEquals(date, failure.http?.serverDate)
+      }
+      assertSame(original, graph.authRepository.session)
+      assertFalse(graph.authRepository.authorization.value.phase.waitsForUser)
+      assertEquals(listOf(refreshPath), requests)
     }
+  }
 
     @Test
     fun cancellingFirstWaiterDoesNotCancelRefreshForAnother() = runBlocking {

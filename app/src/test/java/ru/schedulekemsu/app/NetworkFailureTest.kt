@@ -59,21 +59,28 @@ internal class NetworkFailureTest : EiosApiTestSupport() {
         }
     }
 
-    @Test
-    fun longPausePreservesTheOriginalResponse() = runBlocking {
-        var calls = 0
-        val repo = scheduleRepository(testApi {
-            calls++
-            Response(429, "{}", retryAfter = "3600")
-        })
-        repo.session = Session("student", "old", "refresh", null, accountType = AccountType.STUDENT)
-        val error = failure { repo.catalog(Catalog.FACULTIES) }
-        assertEquals(1, calls)
-        assertTrue(error is EiosTransientFailure)
-        val result = NetworkFailure.classify(error)
-        assertEquals(NetworkFailureKind.RATE_LIMITED, result.kind)
-        assertEquals("3600", result.http?.retryAfter)
+  @Test
+  fun longPausePreservesTheOriginalResponse() = runBlocking {
+    var calls = 0
+    val api = testApi {
+      calls++
+      Response(429, "{}", retryAfter = "3600")
     }
+    val graph = scheduleRepositoryTestGraph(api)
+    graph.authRepository.session = Session(
+      login = "student",
+      access = "old",
+      refresh = "refresh",
+      teacherName = null,
+      accountType = AccountType.STUDENT,
+    )
+    val error = failure { graph.directoryRepository.catalog(Catalog.FACULTIES) }
+    assertEquals(1, calls)
+    assertTrue(error is EiosTransientFailure)
+    val result = NetworkFailure.classify(error)
+    assertEquals(NetworkFailureKind.RATE_LIMITED, result.kind)
+    assertEquals("3600", result.http?.retryAfter)
+  }
 
     @Test
     fun loginKeepsAuthProblemAndHttpDate() = runBlocking {
