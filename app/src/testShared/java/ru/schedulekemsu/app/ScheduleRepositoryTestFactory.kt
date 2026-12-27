@@ -12,7 +12,21 @@ import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 
-internal fun scheduleRepository(
+/** The fixture owns the supplied API and storage. All references belong to one test graph. */
+internal class ScheduleRepositoryTestGraph(
+  val api: EiosApi,
+  val sessionManager: EiosSessionManager,
+  val authorizedClient: SessionAuthorizedClient,
+  val requestGate: ScheduleRequestGate,
+  val authRepository: AuthRepository,
+  val scheduleRepository: DomainScheduleRepository,
+  val profileRepository: ProfileRepository,
+  val directoryRepository: DirectoryRepository,
+  val settingsRepository: SettingsRepository,
+  val localSessionRestorer: LocalSessionRestorer,
+)
+
+internal fun scheduleRepositoryTestGraph(
   api: EiosApi,
   local: LocalData? = null,
   saveSession: suspend (Session) -> Unit = {},
@@ -21,7 +35,7 @@ internal fun scheduleRepository(
   policy: NetworkPolicy = NetworkPolicy(),
   clock: NetworkClock = SystemNetworkClock,
   photoCodec: PhotoCodec = AndroidPhotoCodec,
-): ScheduleRepository {
+): ScheduleRepositoryTestGraph {
   val sessionManager = EiosSessionManager(api, authClock, saveSession)
   val authRepository = AuthRepository(
     sessionManager = sessionManager,
@@ -88,8 +102,16 @@ internal fun scheduleRepository(
     scheduleRepository = domainScheduleRepository,
     settingsRepository = settingsRepository,
   )
-  val facade = ScheduleRepository(
+  // Keep the original four listeners. AppContainer also registers SettingsRepository.
+  authRepository.addSessionChangeListener(requestGate::onSessionChanged)
+  authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+  authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
+  authRepository.addSessionChangeListener(domainScheduleRepository::onSessionChanged)
+  return ScheduleRepositoryTestGraph(
     api = api,
+    sessionManager = sessionManager,
+    authorizedClient = authorizedClient,
+    requestGate = requestGate,
     authRepository = authRepository,
     scheduleRepository = domainScheduleRepository,
     profileRepository = profileRepository,
@@ -97,9 +119,36 @@ internal fun scheduleRepository(
     settingsRepository = settingsRepository,
     localSessionRestorer = localSessionRestorer,
   )
-  authRepository.addSessionChangeListener(requestGate::onSessionChanged)
-  authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
-  authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-  authRepository.addSessionChangeListener(domainScheduleRepository::onSessionChanged)
-  return facade
+}
+
+// Keep the legacy entry point until the last facade consumers migrate in I.3a.15.
+internal fun scheduleRepository(
+  api: EiosApi,
+  local: LocalData? = null,
+  saveSession: suspend (Session) -> Unit = {},
+  authClock: TimeSource = TimeSource.Monotonic,
+  restoreStoredSession: suspend () -> Session? = { null },
+  policy: NetworkPolicy = NetworkPolicy(),
+  clock: NetworkClock = SystemNetworkClock,
+  photoCodec: PhotoCodec = AndroidPhotoCodec,
+): ScheduleRepository {
+  val graph = scheduleRepositoryTestGraph(
+    api = api,
+    local = local,
+    saveSession = saveSession,
+    authClock = authClock,
+    restoreStoredSession = restoreStoredSession,
+    policy = policy,
+    clock = clock,
+    photoCodec = photoCodec,
+  )
+  return ScheduleRepository(
+    api = graph.api,
+    authRepository = graph.authRepository,
+    scheduleRepository = graph.scheduleRepository,
+    profileRepository = graph.profileRepository,
+    directoryRepository = graph.directoryRepository,
+    settingsRepository = graph.settingsRepository,
+    localSessionRestorer = graph.localSessionRestorer,
+  )
 }
