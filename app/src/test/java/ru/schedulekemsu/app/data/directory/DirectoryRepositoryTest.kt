@@ -34,11 +34,14 @@ import ru.schedulekemsu.app.ScheduleRepository as LegacyScheduleRepository
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
+import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.reply
 
 internal class DirectoryRepositoryTest : EiosApiTestSupport() {
@@ -557,9 +560,21 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
       clock = clock,
       browser = browser,
     )
-    val profileRepository = ProfileRepository(
+    val cacheStore = ScheduleCacheStore(authorizedClient)
+    val calendarRepository = AcademicCalendarRepository(
+      authorizedClient,
+      requestGate,
+      cacheStore,
+      clock,
+    )
+    val studyRepository = StudyRepository(
       authorizedClient = authorizedClient,
       requestGate = requestGate,
+      onSemesterChanged = calendarRepository::invalidateSemesterCalendar,
+    )
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       authorization = authRepository.authorization,
       local = null,
       policy = policy,
@@ -567,44 +582,45 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
       browser = browser,
     )
     val scheduleRepository = DomainScheduleRepository(
+      studyRepository = studyRepository,
+      calendarRepository = calendarRepository,
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       requestGate = requestGate,
-      local = null,
       policy = policy,
       clock = clock,
-      loadCatalog = { catalog ->
-        if (catalog == Catalog.OWN) {
-          profileRepository.loadOwnGroups()
-        } else {
-          directoryRepository.catalog(catalog)
-        }
-      },
-      readOwnGroups = profileRepository::currentOwnGroups,
+      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
     val settingsRepository = SettingsRepository(
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       clearMemoryCaches = {
         directoryRepository.clearMemoryCache()
+        studyRepository.clearMemoryCache()
         profileRepository.clearMemoryCache()
-        scheduleRepository.clearMemoryCache()
+        cacheStore.clearMemoryCache()
         requestGate.resetScope()
       },
     )
     val localSessionRestorer = LocalSessionRestorer(
+      calendarRepository = calendarRepository,
       authRepository = authRepository,
       authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
-      scheduleRepository = scheduleRepository,
+      cacheStore = cacheStore,
       settingsRepository = settingsRepository,
     )
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
       scheduleRepository = scheduleRepository,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
       settingsRepository = settingsRepository,

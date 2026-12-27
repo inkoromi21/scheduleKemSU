@@ -28,7 +28,8 @@ import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.study.StudyRepository
 
 @RunWith(AndroidJUnit4::class)
 internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
@@ -68,22 +69,23 @@ internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
     val authRepository = AuthRepository(manager, clearAccountStorage = store::clearAccount)
     val authorizedClient = SessionAuthorizedClient(manager)
     val requestGate = ScheduleRequestGate(authorizedClient)
-    val profileRepository = ProfileRepository(
+    val cacheStore = ScheduleCacheStore(authorizedClient, store)
+    val studyRepository = StudyRepository(
       authorizedClient = authorizedClient,
       requestGate = requestGate,
+      local = store,
+    )
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       authorization = authRepository.authorization,
       local = store,
       photoCodec = AndroidPhotoCodec,
     )
-    val scheduleRepository = DomainScheduleRepository(
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
-      local = store,
-      readOwnGroups = profileRepository::currentOwnGroups,
-    )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
+    authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
     authRepository.session = session
 
     val table = TimeTable(
@@ -109,12 +111,12 @@ internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
       },
       async(Dispatchers.IO) {
         withContext(store.accountContext) {
-          profileRepository.loadOwnGroups()
+          studyRepository.loadOwnGroups()
         }
       },
       async(Dispatchers.IO) {
         withContext(store.accountContext) {
-          scheduleRepository.saveSchedules(listOf(table))
+          cacheStore.saveSchedules(listOf(table))
         }
       },
     )
@@ -138,14 +140,14 @@ internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
     assertEquals(1, store.readSchedules(session.login).size)
 
     withContext(store.accountContext) {
-      scheduleRepository.saveSchedules(listOf(table))
+      cacheStore.saveSchedules(listOf(table))
     }
     assertEquals(updatedProfile, store.readProfile(session.login))
 
     // Logout clears both disk storage and in-memory ProfileRepository state cleanly.
     authRepository.logout()
     assertNull(profileRepository.cachedProfile())
-    assertTrue(profileRepository.currentOwnGroups().isEmpty())
+    assertTrue(studyRepository.currentOwnGroups().isEmpty())
     assertNull(store.readSession())
     assertTrue(
       runCatching { store.readProfile(session.login) }.exceptionOrNull() is AuthStorageUnavailable,
@@ -181,9 +183,14 @@ internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
     val authRepository = AuthRepository(manager, clearAccountStorage = store::clearAccount)
     val authorizedClient = SessionAuthorizedClient(manager)
     val requestGate = ScheduleRequestGate(authorizedClient, clock = clock)
-    val profileRepository = ProfileRepository(
+    val studyRepository = StudyRepository(
       authorizedClient = authorizedClient,
       requestGate = requestGate,
+      local = store,
+    )
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       authorization = authRepository.authorization,
       local = store,
       policy = NetworkPolicy(profileSyncInterval = 24.hours),

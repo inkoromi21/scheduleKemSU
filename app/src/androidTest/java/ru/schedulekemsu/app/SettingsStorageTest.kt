@@ -31,9 +31,10 @@ import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.settings.AppearanceSettings
 import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 
 @RunWith(AndroidJUnit4::class)
@@ -173,7 +174,7 @@ internal class SettingsStorageTest : EiosApiTestSupport() {
       // Run in-flight network writes WITHOUT caller-supplied accountContext while clearCachedData runs.
       val (ownGroupsFailure, teachersFailure) = coroutineScope {
         val ownGroupsJob = async {
-          runCatching { bundle.profileRepository.loadOwnGroups() }.exceptionOrNull()
+          runCatching { bundle.studyRepository.loadOwnGroups() }.exceptionOrNull()
         }
         val teachersJob = async {
           runCatching { bundle.directoryRepository.catalog(Catalog.TEACHERS) }.exceptionOrNull()
@@ -201,7 +202,7 @@ internal class SettingsStorageTest : EiosApiTestSupport() {
       assertTrue(store.readOwnGroups(FIRST_LOGIN).isEmpty())
       assertNull(store.readProfile(FIRST_LOGIN))
       assertTrue(store.scheduleDirectory(ScheduleKind.TEACHER).isEmpty())
-      assertTrue(bundle.profileRepository.currentOwnGroups().isEmpty())
+      assertTrue(bundle.studyRepository.currentOwnGroups().isEmpty())
 
       // Session, theme, subgroups, and legacy favorites all survived clearCachedData.
       assertEquals(FIRST_LOGIN, store.readSession()?.login)
@@ -246,8 +247,8 @@ internal class SettingsStorageTest : EiosApiTestSupport() {
   private data class TestBundle(
     val authRepository: AuthRepository,
     val directoryRepository: DirectoryRepository,
+    val studyRepository: StudyRepository,
     val profileRepository: ProfileRepository,
-    val scheduleRepository: DomainScheduleRepository,
     val settingsRepository: SettingsRepository,
   )
 
@@ -277,47 +278,43 @@ internal class SettingsStorageTest : EiosApiTestSupport() {
       directoryPause = api::paused,
       local = store,
     )
-    val profileRepository = ProfileRepository(
+    val cacheStore = ScheduleCacheStore(authorizedClient, store)
+    val studyRepository = StudyRepository(
       authorizedClient = authorizedClient,
       requestGate = requestGate,
+      local = store,
+    )
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       authorization = authRepository.authorization,
       local = store,
       photoCodec = AndroidPhotoCodec,
     )
-    val scheduleRepository = DomainScheduleRepository(
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
-      local = store,
-      loadCatalog = { catalog ->
-        if (catalog == Catalog.OWN) {
-          profileRepository.loadOwnGroups()
-        } else {
-          directoryRepository.catalog(catalog)
-        }
-      },
-      readOwnGroups = profileRepository::currentOwnGroups,
-    )
     val settingsRepository = SettingsRepository(
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       appearanceStore = appearance,
       local = store,
       clearMemoryCaches = {
         directoryRepository.clearMemoryCache()
+        studyRepository.clearMemoryCache()
         profileRepository.clearMemoryCache()
-        scheduleRepository.clearMemoryCache()
+        cacheStore.clearMemoryCache()
         requestGate.resetScope()
       },
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
     authRepository.session = session
     return TestBundle(
       authRepository = authRepository,
       directoryRepository = directoryRepository,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
-      scheduleRepository = scheduleRepository,
       settingsRepository = settingsRepository,
     )
   }

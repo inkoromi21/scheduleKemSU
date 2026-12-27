@@ -4,10 +4,13 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -26,11 +29,14 @@ import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
+import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.reply
 
@@ -169,7 +175,7 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
 
     val staleError = coroutineScope {
       val loadJob = async {
-        runCatching { bundle.profileRepository.loadOwnGroups() }.exceptionOrNull()
+        runCatching { bundle.studyRepository.loadOwnGroups() }.exceptionOrNull()
       }
       ownGroupsEntered.await()
       bundle.settingsRepository.clearCachedData("student-1")
@@ -181,7 +187,7 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
       "Expected CancellationException or EiosSessionUnavailable, got $staleError",
       staleError is CancellationException || staleError is EiosSessionUnavailable,
     )
-    assertTrue(bundle.profileRepository.currentOwnGroups().isEmpty())
+    assertTrue(bundle.studyRepository.currentOwnGroups().isEmpty())
   }
 
   @Test
@@ -222,6 +228,41 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
     )
   }
 
+  @Test
+  fun clearWaitsForSubgroupWriteAndRejectsQueuedWriteAfterRelogin() = runBlocking {
+    val release = CompletableDeferred<Unit>()
+    val storage = FakeSettingsStorage(onSubgroupWrite = { release.await() })
+    val bundle = createBundle(testApi { error("No network expected") }, storage = storage)
+    val settings = bundle.settingsRepository
+    withTimeout(5_000L) {
+      val write = async(start = CoroutineStart.UNDISPATCHED) {
+        settings.saveSelectedSubgroup(11, 101)
+      }
+      val clear = async(start = CoroutineStart.UNDISPATCHED) {
+        settings.clearCachedData("student-1")
+      }
+      assertFalse(clear.isCompleted)
+      assertEquals(0, storage.cacheClearCount.get())
+      release.complete(Unit)
+      assertEquals(mapOf(11 to 101), write.await())
+      clear.await()
+      assertEquals(1, storage.cacheClearCount.get())
+      assertEquals(mapOf(11 to 101), settings.selectedSubgroups())
+
+      val queued = bundle.scheduleRepository.cacheStore.withStorageLock {
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+          runCatching { settings.saveSelectedSubgroup(11, 202) }.exceptionOrNull()
+        }
+        assertFalse(pending.isCompleted)
+        bundle.authRepository.session =
+          Session("student-1", "another", null, null, accountType = AccountType.STUDENT)
+        pending
+      }
+      assertTrue(queued.await() is EiosSessionUnavailable)
+      assertEquals(mapOf(11 to 101), storage.subgroupsByLogin["student-1"])
+    }
+  }
+
   private class FakeSettingsStorage(
     var legacyFavoritesPresent: Boolean = false,
     private val onSubgroupWrite: suspend () -> Unit = {},
@@ -260,6 +301,7 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
   private data class TestBundle(
     val authRepository: AuthRepository,
     val directoryRepository: DirectoryRepository,
+    val studyRepository: StudyRepository,
     val profileRepository: ProfileRepository,
     val scheduleRepository: DomainScheduleRepository,
     val settingsRepository: SettingsRepository,
@@ -286,51 +328,65 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
       directoryPause = api::paused,
       clock = clock,
     )
-    val profileRepository = ProfileRepository(
+    val cacheStore = ScheduleCacheStore(authorizedClient)
+    val calendarRepository = AcademicCalendarRepository(
+      authorizedClient,
+      requestGate,
+      cacheStore,
+      clock,
+    )
+    val studyRepository = StudyRepository(
       authorizedClient = authorizedClient,
       requestGate = requestGate,
+      onSemesterChanged = calendarRepository::invalidateSemesterCalendar,
+    )
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       authorization = authRepository.authorization,
       clock = clock,
     )
     val scheduleRepository = DomainScheduleRepository(
+      studyRepository = studyRepository,
+      calendarRepository = calendarRepository,
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       requestGate = requestGate,
       clock = clock,
-      loadCatalog = { catalog ->
-        if (catalog == Catalog.OWN) {
-          profileRepository.loadOwnGroups()
-        } else {
-          directoryRepository.catalog(catalog)
-        }
-      },
-      readOwnGroups = profileRepository::currentOwnGroups,
+      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
     )
     val settingsRepository = SettingsRepository(
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       appearanceStore = appearanceStore,
       storage = storage,
       clearMemoryCaches = {
         directoryRepository.clearMemoryCache()
+        studyRepository.clearMemoryCache()
         profileRepository.clearMemoryCache()
-        scheduleRepository.clearMemoryCache()
+        cacheStore.clearMemoryCache()
         requestGate.resetScope()
       },
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
     val localSessionRestorer = LocalSessionRestorer(
+      calendarRepository = calendarRepository,
       authRepository = authRepository,
       authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
-      scheduleRepository = scheduleRepository,
+      cacheStore = cacheStore,
       settingsRepository = settingsRepository,
     )
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
       scheduleRepository = scheduleRepository,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
       settingsRepository = settingsRepository,
@@ -341,6 +397,7 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
     return TestBundle(
       authRepository = authRepository,
       directoryRepository = directoryRepository,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
       scheduleRepository = scheduleRepository,
       settingsRepository = settingsRepository,

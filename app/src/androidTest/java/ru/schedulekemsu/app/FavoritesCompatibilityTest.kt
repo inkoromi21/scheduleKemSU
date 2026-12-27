@@ -25,13 +25,16 @@ import org.junit.runner.RunWith
 import ru.schedulekemsu.app.ScheduleRepository as LegacyScheduleRepository
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
+import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.data.study.StudyRepository
 
 @RunWith(AndroidJUnit4::class)
 internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
@@ -64,12 +67,12 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
     assertFavoritesIntact(expectedFavorites)
 
     withContext(store.accountContext) {
-      bundle.profileRepository.loadOwnGroups()
+      bundle.studyRepository.loadOwnGroups()
     }
     assertFavoritesIntact(expectedFavorites)
 
     withContext(store.accountContext) {
-      bundle.scheduleRepository.saveSchedules(listOf(personalTable(week = 1)))
+      bundle.scheduleRepository.cacheStore.saveSchedules(listOf(personalTable(week = 1)))
     }
     assertFavoritesIntact(expectedFavorites)
 
@@ -103,17 +106,17 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
       },
       async(Dispatchers.IO) {
         withContext(store.accountContext) {
-          bundle.profileRepository.loadOwnGroups()
+          bundle.studyRepository.loadOwnGroups()
         }
       },
       async(Dispatchers.IO) {
         withContext(store.accountContext) {
-          bundle.scheduleRepository.saveSchedules(listOf(personalTable(week = 1)))
+          bundle.scheduleRepository.cacheStore.saveSchedules(listOf(personalTable(week = 1)))
         }
       },
       async(Dispatchers.IO) {
         withContext(store.accountContext) {
-          bundle.scheduleRepository.saveSchedules(listOf(personalTable(week = 2)))
+          bundle.scheduleRepository.cacheStore.saveSchedules(listOf(personalTable(week = 2)))
         }
       },
     )
@@ -141,7 +144,7 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
       secondBundle.profileRepository.saveProfile(
         UserProfile(role = AccountType.STUDENT, name = "Второй Аккаунт"),
       )
-      secondBundle.scheduleRepository.saveSchedules(listOf(personalTable(week = 1)))
+      secondBundle.scheduleRepository.cacheStore.saveSchedules(listOf(personalTable(week = 1)))
     }
     assertFalse("favorites" in readDecryptedAccountSchedules())
 
@@ -239,6 +242,7 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
 
   private data class TestBundle(
     val authRepository: AuthRepository,
+    val studyRepository: StudyRepository,
     val profileRepository: ProfileRepository,
     val scheduleRepository: DomainScheduleRepository,
     val facade: LegacyScheduleRepository,
@@ -272,47 +276,59 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
       directoryPause = api::paused,
       local = store,
     )
-    val profileRepository = ProfileRepository(
+    val cacheStore = ScheduleCacheStore(authorizedClient, store)
+    val calendarRepository = AcademicCalendarRepository(
+      authorizedClient,
+      requestGate,
+      cacheStore,
+    )
+    val studyRepository = StudyRepository(
       authorizedClient = authorizedClient,
       requestGate = requestGate,
+      local = store,
+      onSemesterChanged = calendarRepository::invalidateSemesterCalendar,
+    )
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       authorization = authRepository.authorization,
       local = store,
       photoCodec = AndroidPhotoCodec,
     )
     val scheduleRepository = DomainScheduleRepository(
+      studyRepository = studyRepository,
+      calendarRepository = calendarRepository,
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       requestGate = requestGate,
-      local = store,
-      loadCatalog = { catalog ->
-        if (catalog == Catalog.OWN) {
-          profileRepository.loadOwnGroups()
-        } else {
-          directoryRepository.catalog(catalog)
-        }
-      },
-      readOwnGroups = profileRepository::currentOwnGroups,
+      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
     )
     val settingsRepository = SettingsRepository(
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       local = store,
       clearMemoryCaches = {
         directoryRepository.clearMemoryCache()
+        studyRepository.clearMemoryCache()
         profileRepository.clearMemoryCache()
-        scheduleRepository.clearMemoryCache()
+        cacheStore.clearMemoryCache()
         requestGate.resetScope()
       },
     )
     val localSessionRestorer = LocalSessionRestorer(
+      calendarRepository = calendarRepository,
       authRepository = authRepository,
       authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
-      scheduleRepository = scheduleRepository,
+      cacheStore = cacheStore,
       settingsRepository = settingsRepository,
     )
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
       scheduleRepository = scheduleRepository,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
       settingsRepository = settingsRepository,
@@ -320,11 +336,13 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
     authRepository.session = session
     return TestBundle(
       authRepository = authRepository,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
       scheduleRepository = scheduleRepository,
       facade = facade,

@@ -38,8 +38,9 @@ import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.LocalScheduleCache
 import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.failureFor
 import ru.schedulekemsu.app.matchesTeacher
@@ -49,10 +50,11 @@ import ru.schedulekemsu.app.matchesTeacher
  * retry handling, and student subgroup selection without depending on other ViewModels.
  */
 internal class ProfileViewModel(
+  private val studyRepository: StudyRepository,
   private val profileRepository: ProfileRepository,
   private val authRepository: AuthRepository,
   private val settingsRepository: SettingsRepository,
-  private val scheduleRepository: DomainScheduleRepository,
+  private val scheduleCache: StateFlow<LocalScheduleCache>,
   private val network: NetworkCoordinator,
   private val networkStatus: NetworkStatusProvider,
   private val accountStorageContextProvider: () -> CoroutineContext = { EmptyCoroutineContext },
@@ -94,7 +96,7 @@ internal class ProfileViewModel(
     localState,
     authRepository.state,
     connections,
-    scheduleRepository.localCache,
+    scheduleCache,
     settingsRepository.selectedSubgroups,
   ) { local, sessionState, connection, scheduleCache, savedSubgroups ->
     val account = sessionState.account
@@ -181,7 +183,7 @@ internal class ProfileViewModel(
     if (account.role != AccountType.STUDENT) {
       return
     }
-    val personal = filterPersonalSchedules(scheduleRepository.localCache.value.schedules, account)
+    val personal = filterPersonalSchedules(scheduleCache.value.schedules, account)
     val group = personal.singleOrNull { table -> table.choice.id == groupId } ?: return
     if (subgroupId != null && subgroupId !in group.subgroupNamesById) {
       return
@@ -214,7 +216,7 @@ internal class ProfileViewModel(
         account != null && cached.role == account.role
       },
       personalSchedules = filterPersonalSchedules(
-        scheduleRepository.localCache.value.schedules,
+        scheduleCache.value.schedules,
         account,
       ),
       savedSubgroups = if (account != null) {
@@ -310,7 +312,7 @@ internal class ProfileViewModel(
           sessionState.account?.takeIf { account -> account.role == AccountType.STUDENT }
         }
         .distinctUntilChanged()
-      val changes = profileRepository.profileStudyChanges.onStart { emit(0) }
+      val changes = studyRepository.profileStudyChanges.onStart { emit(0) }
       studentAccounts.combine(changes) { account, _ -> account }
         .collectLatest { account ->
           if (account == null || !isSameAccount(account)) {
@@ -318,7 +320,7 @@ internal class ProfileViewModel(
           }
           localState.update { current -> current.copy(profileStudiesLoading = true) }
           val studies = try {
-            profileRepository.readProfileStudies(account.login)
+            studyRepository.readProfileStudies(account.login)
           } catch (cancelled: CancellationException) {
             throw cancelled
           } catch (error: Exception) {
@@ -674,15 +676,10 @@ internal class ProfileViewModel(
         )
       }
       try {
-        scheduleRepository.withStorageLock {
-          if (!isSameAccount(account)) {
-            return@withStorageLock
-          }
-          settingsRepository.saveSelectedSubgroup(groupId, subgroupId)
-          if (isSameAccount(account)) {
-            localState.update { current ->
-              current.copy(subgroupMessage = "Выбор подгруппы сохранён.")
-            }
+        settingsRepository.saveSelectedSubgroup(groupId, subgroupId, account)
+        if (isSameAccount(account)) {
+          localState.update { current ->
+            current.copy(subgroupMessage = "Выбор подгруппы сохранён.")
           }
         }
       } catch (cancelled: CancellationException) {
@@ -730,13 +727,8 @@ internal class ProfileViewModel(
     jobsToCancel.forEach { job -> job.cancel() }
   }
 
-  private fun isSameAccount(expected: AccountIdentity): Boolean {
-    val current = authRepository.currentAccount() ?: return false
-    return current.sessionGeneration == expected.sessionGeneration &&
-      current.login == expected.login &&
-      current.role == expected.role &&
-      current.teacherName == expected.teacherName
-  }
+  private fun isSameAccount(expected: AccountIdentity): Boolean =
+    expected.matchesAccount(authRepository.currentAccount())
 
   private fun filterPersonalSchedules(
     schedules: List<TimeTable>,

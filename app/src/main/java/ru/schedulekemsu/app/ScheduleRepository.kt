@@ -8,12 +8,14 @@ import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 
 internal class ScheduleRepository(
     api: EiosApi,
   private val authRepository: AuthRepository,
   private val scheduleRepository: DomainScheduleRepository,
+  private val studyRepository: StudyRepository,
   private val profileRepository: ProfileRepository,
   internal val directoryRepository: DirectoryRepository,
   internal val settingsRepository: SettingsRepository,
@@ -25,7 +27,7 @@ internal class ScheduleRepository(
   val authorization = authRepository.authorization
   val account = authRepository.account
   val theme: StateFlow<AppThemeMode> = settingsRepository.theme
-  val profileStudyChanges: Flow<Int> = profileRepository.profileStudyChanges
+  val profileStudyChanges: Flow<Int> = studyRepository.profileStudyChanges
 
   var session: Session?
     get() = authRepository.session
@@ -84,7 +86,7 @@ internal class ScheduleRepository(
   }
 
   suspend fun readProfileStudies(login: String): List<ProfileStudy>? =
-    profileRepository.readProfileStudies(login)
+    studyRepository.readProfileStudies(login)
 
   suspend fun profile(
     previous: UserProfile?,
@@ -123,22 +125,22 @@ internal class ScheduleRepository(
   suspend fun mergeLocalSchedules(
     existing: List<TimeTable>,
     choices: suspend () -> List<Choice>,
-  ): List<TimeTable> = scheduleRepository.mergeLocalSchedules(existing, choices)
+  ): List<TimeTable> = scheduleRepository.cacheStore.mergeLocalSchedules(existing, choices)
 
   suspend fun refreshLocalSchedules(login: String, existing: List<TimeTable>): List<TimeTable> =
-    scheduleRepository.refreshLocalSchedules(login, existing)
+    scheduleRepository.cacheStore.refreshLocalSchedules(login, existing)
 
   suspend fun readOpenedSchedule(choice: Choice, existing: List<TimeTable>): TimeTable? =
-    scheduleRepository.readOpenedSchedule(choice, existing)
+    scheduleRepository.cacheStore.readOpenedSchedule(choice, existing)
 
   suspend fun saveSchedules(
     fresh: List<TimeTable>,
     stillCurrent: () -> Boolean = { true },
     canWrite: () -> Boolean = { true },
-  ): List<TimeTable> = scheduleRepository.saveSchedules(fresh, stillCurrent, canWrite)
+  ): List<TimeTable> = scheduleRepository.cacheStore.saveSchedules(fresh, stillCurrent, canWrite)
 
   suspend fun readLocalAcademicCalendar(): LocalAcademicCalendar =
-    scheduleRepository.readLocalAcademicCalendar()
+    scheduleRepository.calendarRepository.readLocalAcademicCalendar()
 
   suspend fun refreshSchedules(
     selected: Choice?,
@@ -165,7 +167,7 @@ internal class ScheduleRepository(
   )
 
   suspend fun readUniversitySchedule(choice: Choice): TimeTable? =
-    scheduleRepository.readUniversitySchedule(choice)
+    scheduleRepository.cacheStore.readUniversitySchedule(choice)
 
   suspend fun loadRequestedSchedule(
     choice: Choice,
@@ -197,12 +199,13 @@ internal class ScheduleRepository(
 
   suspend fun catalog(catalog: Catalog, faculty: Int? = null): List<Choice> =
     if (catalog == Catalog.OWN) {
-      profileRepository.loadOwnGroups()
+      studyRepository.loadOwnGroups()
     } else {
       directoryRepository.catalog(catalog, faculty)
     }
 
-  suspend fun universityCalendar(): ScheduleCalendarData = scheduleRepository.universityCalendar()
+  suspend fun universityCalendar(): ScheduleCalendarData =
+    scheduleRepository.calendarRepository.universityCalendar()
 
   suspend fun load(
     choice: Choice,

@@ -102,7 +102,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       assertEquals(42, loaded.visibleSchedule?.choice?.id)
       assertEquals("ПИ-251", loaded.visibleSchedule?.choice?.name)
       assertTrue(loaded.visibleSchedule?.snapshot?.personal == true)
-      assertNotNull(container.scheduleRepository.localCache.value.scheduleFor(GROUP_CHOICE.key))
+      assertNotNull(container.cacheStore.localCache.value.scheduleFor(GROUP_CHOICE.key))
     } finally {
       store.clear()
       container.close()
@@ -149,7 +149,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
           period = seededPeriod,
           observedWeeks = mapOf(anchorMonday to ObservedAcademicWeek(anchorMonday, 1, Week.ODD)),
         )
-        container.scheduleRepository.seedLocalCache(listOf(seededTable), seededCalendar)
+        container.cacheStore.seedLocalCache(listOf(seededTable), seededCalendar)
 
         // Apply in-memory local cache on screen start; fresh cache must trigger 0 network calls.
         viewModel.onScreenStarted()
@@ -238,7 +238,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
         period = checkNotNull(academicPeriod("semester:1", anchorMonday, 1, listOf(1, 2))),
         observedWeeks = mapOf(anchorMonday to ObservedAcademicWeek(anchorMonday, 1, Week.ODD)),
       )
-      container.scheduleRepository.seedLocalCache(listOf(seeded), calendar)
+      container.cacheStore.seedLocalCache(listOf(seeded), calendar)
       viewModel.onScreenStarted()
       viewModel.awaitSchedule { state -> state.visibleSchedule != null }
 
@@ -375,7 +375,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
 
       val anchorMonday = mondayOf(kemerovoDay(FIXED_NOW_MILLIS))
       val seeded = coveredSemesterMatrix(anchorMonday, anchorMonday, anchorMonday + 6)
-      container.scheduleRepository.seedLocalCache(
+      container.cacheStore.seedLocalCache(
         listOf(seeded),
         LocalAcademicCalendar(
           period = AcademicPeriod("2026-fall", anchorMonday, anchorMonday + 6, anchorMonday),
@@ -400,7 +400,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       }
       assertFalse(signedOut.hasSession)
       assertNull(viewModel.scheduleState.value.visibleSchedule)
-      assertTrue(container.scheduleRepository.localCache.value.schedules.isEmpty())
+      assertTrue(container.cacheStore.localCache.value.schedules.isEmpty())
     } finally {
       releaseRefresh.complete(Unit)
       store.clear()
@@ -432,7 +432,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       withTimeout(5_000L) { viewModel.appState.first { app -> app.ready && app.hasSession } }
 
       val anchorMonday = mondayOf(kemerovoDay(FIXED_NOW_MILLIS))
-      container.scheduleRepository.seedLocalCache(
+      container.cacheStore.seedLocalCache(
         listOf(coveredSemesterMatrix(anchorMonday, anchorMonday, anchorMonday + 6)),
         LocalAcademicCalendar(
           period = AcademicPeriod("2026-fall", anchorMonday, anchorMonday + 6, anchorMonday),
@@ -450,7 +450,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       assertTrue(afterLogout.offline)
       assertNull(afterLogout.visibleSchedule)
       assertTrue(afterLogout.saved.isEmpty())
-      assertTrue(container.scheduleRepository.localCache.value.schedules.isEmpty())
+      assertTrue(container.cacheStore.localCache.value.schedules.isEmpty())
 
       // Switching to account B must start with clean schedule state, never showing account A's data.
       container.authRepository.session = studentSession("account-b")
@@ -541,7 +541,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
         }
         // Re-seed visible schedule for the same session replacement if needed.
         val anchorMonday = mondayOf(kemerovoDay(FIXED_NOW_MILLIS))
-        container.scheduleRepository.seedLocalCache(
+        container.cacheStore.seedLocalCache(
           listOf(coveredSemesterMatrix(anchorMonday, anchorMonday, anchorMonday + 6)),
           LocalAcademicCalendar(
             period = checkNotNull(academicPeriod("semester:1", anchorMonday, 1, listOf(1, 2))),

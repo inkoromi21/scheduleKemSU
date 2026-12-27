@@ -29,9 +29,12 @@ import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.WeekRange
 import ru.schedulekemsu.app.academicPeriod
 import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.dayDataOn
 import ru.schedulekemsu.app.lessonsOn
 import ru.schedulekemsu.app.mondayOf
@@ -559,7 +562,22 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
       val authRepository = AuthRepository(manager)
       val authorizedClient = SessionAuthorizedClient(manager)
       val requestGate = ScheduleRequestGate(authorizedClient, clock = clock, browser = true)
+      val cacheStore = ScheduleCacheStore(authorizedClient)
+      val calendarRepository = AcademicCalendarRepository(
+        authorizedClient,
+        requestGate,
+        cacheStore,
+        clock,
+      )
+      val studyRepository = StudyRepository(
+        authorizedClient,
+        requestGate,
+        onSemesterChanged = calendarRepository::invalidateSemesterCalendar,
+      )
       val repository = ScheduleRepository(
+        studyRepository = studyRepository,
+        calendarRepository = calendarRepository,
+        cacheStore = cacheStore,
         authorizedClient = authorizedClient,
         requestGate = requestGate,
         policy = policy,

@@ -63,7 +63,7 @@ internal class ProfileScreenAndroidTest {
         accountType = AccountType.STUDENT,
       )
       val anchorMonday = mondayOf(kemerovoDay())
-      container.scheduleRepository.seedLocalCache(
+      container.cacheStore.seedLocalCache(
         listOf(personalGroupWithSubgroups(anchorMonday)),
         LocalAcademicCalendar(null, emptyMap()),
       )

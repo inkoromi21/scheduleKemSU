@@ -3,6 +3,7 @@ package ru.schedulekemsu.app
 import kotlin.time.TimeSource
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
+import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
@@ -10,7 +11,9 @@ import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.PhotoCodec
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.data.study.StudyRepository
 
 /** The fixture owns the supplied API and storage. All references belong to one test graph. */
 internal class ScheduleRepositoryTestGraph(
@@ -19,7 +22,10 @@ internal class ScheduleRepositoryTestGraph(
   val authorizedClient: SessionAuthorizedClient,
   val requestGate: ScheduleRequestGate,
   val authRepository: AuthRepository,
+  val calendarRepository: AcademicCalendarRepository,
+  val cacheStore: ScheduleCacheStore,
   val scheduleRepository: DomainScheduleRepository,
+  val studyRepository: StudyRepository,
   val profileRepository: ProfileRepository,
   val directoryRepository: DirectoryRepository,
   val settingsRepository: SettingsRepository,
@@ -58,62 +64,76 @@ internal fun scheduleRepositoryTestGraph(
     clock = clock,
     browser = api.browser,
   )
-  lateinit var domainScheduleRepository: DomainScheduleRepository
-  val profileRepository = ProfileRepository(
+  val cacheStore = ScheduleCacheStore(authorizedClient, local)
+  val calendarRepository = AcademicCalendarRepository(
+    authorizedClient,
+    requestGate,
+    cacheStore,
+    clock,
+  )
+  val studyRepository = StudyRepository(
     authorizedClient = authorizedClient,
     requestGate = requestGate,
+    local = local,
+    onSemesterChanged = calendarRepository::invalidateSemesterCalendar,
+  )
+  val profileRepository = ProfileRepository(
+    authorizedClient = authorizedClient,
+    studyRepository = studyRepository,
     authorization = authRepository.authorization,
     local = local,
     policy = policy,
     clock = clock,
     browser = api.browser,
     photoCodec = photoCodec,
-    onSemesterChanged = { domainScheduleRepository.invalidateSemesterCalendar() },
   )
-  domainScheduleRepository = DomainScheduleRepository(
+  val domainScheduleRepository = DomainScheduleRepository(
+    studyRepository = studyRepository,
+    calendarRepository = calendarRepository,
+    cacheStore = cacheStore,
     authorizedClient = authorizedClient,
     requestGate = requestGate,
-    local = local,
     policy = policy,
     clock = clock,
-    loadCatalog = { catalog ->
-      if (catalog == Catalog.OWN) {
-        profileRepository.loadOwnGroups()
-      } else {
-        directoryRepository.catalog(catalog)
-      }
-    },
-    readOwnGroups = profileRepository::currentOwnGroups,
+    loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
   )
   val settingsRepository = SettingsRepository(
+    cacheStore = cacheStore,
     authorizedClient = authorizedClient,
     local = local,
     clearMemoryCaches = {
       directoryRepository.clearMemoryCache()
+      studyRepository.clearMemoryCache()
       profileRepository.clearMemoryCache()
-      domainScheduleRepository.clearMemoryCache()
+      cacheStore.clearMemoryCache()
       requestGate.resetScope()
     },
   )
   val localSessionRestorer = LocalSessionRestorer(
+    calendarRepository = calendarRepository,
     authRepository = authRepository,
     authorizedClient = authorizedClient,
+    studyRepository = studyRepository,
     profileRepository = profileRepository,
-    scheduleRepository = domainScheduleRepository,
+    cacheStore = cacheStore,
     settingsRepository = settingsRepository,
   )
   // Keep the original four listeners. AppContainer also registers SettingsRepository.
   authRepository.addSessionChangeListener(requestGate::onSessionChanged)
   authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+  authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
   authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-  authRepository.addSessionChangeListener(domainScheduleRepository::onSessionChanged)
+  authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
   return ScheduleRepositoryTestGraph(
+    calendarRepository = calendarRepository,
+    cacheStore = cacheStore,
     api = api,
     sessionManager = sessionManager,
     authorizedClient = authorizedClient,
     requestGate = requestGate,
     authRepository = authRepository,
     scheduleRepository = domainScheduleRepository,
+    studyRepository = studyRepository,
     profileRepository = profileRepository,
     directoryRepository = directoryRepository,
     settingsRepository = settingsRepository,
@@ -146,6 +166,7 @@ internal fun scheduleRepository(
     api = graph.api,
     authRepository = graph.authRepository,
     scheduleRepository = graph.scheduleRepository,
+    studyRepository = graph.studyRepository,
     profileRepository = graph.profileRepository,
     directoryRepository = graph.directoryRepository,
     settingsRepository = graph.settingsRepository,

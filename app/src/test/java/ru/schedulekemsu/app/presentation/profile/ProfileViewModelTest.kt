@@ -95,8 +95,8 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
       assertEquals(Base64.getEncoder().encodeToString(VALID_PNG_BYTES), loaded.profile?.photo)
       assertNull(loaded.profileMessage)
       assertFalse(loaded.profileRetryable)
-      assertEquals(1, container.profileRepository.currentOwnGroups().size)
-      assertEquals("ПИ-251", container.profileRepository.currentOwnGroups().single().name)
+      assertEquals(1, container.studyRepository.currentOwnGroups().size)
+      assertEquals("ПИ-251", container.studyRepository.currentOwnGroups().single().name)
     } finally {
       store.clear()
       container.close()
@@ -279,7 +279,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
         scheduleModel.appState.first { app -> app.ready && app.hasSession }
       }
       val anchorMonday = mondayOf(kemerovoDay(FIXED_NOW_MILLIS))
-      container.scheduleRepository.seedLocalCache(
+      container.cacheStore.seedLocalCache(
         listOf(personalGroupWithSubgroups(anchorMonday)),
         LocalAcademicCalendar(null, emptyMap()),
       )

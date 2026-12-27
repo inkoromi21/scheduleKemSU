@@ -5,14 +5,11 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
@@ -20,8 +17,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheFreshness
-import ru.schedulekemsu.app.Catalog
-import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosAuthFailure
 import ru.schedulekemsu.app.EiosAuthPhase
@@ -33,50 +28,37 @@ import ru.schedulekemsu.app.EiosSessionUnavailable
 import ru.schedulekemsu.app.LocalData
 import ru.schedulekemsu.app.NetworkClock
 import ru.schedulekemsu.app.NetworkPolicy
-import ru.schedulekemsu.app.OwnGroup
 import ru.schedulekemsu.app.ProfileCache
 import ru.schedulekemsu.app.ProfileDiagnostics
 import ru.schedulekemsu.app.ProfileRequest
-import ru.schedulekemsu.app.ProfileStudy
 import ru.schedulekemsu.app.SystemNetworkClock
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
-import ru.schedulekemsu.app.data.network.ScheduleRequestGate
+import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.flag
-import ru.schedulekemsu.app.number
-import ru.schedulekemsu.app.numberOrNull
 import ru.schedulekemsu.app.objects
-import ru.schedulekemsu.app.requiredText
 import ru.schedulekemsu.app.text
 
-/**
- * Atomic, immutable in-memory snapshot of profile data bound to a single [AccountIdentity]
- * session generation, eliminating torn reads between login, profile, and own groups (CONC-06).
- */
+/** Profile data bound to one session generation. */
 internal data class ProfileState(
   val sessionGeneration: Long? = null,
   val login: String? = null,
   val profile: UserProfile? = null,
-  val ownGroups: List<OwnGroup> = emptyList(),
 )
 
-/**
- * Owns user profile loading, student metadata ([OwnGroup], [ProfileStudy]), profile photo
- * retrieval, freshness policies, and thread-safe in-memory profile caching.
- */
+/** Owns profile identity, photo, freshness and shared in-flight profile loads. */
 internal class ProfileRepository(
   private val authorizedClient: EiosAuthorizedClient,
-  private val requestGate: ScheduleRequestGate,
+  private val studyRepository: StudyRepository,
   private val authorization: StateFlow<EiosAuthState>,
   private val local: LocalData? = null,
   private val policy: NetworkPolicy = NetworkPolicy(),
   private val clock: NetworkClock = SystemNetworkClock,
   private val browser: Boolean = false,
   private val photoCodec: PhotoCodec = AndroidPhotoCodec,
-  private val onSemesterChanged: () -> Unit = {},
   private val verboseDiagnostics: Boolean = false,
 ) {
   private data class ProfileLoadKey(
@@ -94,8 +76,6 @@ internal class ProfileRepository(
   @Volatile
   private var cacheEpoch: Any = Any()
   private val inFlightLoads = ConcurrentHashMap<ProfileLoadKey, CompletableDeferred<UserProfile>>()
-
-  val profileStudyChanges: Flow<Int> = local?.profileStudyChanges ?: emptyFlow()
 
   fun onSessionChanged(event: SessionChangeEvent) {
     when (event) {
@@ -126,24 +106,12 @@ internal class ProfileRepository(
     return snapshot.profile?.takeIf { cached -> cached.role == account.role }
   }
 
-  fun currentOwnGroups(): List<OwnGroup> {
-    val account = authorizedClient.currentAccount() ?: return emptyList()
-    val snapshot = stateFlow.value
-    if (snapshot.sessionGeneration != account.sessionGeneration ||
-      snapshot.login != account.login
-    ) {
-      return emptyList()
-    }
-    return snapshot.ownGroups
-  }
-
   suspend fun restoreLocalProfile(account: AccountIdentity): UserProfile? {
     val startEpoch = cacheEpoch
     if (!authorizedClient.isSameAccount(account)) {
       return null
     }
     val restored = local?.readProfile(account.login)?.takeIf { item -> item.role == account.role }
-    val groups = local?.readOwnGroups(account.login).orEmpty()
     if (!authorizedClient.isSameAccount(account) || cacheEpoch !== startEpoch) {
       return null
     }
@@ -152,7 +120,6 @@ internal class ProfileRepository(
         sessionGeneration = account.sessionGeneration,
         login = account.login,
         profile = restored,
-        ownGroups = groups.ifEmpty { current.ownGroupsFor(account) },
       )
     }
     return restored
@@ -173,7 +140,7 @@ internal class ProfileRepository(
       return null
     }
     val hasOwnGroups = account.role == AccountType.STUDENT &&
-      local?.readOwnGroups(account.login).orEmpty().isNotEmpty()
+      studyRepository.readCachedGroups(account).isNotEmpty()
     val hasLocalData = stored != null || hasOwnGroups
     if (!isOperationCurrent(account, stillCurrent)) {
       return null
@@ -184,7 +151,6 @@ internal class ProfileRepository(
           sessionGeneration = account.sessionGeneration,
           login = account.login,
           profile = stored,
-          ownGroups = current.ownGroupsFor(account),
         )
       }
     }
@@ -231,64 +197,8 @@ internal class ProfileRepository(
         sessionGeneration = account.sessionGeneration,
         login = account.login,
         profile = profile,
-        ownGroups = current.ownGroupsFor(account),
       )
     }
-  }
-
-  suspend fun readProfileStudies(login: String): List<ProfileStudy>? {
-    val account = authorizedClient.currentAccount()
-      ?.takeIf { current -> current.login == login && current.role == AccountType.STUDENT }
-      ?: return null
-    val studies = local?.readProfileStudies(login).orEmpty()
-    return studies.takeIf { authorizedClient.isSameAccount(account) }
-  }
-
-  suspend fun loadOwnGroups(): List<Choice> = withContext(Dispatchers.IO) {
-    val startEpoch = cacheEpoch
-    val storageContext = local?.accountContext
-    val requestAccount = authorizedClient.currentAccount() ?: throw EiosSessionUnavailable()
-    val items = requestGate.read(Catalog.OWN.method).objects(Catalog.OWN.list)
-    if (!authorizedClient.isSameAccount(requestAccount) || cacheEpoch !== startEpoch) {
-      throw EiosSessionUnavailable()
-    }
-    val updatedGroups = items.map { item ->
-      OwnGroup(
-        id = item.number("groupId"),
-        name = item.requiredText("groupName"),
-        instituteId = item.numberOrNull("facultyId"),
-        instituteName = item.text("facultyName"),
-        studyYear = item.numberOrNull("studyYear"),
-        semesterId = item.numberOrNull("semesterId"),
-      )
-    }
-    ProfileDiagnostics.logStudyYears(updatedGroups)
-    val previousGroups = currentOwnGroups()
-    if (hasSemesterChanged(previousGroups, updatedGroups)) {
-      onSemesterChanged()
-    }
-    if (!authorizedClient.isSameAccount(requestAccount) || cacheEpoch !== startEpoch) {
-      throw EiosSessionUnavailable()
-    }
-    if (local != null && storageContext != null) {
-      local.withCapturedGeneration(storageContext) {
-        local.saveOwnGroups(requestAccount.login, updatedGroups)
-      }
-    }
-    if (!authorizedClient.isSameAccount(requestAccount) || cacheEpoch !== startEpoch) {
-      throw EiosSessionUnavailable()
-    }
-    updateProfileState(requestAccount, startEpoch) { current ->
-      current.copy(
-        sessionGeneration = requestAccount.sessionGeneration,
-        login = requestAccount.login,
-        profile = current.profileFor(requestAccount),
-        ownGroups = updatedGroups,
-      )
-    }
-    updatedGroups
-      .map { group -> Choice(group.id, group.name, Catalog.OWN.kind) }
-      .sortedBy(Choice::name)
   }
 
   suspend fun profile(
@@ -483,11 +393,12 @@ internal class ProfileRepository(
   ) {
     when (tracker.profile.role) {
       AccountType.STUDENT -> runProfilePart(context, tracker, ProfileRequest.OWN_GROUPS) {
-        loadStudentGroupsPart(
-          context.account,
-          context.startEpoch,
-          context.refreshOwnGroups,
-          context.stillCurrent,
+        ensureEpochAndAccount(context)
+        studyRepository.loadProfileGroups(
+          account = context.account,
+          refresh = context.refreshOwnGroups,
+          browser = browser,
+          stillCurrent = { cacheEpoch === context.startEpoch && context.stillCurrent() },
         )
       }
 
@@ -590,40 +501,6 @@ internal class ProfileRepository(
         ?.trim()
         ?.takeIf(String::isNotEmpty)
     }.joinToString(" ")
-  }
-
-  private suspend fun loadStudentGroupsPart(
-    account: AccountIdentity,
-    startEpoch: Any,
-    refreshOwnGroups: Boolean,
-    stillCurrent: () -> Boolean,
-  ) {
-    if (refreshOwnGroups && !browser) {
-      loadOwnGroups()
-      return
-    }
-    val groups = currentOwnGroups().ifEmpty {
-      val cached = local?.readOwnGroups(account.login).orEmpty()
-      if (!isOperationCurrent(account, stillCurrent)) {
-        throw EiosSessionUnavailable()
-      }
-      if (cached.isNotEmpty()) {
-        updateProfileState(account, startEpoch) { current ->
-          current.copy(
-            sessionGeneration = account.sessionGeneration,
-            login = account.login,
-            profile = current.profileFor(account),
-            ownGroups = cached,
-          )
-        }
-      }
-      cached
-    }
-    if (groups.isEmpty() && !browser) {
-      loadOwnGroups()
-    } else {
-      ProfileDiagnostics.logStudyYears(groups)
-    }
   }
 
   private suspend fun loadTeacherDepartmentsPart(area: JsonObject?): List<String> {
@@ -786,15 +663,6 @@ internal class ProfileRepository(
     onPartFinished(ProfileRequest.USER_INFO)
   }
 
-  private fun hasSemesterChanged(previous: List<OwnGroup>, updated: List<OwnGroup>): Boolean =
-    updated.any { candidate ->
-      candidate.semesterId != null && previous.any { existing ->
-        existing.id == candidate.id &&
-          existing.semesterId != null &&
-          existing.semesterId != candidate.semesterId
-      }
-    }
-
   private fun isOperationCurrent(account: AccountIdentity, stillCurrent: () -> Boolean): Boolean =
     stillCurrent() && authorizedClient.isSameAccount(account)
 
@@ -811,20 +679,6 @@ internal class ProfileRepository(
       }
     }
   }
-
-  private fun ProfileState.ownGroupsFor(account: AccountIdentity): List<OwnGroup> =
-    if (sessionGeneration == account.sessionGeneration && login == account.login) {
-      ownGroups
-    } else {
-      emptyList()
-    }
-
-  private fun ProfileState.profileFor(account: AccountIdentity): UserProfile? =
-    if (sessionGeneration == account.sessionGeneration && login == account.login) {
-      profile
-    } else {
-      null
-    }
 
   private companion object {
     const val BROWSER_PHOTO_METADATA_PATH = "/api/security/users/photo"

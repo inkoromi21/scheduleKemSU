@@ -20,7 +20,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.data.auth.AuthRepository
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.domain.model.AppThemeMode
@@ -32,7 +31,6 @@ import ru.schedulekemsu.app.domain.model.AppThemeMode
 internal class SettingsViewModel(
   private val settingsRepository: SettingsRepository,
   private val authRepository: AuthRepository,
-  private val scheduleRepository: DomainScheduleRepository,
   private val accountStorageContextProvider: () -> CoroutineContext = { EmptyCoroutineContext },
   coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) : ViewModel(coroutineScope) {
@@ -131,13 +129,11 @@ internal class SettingsViewModel(
       try {
         measurement?.join()
         withContext(NonCancellable) {
-          scheduleRepository.withStorageLock {
-            try {
-              settingsRepository.clearCachedData(account.login)
-            } finally {
-              if (account.matchesScheduleAccount(authRepository.currentAccount())) {
-                localState.update { current -> current.copy(cacheUsage = null) }
-              }
+          try {
+            settingsRepository.clearCachedData(account.login, account)
+          } finally {
+            if (account.matchesScheduleAccount(authRepository.currentAccount())) {
+              localState.update { current -> current.copy(cacheUsage = null) }
             }
           }
         }

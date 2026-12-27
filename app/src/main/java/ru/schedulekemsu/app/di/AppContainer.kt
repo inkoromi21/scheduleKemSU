@@ -13,7 +13,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import ru.schedulekemsu.app.BuildConfig
-import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosClientIdentity
 import ru.schedulekemsu.app.EiosSessionManager
@@ -29,6 +28,7 @@ import ru.schedulekemsu.app.SystemNetworkClock
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.auth.StoredSessionReader
+import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.AndroidNetworkStatusProvider
@@ -39,12 +39,14 @@ import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.PhotoCodec
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.settings.AppearanceSettings
 import ru.schedulekemsu.app.data.settings.AppearanceStore
 import ru.schedulekemsu.app.data.settings.InMemoryAppearanceStore
 import ru.schedulekemsu.app.data.settings.LocalDataSettingsStorage
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.settings.SettingsStorage
+import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
@@ -97,54 +99,63 @@ internal class AppContainer internal constructor(
     browser = api.browser,
     diagnosticLog = diagnosticLog,
   )
+  val cacheStore = ScheduleCacheStore(authorizedClient, localData)
+  val calendarRepository = AcademicCalendarRepository(
+    authorizedClient,
+    requestGate,
+    cacheStore,
+    clock,
+  )
+  val studyRepository: StudyRepository
   val profileRepository: ProfileRepository
   val scheduleRepository: DomainScheduleRepository
 
   init {
-    lateinit var createdScheduleRepository: DomainScheduleRepository
-    profileRepository = ProfileRepository(
+    studyRepository = StudyRepository(
       authorizedClient = authorizedClient,
       requestGate = requestGate,
+      local = localData,
+      onSemesterChanged = calendarRepository::invalidateSemesterCalendar,
+    )
+    profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       authorization = authRepository.authorization,
       local = localData,
       policy = policy,
       clock = clock,
       browser = api.browser,
       photoCodec = photoCodec,
-      onSemesterChanged = { createdScheduleRepository.invalidateSemesterCalendar() },
       verboseDiagnostics = verboseDiagnostics,
     )
-    createdScheduleRepository = DomainScheduleRepository(
+    scheduleRepository = DomainScheduleRepository(
+      studyRepository = studyRepository,
+      calendarRepository = calendarRepository,
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       requestGate = requestGate,
-      local = localData,
       policy = policy,
       clock = clock,
-      loadCatalog = { catalog ->
-        if (catalog == Catalog.OWN) {
-          profileRepository.loadOwnGroups()
-        } else {
-          directoryRepository.catalog(catalog)
-        }
-      },
-      readOwnGroups = profileRepository::currentOwnGroups,
+      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
       diagnosticLog = diagnosticLog,
     )
-    scheduleRepository = createdScheduleRepository
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
   }
 
   val settingsRepository = SettingsRepository(
+    cacheStore = cacheStore,
     authorizedClient = authorizedClient,
     appearanceStore = appearanceStore,
     storage = settingsStorage,
     clearMemoryCaches = {
       directoryRepository.clearMemoryCache()
+      studyRepository.clearMemoryCache()
       profileRepository.clearMemoryCache()
-      scheduleRepository.clearMemoryCache()
+      cacheStore.clearMemoryCache()
       requestGate.resetScope()
     },
   ).also { repository ->
@@ -152,10 +163,12 @@ internal class AppContainer internal constructor(
   }
 
   val localSessionRestorer = LocalSessionRestorer(
+    calendarRepository = calendarRepository,
     authRepository = authRepository,
     authorizedClient = authorizedClient,
+    studyRepository = studyRepository,
     profileRepository = profileRepository,
-    scheduleRepository = scheduleRepository,
+    cacheStore = cacheStore,
     settingsRepository = settingsRepository,
   )
 
@@ -163,6 +176,7 @@ internal class AppContainer internal constructor(
     api = api,
     authRepository = authRepository,
     scheduleRepository = scheduleRepository,
+    studyRepository = studyRepository,
     profileRepository = profileRepository,
     directoryRepository = directoryRepository,
     settingsRepository = settingsRepository,
@@ -204,10 +218,11 @@ internal class AppContainer internal constructor(
       val injectedScope = viewModelScopeFactory?.invoke()
       val viewModel = if (injectedScope != null) {
         ProfileViewModel(
+          studyRepository = studyRepository,
           profileRepository = profileRepository,
           authRepository = authRepository,
           settingsRepository = settingsRepository,
-          scheduleRepository = scheduleRepository,
+          scheduleCache = cacheStore.localCache,
           network = network,
           networkStatus = networkStatus,
           accountStorageContextProvider = { accountStorageContext },
@@ -215,10 +230,11 @@ internal class AppContainer internal constructor(
         )
       } else {
         ProfileViewModel(
+          studyRepository = studyRepository,
           profileRepository = profileRepository,
           authRepository = authRepository,
           settingsRepository = settingsRepository,
-          scheduleRepository = scheduleRepository,
+          scheduleCache = cacheStore.localCache,
           network = network,
           networkStatus = networkStatus,
           accountStorageContextProvider = { accountStorageContext },
@@ -270,7 +286,6 @@ internal class AppContainer internal constructor(
         SettingsViewModel(
           settingsRepository = settingsRepository,
           authRepository = authRepository,
-          scheduleRepository = scheduleRepository,
           accountStorageContextProvider = { accountStorageContext },
           coroutineScope = injectedScope,
         )
@@ -278,7 +293,6 @@ internal class AppContainer internal constructor(
         SettingsViewModel(
           settingsRepository = settingsRepository,
           authRepository = authRepository,
-          scheduleRepository = scheduleRepository,
           accountStorageContextProvider = { accountStorageContext },
         )
       }
@@ -295,6 +309,7 @@ internal class AppContainer internal constructor(
       val injectedScope = viewModelScopeFactory?.invoke()
       val viewModel = if (injectedScope != null) {
         ScheduleViewModel(
+          cacheStore = cacheStore,
           authRepository = authRepository,
           scheduleRepository = scheduleRepository,
           directoryRepository = directoryRepository,
@@ -307,6 +322,7 @@ internal class AppContainer internal constructor(
         )
       } else {
         ScheduleViewModel(
+          cacheStore = cacheStore,
           authRepository = authRepository,
           scheduleRepository = scheduleRepository,
           directoryRepository = directoryRepository,

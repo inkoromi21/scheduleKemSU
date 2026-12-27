@@ -19,7 +19,6 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.AccountType
-import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.EiosAuthPhase
@@ -30,12 +29,15 @@ import ru.schedulekemsu.app.Response
 import ru.schedulekemsu.app.ScheduleRepository
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.UserProfile
+import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.domain.model.AuthSessionState
 import ru.schedulekemsu.app.reply
@@ -709,46 +711,56 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       directoryPause = api::paused,
       browser = api.browser,
     )
-    lateinit var scheduleRepository: DomainScheduleRepository
+    val cacheStore = ScheduleCacheStore(authorizedClient)
+    val calendarRepository = AcademicCalendarRepository(
+      authorizedClient,
+      requestGate,
+      cacheStore,
+    )
+    val studyRepository = StudyRepository(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      onSemesterChanged = calendarRepository::invalidateSemesterCalendar,
+    )
     val profileRepository = ProfileRepository(
       authorizedClient = authorizedClient,
-      requestGate = requestGate,
+      studyRepository = studyRepository,
       authorization = authRepository.authorization,
       browser = api.browser,
-      onSemesterChanged = { scheduleRepository.invalidateSemesterCalendar() },
     )
-    scheduleRepository = DomainScheduleRepository(
+    val scheduleRepository = DomainScheduleRepository(
+      studyRepository = studyRepository,
+      calendarRepository = calendarRepository,
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       requestGate = requestGate,
-      loadCatalog = { catalog ->
-        if (catalog == Catalog.OWN) {
-          profileRepository.loadOwnGroups()
-        } else {
-          directoryRepository.catalog(catalog)
-        }
-      },
-      readOwnGroups = profileRepository::currentOwnGroups,
+      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
     )
     val settingsRepository = SettingsRepository(
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       clearMemoryCaches = {
         directoryRepository.clearMemoryCache()
+        studyRepository.clearMemoryCache()
         profileRepository.clearMemoryCache()
-        scheduleRepository.clearMemoryCache()
+        cacheStore.clearMemoryCache()
         requestGate.resetScope()
       },
     )
     val localSessionRestorer = LocalSessionRestorer(
+      calendarRepository = calendarRepository,
       authRepository = authRepository,
       authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
-      scheduleRepository = scheduleRepository,
+      cacheStore = cacheStore,
       settingsRepository = settingsRepository,
     )
     val facade = ScheduleRepository(
       api = api,
       authRepository = authRepository,
       scheduleRepository = scheduleRepository,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
       settingsRepository = settingsRepository,
@@ -756,8 +768,9 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
     return facade
   }
 

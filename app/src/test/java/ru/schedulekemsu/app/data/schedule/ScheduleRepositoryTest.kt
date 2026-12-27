@@ -1,8 +1,10 @@
 package ru.schedulekemsu.app.data.schedule
 
+import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -17,7 +19,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.AccountType
-import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
@@ -36,11 +37,14 @@ import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
+import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.reply
 
 internal class ScheduleRepositoryTest : EiosApiTestSupport() {
@@ -86,6 +90,60 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     clock.advanceBy(2.hours)
     assertFalse(bundle.facade.isPersonalScheduleFresh(listOf(loaded)))
     assertTrue(bundle.facade.shouldRefreshPersonalSchedule(listOf(loaded)))
+  }
+
+  @Test
+  fun universityCalendarExpiresAtKemerovoMidnight() = runBlocking {
+    val clock = FakeNetworkClock(Instant.parse("2026-12-05T16:59:59.999Z").toEpochMilli())
+    val paths = CopyOnWriteArrayList<String>()
+    val api = testApi { request ->
+      paths += request.url.encodedPath
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/currentDayInfo" -> request.reply(200, CURRENT_DAY_INFO)
+        "/api/schedule/integration/weekList" -> request.reply(200, WEEK_LIST)
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val calendar = createBundle(api, clock = clock).scheduleRepository.calendarRepository
+    val before = calendar.universityCalendar()
+    assertEquals(before, calendar.universityCalendar())
+    clock.advanceBy(1.milliseconds)
+    assertEquals(before.day + 1, calendar.universityCalendar().day)
+    val reads = listOf(
+      "/api/schedule/integration/currentDayInfo",
+      "/api/schedule/integration/weekList",
+    )
+    assertEquals(reads + reads, paths)
+  }
+
+  @Test
+  fun semesterChangeDuringDayReadPreventsLateCalendarPublication() = runBlocking {
+    withTimeout(5_000L) {
+      val started = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val api = testApi { request ->
+        when (request.url.encodedPath) {
+          "/api/schedule/integration/currentDayInfo" -> {
+            started.complete(Unit)
+            release.await()
+            request.reply(200, CURRENT_DAY_INFO)
+          }
+
+          "/api/schedule/integration/weekList" -> request.reply(200, WEEK_LIST)
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val repository = createBundle(api).scheduleRepository
+      val pending = async { repository.calendarRepository.universityCalendar() }
+      started.await()
+      repository.calendarRepository.invalidateSemesterCalendar()
+      release.complete(Unit)
+      pending.await()
+      assertNull(repository.cacheStore.semesterCalendar)
+      assertEquals(201, repository.calendarRepository.universityCalendar().currentWeekId)
+      assertEquals(201, repository.cacheStore.semesterCalendar?.currentWeekId)
+    }
   }
 
   @Test
@@ -149,7 +207,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
         }
       }
       val bundle = createBundle(api)
-      val calendar = bundle.scheduleRepository.universityCalendar()
+      val calendar = bundle.scheduleRepository.calendarRepository.universityCalendar()
       assertEquals(201, calendar.currentWeekId)
       assertEquals(1, calendarHits.get())
 
@@ -166,7 +224,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
 
       // Re-login after logout must re-fetch calendar instead of reusing previous session cache.
       bundle.authRepository.session = testSession("student-1", "access-after-logout")
-      bundle.scheduleRepository.universityCalendar()
+      bundle.scheduleRepository.calendarRepository.universityCalendar()
       assertEquals(2, calendarHits.get())
     }
   }
@@ -190,7 +248,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val secondIdentity = checkNotNull(bundle.authorizedClient.currentAccount())
     assertNotEquals(firstIdentity.sessionGeneration, secondIdentity.sessionGeneration)
 
-    val blockedByAccount = bundle.scheduleRepository.saveSchedules(
+    val blockedByAccount = bundle.scheduleRepository.cacheStore.saveSchedules(
       fresh = listOf(loaded),
       stillCurrent = { bundle.authorizedClient.isSameAccount(firstIdentity) },
     )
@@ -201,14 +259,14 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val reloginIdentity = checkNotNull(bundle.authorizedClient.currentAccount())
     assertNotEquals(secondIdentity.sessionGeneration, reloginIdentity.sessionGeneration)
 
-    val blockedByRelogin = bundle.scheduleRepository.saveSchedules(
+    val blockedByRelogin = bundle.scheduleRepository.cacheStore.saveSchedules(
       fresh = listOf(loaded),
       stillCurrent = { bundle.authorizedClient.isSameAccount(secondIdentity) },
     )
     assertTrue(blockedByRelogin.isEmpty())
 
     // Cache clear guard (canWrite = false) blocks stale writes even for the active session.
-    val blockedByCacheClear = bundle.scheduleRepository.saveSchedules(
+    val blockedByCacheClear = bundle.scheduleRepository.cacheStore.saveSchedules(
       fresh = listOf(loaded),
       stillCurrent = { bundle.authorizedClient.isSameAccount(reloginIdentity) },
       canWrite = { false },
@@ -216,12 +274,28 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     assertTrue(blockedByCacheClear.isEmpty())
 
     // Active session with valid guards saves/returns the updated table.
-    val accepted = bundle.scheduleRepository.saveSchedules(
+    val accepted = bundle.scheduleRepository.cacheStore.saveSchedules(
       fresh = listOf(loaded),
       stillCurrent = { bundle.authorizedClient.isSameAccount(reloginIdentity) },
       canWrite = { true },
     )
     assertEquals(1, accepted.size)
+    val cache = bundle.scheduleRepository.cacheStore
+    assertTrue(cache.localCache.value.schedules.isEmpty())
+    withTimeout(5_000L) {
+      val queued = cache.withStorageLock {
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+          cache.persistSchedules(accepted)
+        }
+        assertFalse(pending.isCompleted)
+        cache.clearMemoryCache()
+        pending
+      }
+      assertTrue(queued.await().isEmpty())
+      assertTrue(cache.localCache.value.schedules.isEmpty())
+      assertEquals(accepted, cache.persistSchedules(accepted))
+      assertEquals(accepted, cache.localCache.value.schedules)
+    }
   }
 
   @Test
@@ -278,13 +352,13 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     assertTrue("/api/schedule/integration/auditorSchedule?auditoryId=305" in capturedQueries)
 
     // Offline local reads preserve existing cached tables when local storage has no newer copy.
-    val merged = bundle.scheduleRepository.mergeLocalSchedules(
+    val merged = bundle.scheduleRepository.cacheStore.mergeLocalSchedules(
       existing = listOf(loadedRoom),
       choices = { listOf(room) },
     )
     assertEquals(listOf(loadedRoom), merged)
-    assertNull(bundle.scheduleRepository.readOpenedSchedule(room, listOf(loadedRoom)))
-    val calendar = bundle.scheduleRepository.readLocalAcademicCalendar()
+    assertNull(bundle.scheduleRepository.cacheStore.readOpenedSchedule(room, listOf(loadedRoom)))
+    val calendar = bundle.scheduleRepository.calendarRepository.readLocalAcademicCalendar()
     assertNull(calendar.period)
     assertTrue(calendar.observedWeeks.isEmpty())
   }
@@ -399,50 +473,61 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
       clock = clock,
       browser = browser,
     )
-    lateinit var scheduleRepository: ScheduleRepository
-    val profileRepository = ProfileRepository(
+    val cacheStore = ScheduleCacheStore(authorizedClient)
+    val calendarRepository = AcademicCalendarRepository(
+      authorizedClient,
+      requestGate,
+      cacheStore,
+      clock,
+    )
+    val studyRepository = StudyRepository(
       authorizedClient = authorizedClient,
       requestGate = requestGate,
+      onSemesterChanged = calendarRepository::invalidateSemesterCalendar,
+    )
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       authorization = authRepository.authorization,
       policy = policy,
       clock = clock,
       browser = browser,
-      onSemesterChanged = { scheduleRepository.invalidateSemesterCalendar() },
     )
-    scheduleRepository = ScheduleRepository(
+    val scheduleRepository = ScheduleRepository(
+      studyRepository = studyRepository,
+      calendarRepository = calendarRepository,
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       requestGate = requestGate,
       policy = policy,
       clock = clock,
-      loadCatalog = { catalog ->
-        if (catalog == Catalog.OWN) {
-          profileRepository.loadOwnGroups()
-        } else {
-          directoryRepository.catalog(catalog)
-        }
-      },
-      readOwnGroups = profileRepository::currentOwnGroups,
+      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
     )
     val settingsRepository = SettingsRepository(
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       clearMemoryCaches = {
         directoryRepository.clearMemoryCache()
+        studyRepository.clearMemoryCache()
         profileRepository.clearMemoryCache()
-        scheduleRepository.clearMemoryCache()
+        cacheStore.clearMemoryCache()
         requestGate.resetScope()
       },
     )
     val localSessionRestorer = LocalSessionRestorer(
+      calendarRepository = calendarRepository,
       authRepository = authRepository,
       authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
-      scheduleRepository = scheduleRepository,
+      cacheStore = cacheStore,
       settingsRepository = settingsRepository,
     )
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
       scheduleRepository = scheduleRepository,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
       settingsRepository = settingsRepository,
@@ -450,8 +535,9 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
     authRepository.session = testSession("student-1", "access-1", browser = browser)
     return TestBundle(authRepository, authorizedClient, requestGate, scheduleRepository, facade)
   }

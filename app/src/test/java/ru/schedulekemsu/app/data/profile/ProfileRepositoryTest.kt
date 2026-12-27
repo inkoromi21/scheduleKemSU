@@ -44,11 +44,14 @@ import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
+import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.settings.SettingsRepository
+import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.reply
 
 internal class ProfileRepositoryTest : EiosApiTestSupport() {
@@ -82,7 +85,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     assertNull(loaded.photo)
     assertEquals(loaded, bundle.profileRepository.cachedProfile())
     assertEquals(loaded, bundle.facade.cachedProfile())
-    assertEquals(1, bundle.profileRepository.currentOwnGroups().size)
+    assertEquals(1, bundle.studyRepository.currentOwnGroups().size)
     assertEquals(
       listOf(ProfileRequest.IDENTITY, ProfileRequest.OWN_GROUPS, ProfileRequest.USER_INFO),
       finished,
@@ -361,12 +364,19 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
 
     val firstChoices = bundle.facade.catalog(Catalog.OWN)
     assertEquals(listOf(Choice(42, "ПИ-251", ScheduleKind.GROUP)), firstChoices)
-    assertEquals(101, bundle.profileRepository.currentOwnGroups().single().semesterId)
+    assertEquals(101, bundle.studyRepository.currentOwnGroups().single().semesterId)
     assertEquals(0, semesterChanges.get())
 
-    val secondChoices = bundle.profileRepository.loadOwnGroups()
+    bundle.profileRepository.discardCachedProfile()
+    assertEquals(101, bundle.studyRepository.currentOwnGroups().single().semesterId)
+    assertEquals(1, calls.get())
+    val secondChoices = bundle.studyRepository.loadOwnGroups()
     assertEquals(listOf(Choice(42, "ПИ-251", ScheduleKind.GROUP)), secondChoices)
-    assertEquals(102, bundle.profileRepository.currentOwnGroups().single().semesterId)
+    assertEquals(102, bundle.studyRepository.currentOwnGroups().single().semesterId)
+    assertEquals(2, calls.get())
+    assertEquals(1, semesterChanges.get())
+    bundle.studyRepository.loadOwnGroups()
+    assertEquals(3, calls.get())
     assertEquals(1, semesterChanges.get())
   }
 
@@ -390,7 +400,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
                 UserProfile(role = AccountType.STUDENT, name = "Student-$worker-$step"),
               )
               if (step % 10 == 0) {
-                bundle.profileRepository.loadOwnGroups()
+                bundle.studyRepository.loadOwnGroups()
               }
             }
           }
@@ -404,12 +414,13 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
                 assertEquals(AccountType.STUDENT, snapshot.profile.role)
                 assertNotNull(snapshot.sessionGeneration)
               }
-              if (snapshot.ownGroups.isNotEmpty()) {
-                assertEquals("student-1", snapshot.login)
-                assertNotNull(snapshot.sessionGeneration)
+              val studies = bundle.studyRepository.currentSnapshot()
+              if (studies.ownGroups.isNotEmpty()) {
+                assertEquals("student-1", studies.account?.login)
+                assertNotNull(studies.account?.sessionGeneration)
               }
               bundle.profileRepository.cachedProfile()
-              bundle.profileRepository.currentOwnGroups()
+              bundle.studyRepository.currentOwnGroups()
             }
           }
         }
@@ -421,7 +432,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
         readers.awaitAll()
       }
       assertNotNull(bundle.profileRepository.cachedProfile())
-      assertEquals(1, bundle.profileRepository.currentOwnGroups().size)
+      assertEquals(1, bundle.studyRepository.currentOwnGroups().size)
     }
   }
 
@@ -436,16 +447,16 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     val bundle = createBundle(api)
     val firstIdentity = checkNotNull(bundle.authorizedClient.currentAccount())
     bundle.profileRepository.saveProfile(UserProfile(role = AccountType.STUDENT, name = "User A"))
-    bundle.profileRepository.loadOwnGroups()
+    bundle.studyRepository.loadOwnGroups()
     assertEquals("User A", bundle.profileRepository.cachedProfile()?.name)
-    assertEquals(1, bundle.profileRepository.currentOwnGroups().size)
+    assertEquals(1, bundle.studyRepository.currentOwnGroups().size)
 
     // Switch to another user clears profile and ownGroups immediately.
     bundle.authRepository.session = testSession("student-2", "access-2")
     val secondIdentity = checkNotNull(bundle.authorizedClient.currentAccount())
     assertNotEquals(firstIdentity.sessionGeneration, secondIdentity.sessionGeneration)
     assertNull(bundle.profileRepository.cachedProfile())
-    assertTrue(bundle.profileRepository.currentOwnGroups().isEmpty())
+    assertTrue(bundle.studyRepository.currentOwnGroups().isEmpty())
 
     // Stale writer from user A is rejected.
     val staleSave = runCatching {
@@ -463,7 +474,13 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     val reloginIdentity = checkNotNull(bundle.authorizedClient.currentAccount())
     assertNotEquals(secondIdentity.sessionGeneration, reloginIdentity.sessionGeneration)
     assertNull(bundle.profileRepository.cachedProfile())
-    assertTrue(bundle.profileRepository.currentOwnGroups().isEmpty())
+    assertTrue(bundle.studyRepository.currentOwnGroups().isEmpty())
+
+    val staleGroups = runCatching {
+      bundle.studyRepository.loadOwnGroups(secondIdentity)
+    }.exceptionOrNull()
+    assertTrue(staleGroups is EiosSessionUnavailable)
+    assertTrue(bundle.studyRepository.currentOwnGroups().isEmpty())
 
     val staleSameLogin = runCatching {
       bundle.profileRepository.saveProfile(
@@ -711,7 +728,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
       onPart = {},
     )
     assertEquals("Петров Пётр Петрович", loadedProfile.name)
-    assertEquals(1, bundle.profileRepository.currentOwnGroups().size)
+    assertEquals(1, bundle.studyRepository.currentOwnGroups().size)
 
     // ScheduleRepository reads OwnGroup.semesterId directly from ProfileRepository without facade.
     val loadedTable = bundle.scheduleRepository.loadRequestedSchedule(
@@ -719,18 +736,18 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
       knownPersonal = true,
     )
     assertEquals(101, loadedTable.snapshot.semesterId)
-    val savedTables = bundle.scheduleRepository.saveSchedules(listOf(loadedTable))
+    val savedTables = bundle.scheduleRepository.cacheStore.saveSchedules(listOf(loadedTable))
     assertEquals(1, savedTables.size)
 
     // Schedule save leaves cached profile and own groups intact.
     assertEquals(loadedProfile, bundle.profileRepository.cachedProfile())
-    assertEquals(1, bundle.profileRepository.currentOwnGroups().size)
+    assertEquals(1, bundle.studyRepository.currentOwnGroups().size)
 
     // Updating profile leaves saved schedule list intact.
     val updatedProfile = loadedProfile.copy(name = "Петров Пётр Обновлённый")
     bundle.profileRepository.saveProfile(updatedProfile)
     assertEquals(updatedProfile, bundle.profileRepository.cachedProfile())
-    val merged = bundle.scheduleRepository.mergeLocalSchedules(
+    val merged = bundle.scheduleRepository.cacheStore.mergeLocalSchedules(
       existing = savedTables,
       choices = { listOf(Choice(42, "ПИ-251", ScheduleKind.GROUP)) },
     )
@@ -741,6 +758,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     val authRepository: AuthRepository,
     val authorizedClient: SessionAuthorizedClient,
     val requestGate: ScheduleRequestGate,
+    val studyRepository: StudyRepository,
     val profileRepository: ProfileRepository,
     val scheduleRepository: DomainScheduleRepository,
     val facade: LegacyScheduleRepository,
@@ -776,54 +794,65 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
       clock = clock,
       browser = browser,
     )
-    lateinit var scheduleRepository: DomainScheduleRepository
-    val profileRepository = ProfileRepository(
+    val cacheStore = ScheduleCacheStore(authorizedClient)
+    val calendarRepository = AcademicCalendarRepository(
+      authorizedClient,
+      requestGate,
+      cacheStore,
+      clock,
+    )
+    val studyRepository = StudyRepository(
       authorizedClient = authorizedClient,
       requestGate = requestGate,
+      onSemesterChanged = {
+        calendarRepository.invalidateSemesterCalendar()
+        onSemesterChanged()
+      },
+    )
+    val profileRepository = ProfileRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       authorization = authRepository.authorization,
       policy = policy,
       clock = clock,
       browser = browser,
       photoCodec = photoCodec,
-      onSemesterChanged = {
-        scheduleRepository.invalidateSemesterCalendar()
-        onSemesterChanged()
-      },
     )
-    scheduleRepository = DomainScheduleRepository(
+    val scheduleRepository = DomainScheduleRepository(
+      studyRepository = studyRepository,
+      calendarRepository = calendarRepository,
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       requestGate = requestGate,
       policy = policy,
       clock = clock,
-      loadCatalog = { catalog ->
-        if (catalog == Catalog.OWN) {
-          profileRepository.loadOwnGroups()
-        } else {
-          directoryRepository.catalog(catalog)
-        }
-      },
-      readOwnGroups = profileRepository::currentOwnGroups,
+      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
     )
     val settingsRepository = SettingsRepository(
+      cacheStore = cacheStore,
       authorizedClient = authorizedClient,
       clearMemoryCaches = {
         directoryRepository.clearMemoryCache()
+        studyRepository.clearMemoryCache()
         profileRepository.clearMemoryCache()
-        scheduleRepository.clearMemoryCache()
+        cacheStore.clearMemoryCache()
         requestGate.resetScope()
       },
     )
     val localSessionRestorer = LocalSessionRestorer(
+      calendarRepository = calendarRepository,
       authRepository = authRepository,
       authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
-      scheduleRepository = scheduleRepository,
+      cacheStore = cacheStore,
       settingsRepository = settingsRepository,
     )
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
       scheduleRepository = scheduleRepository,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
       settingsRepository = settingsRepository,
@@ -831,8 +860,9 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(scheduleRepository::onSessionChanged)
+    authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
     if (signInInitialSession) {
       authRepository.session = testSession("student-1", "access-1", browser = browser)
     }
@@ -840,6 +870,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
       authRepository = authRepository,
       authorizedClient = authorizedClient,
       requestGate = requestGate,
+      studyRepository = studyRepository,
       profileRepository = profileRepository,
       scheduleRepository = scheduleRepository,
       facade = facade,

@@ -872,7 +872,7 @@ internal class EiosSessionManager(
     active?.toAccountIdentity()?.matchesAccount(expected) == true
 
   fun isSameScheduleAccount(expected: AccountIdentity): Boolean =
-    active?.toAccountIdentity()?.matchesScheduleAccount(expected) == true
+    expected.matchesScheduleAccount(active?.toAccountIdentity())
 
   suspend fun recognizeStudent(expected: AccountIdentity): AccountIdentity = lock.withLock {
     val current = active ?: throw EiosSessionUnavailable()

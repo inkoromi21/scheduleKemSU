@@ -31,6 +31,7 @@ import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleRangeResult
@@ -51,6 +52,7 @@ import ru.schedulekemsu.app.ui.state.withOwnScheduleRestored
 internal class ScheduleViewModel(
   private val authRepository: AuthRepository,
   private val scheduleRepository: DomainScheduleRepository,
+  private val cacheStore: ScheduleCacheStore,
   private val directoryRepository: DirectoryRepository,
   private val settingsRepository: SettingsRepository,
   private val localSessionRestorer: LocalSessionRestorer,
@@ -416,10 +418,10 @@ internal class ScheduleViewModel(
     val origin = screen.value
     localApplication = viewModelScope.launch(accountStorageContextProvider()) {
       try {
-        val synced = scheduleRepository.syncLocalSchedules(
+        val synced = cacheStore.syncLocalSchedules(
           choices = {
             val current = screen.value
-            val cached = scheduleRepository.localCache.value.schedules
+            val cached = cacheStore.localCache.value.schedules
             val allChoices = cached.map { it.choice } +
               current.saved.map { it.choice } +
               listOfNotNull(current.refreshableSchedule)
@@ -465,7 +467,7 @@ internal class ScheduleViewModel(
       screen.update { it.withAccount(account) }
     }
     val activeKeys = scheduleRefreshRequests.keys().map { it.scheduleKey }.toSet()
-    val cache = scheduleRepository.localCache.value
+    val cache = cacheStore.localCache.value
     screen.update {
       val displayed = listOfNotNull(it.schedule) + it.saved
       val available = cache.schedules.mapNotNull { table ->
@@ -491,7 +493,7 @@ internal class ScheduleViewModel(
     startupSyncJob?.cancel()
     startupSyncJob = null
     loads.cancelAll()
-    scheduleRepository.clearMemoryCache()
+    cacheStore.clearMemoryCache()
     localApplication?.cancel()
     participantLookup?.cancel()
   }
@@ -576,7 +578,7 @@ internal class ScheduleViewModel(
     syncToken: Any,
     userRequested: Boolean,
   ) {
-    val initialCache = scheduleRepository.localCache.value.schedules
+    val initialCache = cacheStore.localCache.value.schedules
     if (!canRunPersonalSync(account, syncToken, userRequested, initialCache)) {
       return
     }
@@ -627,7 +629,7 @@ internal class ScheduleViewModel(
   private suspend fun executePersonalSync(context: PersonalSyncContext): ScheduleSynchronization =
     awaitScheduleResult(if (context.userRequested) 60_000L else 180_000L) {
       scheduleRepository.synchronizeSchedules(
-        cached = scheduleRepository.localCache.value.schedules,
+        cached = cacheStore.localCache.value.schedules,
         stillCurrent = context.stillCurrent,
         persist = { fresh, isCurrent ->
           persistSchedules(fresh) {
@@ -639,7 +641,7 @@ internal class ScheduleViewModel(
           if (context.userRequested) {
             throw error
           }
-          val hasCached = scheduleRepository.localCache.value.scheduleFor(choice.key) != null
+          val hasCached = cacheStore.localCache.value.scheduleFor(choice.key) != null
           val failure = error.failureFor(
             FailedOperation.PERSONAL,
             hasCached,
@@ -675,7 +677,7 @@ internal class ScheduleViewModel(
       account = context.syncAccount(),
       current = context.stillCurrent,
     )
-    val cache = scheduleRepository.localCache.value
+    val cache = cacheStore.localCache.value
     screen.update {
       if (it.logoutPending ||
         it.cacheClearing ||
@@ -696,7 +698,7 @@ internal class ScheduleViewModel(
   }
 
   private fun publishPersonalSyncCompletion(context: PersonalSyncContext) {
-    val finalCache = scheduleRepository.localCache.value
+    val finalCache = cacheStore.localCache.value
     screen.update {
       if (!context.stillCurrent() || !it.hasSameAccount(context.syncAccount())) {
         it
@@ -717,7 +719,7 @@ internal class ScheduleViewModel(
     } else {
       context.personalKey
     }
-    val hasCached = key != null && scheduleRepository.localCache.value.scheduleFor(key) != null
+    val hasCached = key != null && cacheStore.localCache.value.scheduleFor(key) != null
     val failure = error.failureFor(
       FailedOperation.PERSONAL,
       hasCached,
@@ -791,7 +793,7 @@ internal class ScheduleViewModel(
     if (token != null && (!isCurrentPersonalSync(token) || !loads.syncCanPublish(choice.key))) {
       return
     }
-    val downloaded = scheduleRepository.localCache.value.scheduleFor(choice.key) ?: return
+    val downloaded = cacheStore.localCache.value.scheduleFor(choice.key) ?: return
     val active = hasActiveScheduleRefresh(choice.key)
     screen.update {
       if (it.logoutPending ||
@@ -827,7 +829,7 @@ internal class ScheduleViewModel(
   ) {
     val currentAccount = account ?: authRepository.session ?: return
     try {
-      val calendar = scheduleRepository.refreshLocalCalendar(
+      val calendar = cacheStore.refreshLocalCalendar(
         stillCurrent = {
           val latest = authRepository.session
           current() &&
@@ -876,7 +878,7 @@ internal class ScheduleViewModel(
   private suspend fun refreshPrivateCache(account: Session? = null) {
     val session = account ?: authRepository.session ?: return
     try {
-      scheduleRepository.refreshLocalPersonalCache(
+      cacheStore.refreshLocalPersonalCache(
         login = session.login,
         canPublish = {
           !screen.value.logoutPending &&
@@ -896,7 +898,7 @@ internal class ScheduleViewModel(
   private suspend fun persistSchedules(
     fresh: List<TimeTable>,
     stillCurrent: () -> Boolean = { true },
-  ): List<TimeTable> = scheduleRepository.persistSchedules(
+  ): List<TimeTable> = cacheStore.persistSchedules(
     fresh = fresh,
     stillCurrent = stillCurrent,
     canWrite = { !screen.value.logoutPending && !screen.value.cacheClearing },
@@ -992,7 +994,7 @@ internal class ScheduleViewModel(
     ) {
       return
     }
-    val cachedSchedules = scheduleRepository.localCache.value.schedules
+    val cachedSchedules = cacheStore.localCache.value.schedules
     screen.update {
       it.withAccount(currentSession).copy(
         hasSession = true,
@@ -1032,13 +1034,13 @@ internal class ScheduleViewModel(
     foreground?.cancel()
     requests.forEach { it.cancel() }
     interruptedScheduleRequest = null
-    scheduleRepository.clearMemoryCache()
+    cacheStore.clearMemoryCache()
     logoutJob = viewModelScope.launch {
       try {
         foreground?.join()
         requests.forEach { it.join() }
         operations.withLock { authRepository.logout() }
-        scheduleRepository.clearMemoryCache()
+        cacheStore.clearMemoryCache()
         screen.update {
           ScheduleUiState(offline = !connections.value.online)
         }
@@ -1080,7 +1082,7 @@ internal class ScheduleViewModel(
       return
     }
     cancelScheduleLoadingOperations()
-    val cachedSchedules = scheduleRepository.localCache.value.schedules
+    val cachedSchedules = cacheStore.localCache.value.schedules
     screen.update { it.withOwnScheduleRestored(cachedSchedules) }
   }
 
@@ -1103,7 +1105,7 @@ internal class ScheduleViewModel(
     }
     cancelScheduleLoadingOperations()
     val visit = ScheduleVisit(effectiveVisitId, day ?: latest.selectedDay)
-    val cached = scheduleRepository.localCache.value.schedules
+    val cached = cacheStore.localCache.value.schedules
     val snapshot = (latest.saved + cached).firstOrNull { it.choice.key == choice.key }
     screen.update { it.withOpenedSchedule(choice, snapshot, visit) }
     readOpenedSchedule(choice)
@@ -1140,7 +1142,7 @@ internal class ScheduleViewModel(
     participantLookup = viewModelScope.launch {
       val choices = try {
         lookupParticipant(account, kind) {
-          val cached = scheduleRepository.localCache.value.schedules
+          val cached = cacheStore.localCache.value.schedules
           directoryRepository.relatedSchedules(name, kind, origin.saved + cached)
         }
       } catch (cancelled: CancellationException) {
@@ -1232,7 +1234,7 @@ internal class ScheduleViewModel(
     ) {
       return
     }
-    val cachedCache = scheduleRepository.localCache.value
+    val cachedCache = cacheStore.localCache.value
     val cached = cachedCache.scheduleFor(key)
     if (scheduleRepository.isDayCovered(cached, selectedDay, cachedCache.calendar)) {
       screen.update {
@@ -1286,7 +1288,7 @@ internal class ScheduleViewModel(
       return
     }
     val account = authRepository.session ?: return
-    val cachedSchedules = scheduleRepository.localCache.value.schedules
+    val cachedSchedules = cacheStore.localCache.value.schedules
     val knownPersonal = (listOfNotNull(current.visibleSchedule) + current.saved + cachedSchedules)
       .any { it.choice.key == key && it.snapshot.personal }
     val visit = current.scheduleVisit
@@ -1400,7 +1402,7 @@ internal class ScheduleViewModel(
 
   private fun publishScheduleRefreshResult(context: ScheduleRefreshContext, table: TimeTable) {
     val key = context.choice.key
-    val cache = scheduleRepository.localCache.value
+    val cache = cacheStore.localCache.value
     val cached = cache.scheduleFor(key)
     val calendar = cache.calendar
     val freshCovered = scheduleRepository.isDayCovered(table, context.selectedDay, calendar)
@@ -1521,7 +1523,7 @@ internal class ScheduleViewModel(
         state.openedSchedule?.key == key &&
         !hasActiveScheduleRefresh(key)
       loads.readOpeningCache(::currentVisit) {
-        val loaded = scheduleRepository.loadOpenedFromStorage(
+        val loaded = cacheStore.loadOpenedFromStorage(
           choice = choice,
           stillCurrent = {
             openRequests.isOwner(key, token) &&
@@ -1581,7 +1583,7 @@ internal class ScheduleViewModel(
       start = CoroutineStart.LAZY,
     ) {
       try {
-        val cached = scheduleRepository.localCache.value.scheduleFor(key)
+        val cached = cacheStore.localCache.value.scheduleFor(key)
         val semester = awaitScheduleResult(180_000L) {
           scheduleRepository.loadMissingSemester(choice, cached, selectedDay)
         }

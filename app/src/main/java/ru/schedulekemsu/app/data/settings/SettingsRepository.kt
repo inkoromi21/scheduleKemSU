@@ -9,6 +9,8 @@ import ru.schedulekemsu.app.EiosSessionUnavailable
 import ru.schedulekemsu.app.LocalData
 import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 
 internal data class CacheClearState(val clearing: Boolean = false, val generation: Long = 0L)
@@ -54,17 +56,20 @@ internal class LocalDataSettingsStorage(private val local: LocalData) : Settings
  */
 internal class SettingsRepository(
   private val authorizedClient: EiosAuthorizedClient,
+  private val cacheStore: ScheduleCacheStore,
   private val appearanceStore: AppearanceStore = InMemoryAppearanceStore(),
   private val storage: SettingsStorage? = null,
   private val clearMemoryCaches: () -> Unit = {},
 ) {
   constructor(
     authorizedClient: EiosAuthorizedClient,
+    cacheStore: ScheduleCacheStore,
     local: LocalData?,
     appearanceStore: AppearanceStore = InMemoryAppearanceStore(),
     clearMemoryCaches: () -> Unit = {},
   ) : this(
     authorizedClient = authorizedClient,
+    cacheStore = cacheStore,
     appearanceStore = appearanceStore,
     storage = local?.let(::LocalDataSettingsStorage),
     clearMemoryCaches = clearMemoryCaches,
@@ -106,23 +111,25 @@ internal class SettingsRepository(
     }
   }
 
-  suspend fun saveSelectedSubgroup(groupId: Int, subgroupId: Int?): Map<Int, Int> {
-    val account = authorizedClient.currentAccount() ?: throw EiosSessionUnavailable()
-    if (!authorizedClient.isSameAccount(account)) {
+  suspend fun saveSelectedSubgroup(
+    groupId: Int,
+    subgroupId: Int?,
+    expected: AccountIdentity? = authorizedClient.currentAccount(),
+  ): Map<Int, Int> = cacheStore.withStorageLock {
+    if (expected == null || !authorizedClient.isSameAccount(expected)) {
       throw EiosSessionUnavailable()
     }
     val selected = if (storage != null) {
-      storage.setSelectedSubgroup(account.login, groupId, subgroupId)
+      storage.setSelectedSubgroup(expected.login, groupId, subgroupId)
     } else {
-      subgroupsState.value.let { current ->
-        if (subgroupId == null) current - groupId else current + (groupId to subgroupId)
-      }
+      val current = subgroupsState.value
+      if (subgroupId == null) current - groupId else current + (groupId to subgroupId)
     }
-    if (!authorizedClient.isSameAccount(account)) {
+    if (!authorizedClient.isSameAccount(expected)) {
       throw EiosSessionUnavailable()
     }
     subgroupsState.value = selected
-    return selected
+    selected
   }
 
   suspend fun cacheUsage(login: String): CacheUsage? {
@@ -133,23 +140,29 @@ internal class SettingsRepository(
     return usage.takeIf { authorizedClient.isSameAccount(account) }
   }
 
-  suspend fun clearCachedData(login: String) {
-    val account = authorizedClient.currentAccount()
-      ?.takeIf { current -> current.login == login }
-      ?: throw EiosSessionUnavailable()
-    // Rotate in-memory epochs and cancel deduplicated requests before clearing disk storage so
-    // concurrent repository writes cannot commit stale data after cleanup finishes.
+  suspend fun clearCachedData(
+    login: String,
+    expected: AccountIdentity? = authorizedClient.currentAccount(),
+  ) = cacheStore.withStorageLock {
+    val account = authorizedClient.currentAccount() ?: throw EiosSessionUnavailable()
+    if (account.login != login || expected?.matchesScheduleAccount(account) != true) {
+      throw EiosSessionUnavailable()
+    }
     cacheClearStateFlow.update { current -> current.copy(clearing = true) }
-    clearMemoryCaches()
     try {
+      clearMemoryCaches()
       storage?.clearCachedData(login)
       if (!authorizedClient.isSameAccount(account)) {
         throw EiosSessionUnavailable()
       }
     } finally {
-      clearMemoryCaches()
-      cacheClearStateFlow.update { current ->
-        CacheClearState(clearing = false, generation = current.generation + 1L)
+      // Retire requests started while disk cleanup was running, even on failure.
+      try {
+        clearMemoryCaches()
+      } finally {
+        cacheClearStateFlow.update { current ->
+          CacheClearState(clearing = false, generation = current.generation + 1L)
+        }
       }
     }
   }
