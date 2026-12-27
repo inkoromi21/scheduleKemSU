@@ -247,6 +247,20 @@ private inline fun <reified T : ScheduleRoute> NavBackStackEntry.decodeRoute(): 
 }
 
 @Composable
+private fun DirectoryState.forSearchResults(hasEntries: Boolean): DirectoryState {
+  if (hasEntries) {
+    return this
+  }
+  // Measuring placeholders must not clamp the saved result position.
+  return remember(this) { DirectoryState(expanded, collapsedMatches, LazyListState()) }
+}
+
+private fun ScheduleUiState.belongsTo(account: AccountIdentity): Boolean =
+  accountLogin == account.login &&
+    teacherName == account.teacherName &&
+    (accountType ?: AccountType.STUDENT) == (account.role ?: AccountType.STUDENT)
+
+@Composable
 internal fun ScheduleAppNavigation(
   model: ScheduleViewModel,
   profileModel: ProfileViewModel,
@@ -256,10 +270,7 @@ internal fun ScheduleAppNavigation(
   account: AccountIdentity,
 ) {
   val state by model.scheduleState.collectAsStateWithLifecycle()
-  if (state.accountLogin != account.login ||
-    state.teacherName != account.teacherName ||
-    (state.accountType ?: AccountType.STUDENT) != (account.role ?: AccountType.STUDENT)
-  ) {
+  if (!state.belongsTo(account)) {
     return
   }
   val search by searchModel.uiState.collectAsStateWithLifecycle()
@@ -280,17 +291,15 @@ internal fun ScheduleAppNavigation(
     navController.previousBackStackEntry?.isScheduleDestination() == true
 
   LaunchedEffect(entry) {
-    if (entry != null) {
-      if (returnTarget != entry) {
-        returnTarget = null
-      }
-      profileModel.onProfileScreenVisible(isProfile && !isSettings)
+    if (returnTarget != entry) {
+      returnTarget = null
     }
   }
   ScheduleNavigationEffects(
     entry = entry,
     state = state,
     model = model,
+    profileModel = profileModel,
     searchModel = searchModel,
     navController = navController,
     isProfile = isProfile,
@@ -372,14 +381,7 @@ internal fun ScheduleAppNavigation(
       search = {
         ScheduleDirectory(
           state = search,
-          directory = if (search.hasEntries) {
-            directory
-          } else {
-            // Measuring placeholders must not clamp the saved result position.
-            remember(directory) {
-              DirectoryState(directory.expanded, directory.collapsedMatches, LazyListState())
-            }
-          },
+          directory = directory.forSearchResults(search.hasEntries),
           onQueryChange = searchModel::updateQuery,
           onCategoryChange = searchModel::updateCategory,
           onRetry = searchModel::retry,
@@ -442,7 +444,6 @@ internal fun ScheduleAppNavigation(
           settingsState = settings,
           groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
           settings = true,
-          onProfileVisible = profileModel::onProfileScreenVisible,
           onRetryProfile = profileModel::retryProfile,
           onSelectSubgroup = profileModel::selectSubgroup,
           onSelectTheme = settingsModel::setTheme,
@@ -459,6 +460,7 @@ private fun ScheduleNavigationEffects(
   entry: NavBackStackEntry?,
   state: ScheduleUiState,
   model: ScheduleViewModel,
+  profileModel: ProfileViewModel,
   searchModel: SearchViewModel,
   navController: NavHostController,
   isProfile: Boolean,
@@ -506,6 +508,7 @@ private fun ScheduleNavigationEffects(
     if (entry == null) {
       return@LaunchedEffect
     }
+    profileModel.onProfileScreenVisible(entry.destination.hasRoute<ProfileRoute>())
     if (isSearch) {
       searchModel.openSearch()
     } else {

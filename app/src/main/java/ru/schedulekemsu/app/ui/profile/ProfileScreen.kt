@@ -547,34 +547,38 @@ private fun ProfileLogout(
   logoutPending: Boolean,
   logout: () -> Unit,
 ) {
-    var confirmation by rememberSaveable { mutableStateOf(false) }
+  var confirmation by rememberSaveable { mutableStateOf(false) }
   val enabled = !sessionBusy && !cacheClearing && !logoutPending
-    KemsuButton(
-        "Выйти из аккаунта", { confirmation = true }, Modifier.fillMaxWidth(),
-        enabled = enabled, secondary = true, destructive = true
+  KemsuButton(
+    "Выйти из аккаунта",
+    { confirmation = true },
+    Modifier.fillMaxWidth(),
+    enabled = enabled,
+    secondary = true,
+    destructive = true,
+  )
+  if (confirmation) {
+    KemsuDialog(
+      onDismissRequest = { confirmation = false },
+      text = {
+        Column(
+          Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap),
+        ) {
+          ProfileHeading("Выйти из аккаунта?")
+          Text("Для доступа к расписанию потребуется вход в ЭИОС", style = KemsuText.Body)
+        }
+      },
+      dismissButton = {
+        KemsuButton("Отмена", { confirmation = false }, secondary = true)
+      },
+      confirmButton = {
+        KemsuButton("Выйти", {
+          confirmation = false
+          logout()
+        }, enabled = enabled, secondary = true, destructive = true)
+      },
+      centerActions = true,
     )
-    if (confirmation) {
-        KemsuDialog(
-            onDismissRequest = { confirmation = false },
-            text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)
-                ) {
-                    ProfileHeading("Выйти из аккаунта?")
-                    Text("Для доступа к расписанию потребуется вход в ЭИОС", style = KemsuText.Body)
-                }
-            },
-            dismissButton = {
-                KemsuButton("Отмена", { confirmation = false }, secondary = true)
-            },
-            confirmButton = {
-                KemsuButton("Выйти", {
-                    confirmation = false
-                    logout()
-                }, enabled = enabled, secondary = true, destructive = true)
-            },
-            centerActions = true
-        )
-    }
+  }
 }
