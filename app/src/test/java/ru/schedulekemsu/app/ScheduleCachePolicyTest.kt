@@ -21,54 +21,87 @@ internal class ScheduleCachePolicyTest : EiosApiTestSupport() {
         emptyList()
     )
 
-    @Test
-    fun repositoryUsesInjectedClockAndPolicyForScheduleFreshness() {
-        val clock = FakeNetworkClock(1_000_000L)
-        val policy = NetworkPolicy(scheduleSyncInterval = 1.hours, relatedScheduleSyncInterval = 24.hours)
-        val repository = scheduleRepository(testApi { error("No network expected") }, policy = policy, clock = clock)
-        val personal = table(ScheduleKind.GROUP, personal = true, receivedAt = clock.epochMillis())
-        val related = table(ScheduleKind.TEACHER, personal = false, receivedAt = clock.epochMillis())
+  @Test
+  fun repositoryUsesInjectedClockAndPolicyForScheduleFreshness() {
+    val clock = FakeNetworkClock(1_000_000L)
+    val policy = NetworkPolicy(
+      scheduleSyncInterval = 1.hours,
+      relatedScheduleSyncInterval = 24.hours,
+    )
+    val graph = scheduleRepositoryTestGraph(
+      api = testApi { error("No network expected") },
+      policy = policy,
+      clock = clock,
+    )
+    val own = graph.ownScheduleRepository
+    val external = graph.externalScheduleRepository
+    val personal = table(ScheduleKind.GROUP, personal = true, receivedAt = clock.epochMillis())
+    val related = table(ScheduleKind.TEACHER, personal = false, receivedAt = clock.epochMillis())
 
-        assertFalse(repository.shouldRefreshPersonalSchedule(listOf(personal)))
-        assertFalse(repository.shouldRefreshRelatedSchedule(related))
+    assertFalse(own.shouldRefreshPersonalSchedule(listOf(personal)))
+    assertTrue(own.shouldRefreshPersonalSchedule(listOf(personal), force = true))
+    assertFalse(external.shouldRefreshRelatedSchedule(related))
 
-        clock.advanceBy(1.hours)
+    clock.advanceBy(1.hours)
 
-        assertTrue(repository.shouldRefreshPersonalSchedule(listOf(personal)))
-        assertFalse(repository.shouldRefreshRelatedSchedule(related))
-        assertTrue(repository.shouldRefreshRelatedSchedule(related, force = true))
-    }
+    assertTrue(own.shouldRefreshPersonalSchedule(listOf(personal)))
+    assertFalse(external.shouldRefreshRelatedSchedule(related))
+    assertTrue(external.shouldRefreshRelatedSchedule(related, force = true))
 
-    @Test
-    fun missingScheduleDataAndMissingTimestampsRequireRefresh() {
-        val clock = FakeNetworkClock(1_000_000L)
-        val repository = scheduleRepository(testApi { error("No network expected") }, clock = clock)
-        val personalWithoutTimestamp = table(ScheduleKind.GROUP, personal = true, receivedAt = null)
-        val relatedWithoutTimestamp = table(ScheduleKind.TEACHER, personal = false, receivedAt = null)
+    clock.advanceBy(23.hours)
+    assertTrue(external.shouldRefreshRelatedSchedule(related))
+  }
 
-        assertTrue(repository.shouldRefreshPersonalSchedule(emptyList()))
-        assertTrue(repository.shouldRefreshPersonalSchedule(listOf(personalWithoutTimestamp)))
-        assertTrue(repository.shouldRefreshRelatedSchedule(relatedWithoutTimestamp))
-        assertTrue(repository.shouldRefreshPersonalSchedule(listOf(personalWithoutTimestamp), force = true))
-    }
+  @Test
+  fun missingScheduleDataAndMissingTimestampsRequireRefresh() {
+    val clock = FakeNetworkClock(1_000_000L)
+    val graph = scheduleRepositoryTestGraph(
+      api = testApi { error("No network expected") },
+      clock = clock,
+    )
+    val own = graph.ownScheduleRepository
+    val external = graph.externalScheduleRepository
+    val personalWithoutTimestamp = table(ScheduleKind.GROUP, personal = true, receivedAt = null)
+    val relatedWithoutTimestamp = table(ScheduleKind.TEACHER, personal = false, receivedAt = null)
 
-    @Test
-    fun reopeningUsesTtlOnlyForCoveredDaysAndLeavesGapsToDayLoader() {
-        val clock = FakeNetworkClock(1_000_000L)
-        val repository = scheduleRepository(testApi { error("Unexpected request") },
-            policy = NetworkPolicy(relatedScheduleSyncInterval = 24.hours), clock = clock)
-        val monday = mondayOf(20801)
-        val snapshot = table(ScheduleKind.TEACHER, false, clock.epochMillis()).snapshot.copy(
-            referenceDay = monday, referenceWeek = 1, storedPeriodKey = "browser:$monday",
-            firstDay = monday, lastDay = monday + 6
-        )
-        val cached = TimeTable(snapshot, listOf(ScheduleDay("Пн", emptyList(), 1)))
-        val calendar = LocalAcademicCalendar(null, emptyMap())
-        assertFalse(repository.shouldRefreshOnOpen(cached, monday, calendar))
-        assertTrue(repository.shouldRefreshRelatedSchedule(cached, force = true))
-        clock.advanceBy(25.hours)
-        assertTrue(repository.shouldRefreshOnOpen(cached, monday, calendar))
-        assertFalse(repository.shouldRefreshOnOpen(cached, monday + 7, calendar))
-        assertFalse(repository.shouldRefreshOnOpen(cached, monday + 1, calendar))
-    }
+    assertTrue(own.shouldRefreshPersonalSchedule(emptyList()))
+    assertTrue(own.shouldRefreshPersonalSchedule(listOf(personalWithoutTimestamp)))
+    assertTrue(external.shouldRefreshRelatedSchedule(relatedWithoutTimestamp))
+    assertTrue(own.shouldRefreshPersonalSchedule(listOf(personalWithoutTimestamp), force = true))
+  }
+
+  @Test
+  fun reopeningUsesTtlOnlyForCoveredDaysAndLeavesGapsToDayLoader() {
+    val clock = FakeNetworkClock(1_000_000L)
+    val graph = scheduleRepositoryTestGraph(
+      api = testApi { error("Unexpected request") },
+      policy = NetworkPolicy(relatedScheduleSyncInterval = 24.hours),
+      clock = clock,
+    )
+    val external = graph.externalScheduleRepository
+    val monday = mondayOf(20801)
+    val snapshot = table(
+      kind = ScheduleKind.TEACHER,
+      personal = false,
+      receivedAt = clock.epochMillis(),
+    ).snapshot.copy(
+      referenceDay = monday,
+      referenceWeek = 1,
+      storedPeriodKey = "browser:$monday",
+      firstDay = monday,
+      lastDay = monday + 6,
+    )
+    val cached = TimeTable(snapshot, listOf(ScheduleDay("Пн", emptyList(), 1)))
+    val calendar = LocalAcademicCalendar(null, emptyMap())
+    assertFalse(external.shouldRefreshOnOpen(cached, monday, calendar))
+    assertTrue(external.shouldRefreshRelatedSchedule(cached, force = true))
+
+    clock.advanceBy(25.hours)
+
+    assertTrue(external.shouldRefreshOnOpen(cached, monday, calendar))
+    assertFalse(external.shouldRefreshOnOpen(cached, monday + 7, calendar))
+    assertFalse(external.shouldRefreshOnOpen(cached, monday + 1, calendar))
+    val personal = TimeTable(snapshot.copy(personal = true), cached.days)
+    assertFalse(external.shouldRefreshOnOpen(personal, monday, calendar))
+  }
 }

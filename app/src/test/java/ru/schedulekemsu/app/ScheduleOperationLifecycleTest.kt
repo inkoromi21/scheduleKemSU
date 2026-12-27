@@ -267,22 +267,31 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     ),
     )
 
-    @Test fun cacheMissStorageFailureAndStaleVisitRemainDistinct() = runBlocking {
-        val screen = opened()
-        val operations = ScheduleOperations(screen)
-        val repo = scheduleRepository(testApi { error("Local only") }).also { it.session = account }
-        operations.readOpeningCache({ true }) {
-            assertNull(repo.readOpenedSchedule(screen.value.openedSchedule!!, emptyList()))
-        }
-        assertNull(screen.value.scheduleVisit?.cacheReadWarning)
-        val error = java.io.IOException("SyntheticUser_123")
-        operations.readOpeningCache({ false }) { throw error }
-        assertNull(screen.value.scheduleVisit?.cacheReadWarning)
-        operations.readOpeningCache({ true }) { throw error }
-        assertEquals(NetworkFailureKind.IO, error.cacheReadFailure(false).category)
-        assertEquals("Не удалось прочитать сохранённое расписание.", screen.value.scheduleVisit?.cacheReadWarning)
-    assertTrue(screen.value.shouldEnsureScheduleDay(700))
+  @Test
+  fun cacheMissStorageFailureAndStaleVisitRemainDistinct() = runBlocking {
+    val screen = opened()
+    val operations = ScheduleOperations(screen)
+    val graph = scheduleRepositoryTestGraph(api = testApi { error("Local only") })
+    graph.authRepository.session = account
+    val cache = graph.cacheStore
+    val choice = checkNotNull(screen.value.openedSchedule)
+    assertEquals(account.login, cache.capture().account?.login)
+    operations.readOpeningCache({ true }) {
+      assertNull(cache.readOpenedSchedule(choice, emptyList()))
     }
+    assertNull(screen.value.scheduleVisit?.cacheReadWarning)
+
+    val error = java.io.IOException("SyntheticUser_123")
+    operations.readOpeningCache({ false }) { throw error }
+    assertNull(screen.value.scheduleVisit?.cacheReadWarning)
+    operations.readOpeningCache({ true }) { throw error }
+    assertEquals(NetworkFailureKind.IO, error.cacheReadFailure(false).category)
+    assertEquals(
+      "Не удалось прочитать сохранённое расписание.",
+      screen.value.scheduleVisit?.cacheReadWarning,
+    )
+    assertTrue(screen.value.shouldEnsureScheduleDay(700))
+  }
 
     @Test fun openingDeadlineReleasesOwnerWhileCancellationStaysSilent() = runBlocking {
         val timer = DeadlineDispatcher(coroutineContext)
