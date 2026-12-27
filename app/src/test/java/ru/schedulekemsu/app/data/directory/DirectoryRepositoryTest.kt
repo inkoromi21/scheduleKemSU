@@ -40,6 +40,7 @@ import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.reply
@@ -581,7 +582,16 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
       clock = clock,
       browser = browser,
     )
+    val tableLoader = ScheduleTableLoader(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      calendarRepository = calendarRepository,
+      studyRepository = studyRepository,
+      isPersonal = cacheStore::isPersonal,
+      clock = clock,
+    )
     val scheduleRepository = DomainScheduleRepository(
+      tableLoader = tableLoader,
       studyRepository = studyRepository,
       calendarRepository = calendarRepository,
       cacheStore = cacheStore,

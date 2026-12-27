@@ -33,6 +33,7 @@ import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 
@@ -295,7 +296,15 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
       local = store,
       photoCodec = AndroidPhotoCodec,
     )
+    val tableLoader = ScheduleTableLoader(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      calendarRepository = calendarRepository,
+      studyRepository = studyRepository,
+      isPersonal = cacheStore::isPersonal,
+    )
     val scheduleRepository = DomainScheduleRepository(
+      tableLoader = tableLoader,
       studyRepository = studyRepository,
       calendarRepository = calendarRepository,
       cacheStore = cacheStore,

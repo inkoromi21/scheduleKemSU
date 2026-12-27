@@ -214,10 +214,10 @@ internal class ScheduleRepository(
     calendar: ScheduleCalendarData? = null,
     semesterWeekId: Int? = null,
     selectedDay: Int? = null,
-  ): TimeTable = scheduleRepository.load(
+  ): TimeTable = scheduleRepository.tableLoader.load(
     choice = choice,
     allowWeekFallback = allowWeekFallback,
-    personal = personal,
+    knownPersonal = personal,
     calendar = calendar,
     semesterWeekId = semesterWeekId,
     selectedDay = selectedDay,

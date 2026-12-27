@@ -34,6 +34,7 @@ import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.dayDataOn
 import ru.schedulekemsu.app.lessonsOn
@@ -574,7 +575,16 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
         requestGate,
         onSemesterChanged = calendarRepository::invalidateSemesterCalendar,
       )
+      val tableLoader = ScheduleTableLoader(
+        authorizedClient = authorizedClient,
+        requestGate = requestGate,
+        calendarRepository = calendarRepository,
+        studyRepository = studyRepository,
+        isPersonal = cacheStore::isPersonal,
+        clock = clock,
+      )
       val repository = ScheduleRepository(
+        tableLoader = tableLoader,
         studyRepository = studyRepository,
         calendarRepository = calendarRepository,
         cacheStore = cacheStore,

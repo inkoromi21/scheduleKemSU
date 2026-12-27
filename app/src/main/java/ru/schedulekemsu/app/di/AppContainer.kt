@@ -40,6 +40,7 @@ import ru.schedulekemsu.app.data.profile.PhotoCodec
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.settings.AppearanceSettings
 import ru.schedulekemsu.app.data.settings.AppearanceStore
 import ru.schedulekemsu.app.data.settings.InMemoryAppearanceStore
@@ -128,7 +129,17 @@ internal class AppContainer internal constructor(
       photoCodec = photoCodec,
       verboseDiagnostics = verboseDiagnostics,
     )
+    val tableLoader = ScheduleTableLoader(
+      authorizedClient = authorizedClient,
+      requestGate = requestGate,
+      calendarRepository = calendarRepository,
+      studyRepository = studyRepository,
+      isPersonal = cacheStore::isPersonal,
+      clock = clock,
+      diagnosticLog = diagnosticLog,
+    )
     scheduleRepository = DomainScheduleRepository(
+      tableLoader = tableLoader,
       studyRepository = studyRepository,
       calendarRepository = calendarRepository,
       cacheStore = cacheStore,
@@ -137,7 +148,6 @@ internal class AppContainer internal constructor(
       policy = policy,
       clock = clock,
       loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
-      diagnosticLog = diagnosticLog,
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)

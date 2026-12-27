@@ -12,6 +12,7 @@ import ru.schedulekemsu.app.data.profile.PhotoCodec
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 
@@ -87,7 +88,16 @@ internal fun scheduleRepositoryTestGraph(
     browser = api.browser,
     photoCodec = photoCodec,
   )
+  val tableLoader = ScheduleTableLoader(
+    authorizedClient = authorizedClient,
+    requestGate = requestGate,
+    calendarRepository = calendarRepository,
+    studyRepository = studyRepository,
+    isPersonal = cacheStore::isPersonal,
+    clock = clock,
+  )
   val domainScheduleRepository = DomainScheduleRepository(
+    tableLoader = tableLoader,
     studyRepository = studyRepository,
     calendarRepository = calendarRepository,
     cacheStore = cacheStore,
