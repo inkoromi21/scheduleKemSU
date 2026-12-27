@@ -1583,12 +1583,12 @@ internal class ScheduleViewModel(
       start = CoroutineStart.LAZY,
     ) {
       try {
+        val start = cacheStore.capture()
         val cached = cacheStore.localCache.value.scheduleFor(key)
-        val semester = awaitScheduleResult(180_000L) {
-          scheduleRepository.loadMissingSemester(choice, cached, selectedDay)
-        }
         val stillCurrent = {
-          openRequests.isOwner(key, token) &&
+          cacheStore.isCalendarCurrent(start) &&
+            openRequests.isOwner(key, token) &&
+            !hasActiveScheduleRefresh(key) &&
             account.matchesScheduleAccount(authRepository.session) &&
             screen.value.hasSameAccount(account) &&
             !screen.value.logoutPending &&
@@ -1596,6 +1596,9 @@ internal class ScheduleViewModel(
             screen.value.scheduleVisit?.id == visit.id &&
             screen.value.section == ownerSection &&
             screen.value.refreshableSchedule?.key == key
+        }
+        val semester = awaitScheduleResult(180_000L) {
+          scheduleRepository.loadOpenedSemester(choice, cached, selectedDay, stillCurrent)
         }
         if (!stillCurrent()) {
           return@launch

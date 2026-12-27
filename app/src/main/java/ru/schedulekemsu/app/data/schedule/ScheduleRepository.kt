@@ -5,9 +5,7 @@ import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheFreshness
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
-import ru.schedulekemsu.app.EiosHttpFailure
 import ru.schedulekemsu.app.EiosRefreshFailure
-import ru.schedulekemsu.app.EiosSessionUnavailable
 import ru.schedulekemsu.app.EiosTransientFailure
 import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.NetworkClock
@@ -15,7 +13,6 @@ import ru.schedulekemsu.app.NetworkOperation
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
-import ru.schedulekemsu.app.ScheduleCalendarData
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleSynchronization
 import ru.schedulekemsu.app.SemesterDownload
@@ -26,14 +23,13 @@ import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
 import ru.schedulekemsu.app.domain.calendar.ScheduleRangeResult
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.findTeacher
-import ru.schedulekemsu.app.kemerovoDay
-import ru.schedulekemsu.app.mondayOf
 
 internal class ScheduleRepository(
   private val authorizedClient: EiosAuthorizedClient,
@@ -45,6 +41,7 @@ internal class ScheduleRepository(
   private val clock: NetworkClock = SystemNetworkClock,
   private val loadCatalog: suspend (Catalog) -> List<Choice> = { emptyList() },
   val tableLoader: ScheduleTableLoader,
+  val semesterSynchronizer: SemesterSynchronizer,
 ) {
   private val freshness = CacheFreshness(policy)
 
@@ -182,20 +179,29 @@ internal class ScheduleRepository(
     val received = mutableSetOf<Pair<ScheduleKind, Int>>()
     val unavailable = mutableSetOf<Pair<ScheduleKind, Int>>()
     var known = cached
+    // OWN may refine the role or invalidate a prior semester before the first table arrives.
+    var firstOwner: ScheduleCacheStore.Generation? = null
+    fun ownsSemester() = stillCurrent() && firstOwner?.let(cacheStore::isCalendarCurrent) != false
     refreshSchedules(
       selected = null,
-      shouldContinue = stillCurrent,
+      shouldContinue = ::ownsSemester,
       onUnavailable = { choice, error ->
-        if (stillCurrent()) {
+        if (ownsSemester()) {
           unavailable += choice.key
           onUnavailable(choice, error)
         }
       },
       onTable = { table ->
-        if (!stillCurrent()) {
+        if (firstOwner == null) {
+          firstOwner = cacheStore.capture()
+        }
+        if (!ownsSemester()) {
           return@refreshSchedules
         }
-        val saved = persist(listOf(table), stillCurrent)
+        val saved = persist(listOf(table), ::ownsSemester)
+        if (!ownsSemester()) {
+          return@refreshSchedules
+        }
         val stored = saved.firstOrNull() ?: return@refreshSchedules
         known = (saved + known).distinctBy { entry -> entry.choice.key }
         received += stored.choice.key
@@ -206,23 +212,34 @@ internal class ScheduleRepository(
       .filter { table -> supportsPerWeekDownload && table.choice.key in received }
       .map(TimeTable::choice)
     for (choice in choicesToDownload) {
-      if (!stillCurrent()) {
+      if (!ownsSemester()) {
         break
       }
       val cachedTable = known.firstOrNull { table -> table.choice.key == choice.key }
       val semester = withContext(
         NetworkWork(NetworkPriority.SYNC, NetworkOperation.PERSONAL_SCHEDULE),
       ) {
-        loadMissingSemester(choice, cachedTable)
+        semesterSynchronizer.loadMissingSemester(
+          choice = choice,
+          cached = cachedTable,
+          stillCurrent = ::ownsSemester,
+          onPartialFailure = { tables, allowed -> persist(tables, allowed) },
+        )
       }
-      val saved = persist(semester.tables, stillCurrent)
+      if (!ownsSemester()) {
+        break
+      }
+      val saved = persist(semester.tables, ::ownsSemester)
+      if (!ownsSemester()) {
+        break
+      }
       known = (saved + known).distinctBy { entry -> entry.choice.key }
       if (!semester.complete) {
         unavailable += choice.key
       }
       onSemester(choice)
     }
-    val completed = stillCurrent()
+    val completed = ownsSemester()
     return ScheduleSynchronization(
       received = received,
       unavailable = unavailable,
@@ -245,42 +262,19 @@ internal class ScheduleRepository(
     )
   }
 
-  suspend fun loadMissingSemester(
+  /** Leave successful batch persistence to the visit owner, outside its network timeout. */
+  suspend fun loadOpenedSemester(
     choice: Choice,
     cached: TimeTable?,
-    preferredDay: Int? = null,
-    onFirstTable: suspend (TimeTable) -> Unit = {},
-  ): SemesterDownload = requestGate.withBatch {
-    val account = authorizedClient.currentAccount() ?: throw EiosSessionUnavailable()
-    if (!supportsPerWeekDownload) {
-      return@withBatch SemesterDownload(emptyList(), false)
-    }
-    val calendar = calendarRepository.universityCalendar()
-    val candidates = listOfNotNull(cached) + cached?.previousPeriods.orEmpty()
-    val matching = candidates.firstOrNull { table ->
-      table.snapshot.periodKey == calendar.periodKey
-    }
-    val personal = cached?.choice?.key == choice.key && cached?.snapshot?.personal == true
-    if (choice.kind != ScheduleKind.GROUP) {
-      return@withBatch loadMissingNonGroupSemester(
-        account = account,
-        choice = choice,
-        personal = personal,
-        calendar = calendar,
-        matching = matching,
-        onFirstTable = onFirstTable,
-      )
-    }
-    loadMissingGroupWeeks(
-      account = account,
-      choice = choice,
-      personal = personal,
-      calendar = calendar,
-      matching = matching,
-      preferredDay = preferredDay,
-      onFirstTable = onFirstTable,
-    )
-  }
+    preferredDay: Int,
+    stillCurrent: () -> Boolean,
+  ): SemesterDownload = semesterSynchronizer.loadMissingSemester(
+    choice = choice,
+    cached = cached,
+    preferredDay = preferredDay,
+    stillCurrent = stillCurrent,
+    onPartialFailure = { tables, allowed -> cacheStore.persistSchedules(tables, allowed) },
+  )
 
   private suspend fun refreshSingleWeekSchedule(
     start: ScheduleCacheStore.Generation,
@@ -349,95 +343,5 @@ internal class ScheduleRepository(
       onTable(table)
       add(table)
     }
-  }
-
-  private suspend fun loadMissingNonGroupSemester(
-    account: AccountIdentity,
-    choice: Choice,
-    personal: Boolean,
-    calendar: ScheduleCalendarData,
-    matching: TimeTable?,
-    onFirstTable: suspend (TimeTable) -> Unit,
-  ): SemesterDownload {
-    if (matching != null) {
-      return SemesterDownload(emptyList(), true)
-    }
-    val table = tableLoader.load(
-      account = account,
-      choice = choice,
-      knownPersonal = personal,
-      calendar = calendar,
-    )
-    if (!authorizedClient.isSameAccount(account)) {
-      throw EiosSessionUnavailable()
-    }
-    onFirstTable(table)
-    return SemesterDownload(listOf(table), true)
-  }
-
-  private suspend fun loadMissingGroupWeeks(
-    account: AccountIdentity,
-    choice: Choice,
-    personal: Boolean,
-    calendar: ScheduleCalendarData,
-    matching: TimeTable?,
-    preferredDay: Int?,
-    onFirstTable: suspend (TimeTable) -> Unit,
-  ): SemesterDownload {
-    val preferredWeek = preferredDay?.let { day ->
-      calendar.week?.plus((mondayOf(day) - mondayOf(calendar.day)) / DAYS_IN_WEEK)
-    }
-    val orderedWeeks = listOfNotNull(preferredWeek, calendar.week) + calendar.weekIds.keys.sorted()
-    val order = orderedWeeks.distinct()
-    val missing = order.filter { number ->
-      val weekId = calendar.weekIds[number] ?: return@filter false
-      matching?.snapshot?.sourceWeekId != weekId &&
-        matching?.weekTables?.get(number)?.snapshot?.sourceWeekId != weekId
-    }
-    val tables = mutableListOf<TimeTable>()
-    for (number in missing) {
-      if (!authorizedClient.isSameAccount(account) ||
-        calendar.day != kemerovoDay(clock.epochMillis())
-      ) {
-        break
-      }
-      val table = loadSemesterWeekOrNull(account, choice, personal, calendar, number)
-      if (!authorizedClient.isSameAccount(account)) {
-        throw EiosSessionUnavailable()
-      }
-      if (table != null) {
-        if (tables.isEmpty()) {
-          onFirstTable(table)
-        }
-        tables += table
-      }
-    }
-    return SemesterDownload(tables, tables.size == missing.size)
-  }
-
-  private suspend fun loadSemesterWeekOrNull(
-    account: AccountIdentity,
-    choice: Choice,
-    personal: Boolean,
-    calendar: ScheduleCalendarData,
-    weekNumber: Int,
-  ): TimeTable? = try {
-    tableLoader.load(
-      account = account,
-      choice = choice,
-      knownPersonal = personal,
-      calendar = calendar,
-      semesterWeekId = calendar.weekIds.getValue(weekNumber),
-    )
-  } catch (error: EiosHttpFailure) {
-    if (error.status != HTTP_NOT_FOUND) {
-      throw error
-    }
-    null
-  }
-
-  private companion object {
-    const val DAYS_IN_WEEK = 7
-    const val HTTP_NOT_FOUND = 404
   }
 }

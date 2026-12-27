@@ -349,7 +349,7 @@ internal class ScheduleCacheStore(
 
   suspend fun activePeriod(): AcademicPeriod? = local?.activeAcademicPeriod()
 
-  private fun isCalendarCurrent(start: Generation): Boolean = synchronized(cacheState) {
+  fun isCalendarCurrent(start: Generation): Boolean = synchronized(cacheState) {
     semester === start.semester && isCurrent(start)
   }
 

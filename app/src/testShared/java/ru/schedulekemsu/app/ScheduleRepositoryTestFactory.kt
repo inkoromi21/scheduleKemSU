@@ -13,6 +13,7 @@ import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 
@@ -96,8 +97,16 @@ internal fun scheduleRepositoryTestGraph(
     isPersonal = cacheStore::isPersonal,
     clock = clock,
   )
+  val semesterSynchronizer = SemesterSynchronizer(
+    requestGate = requestGate,
+    cacheStore = cacheStore,
+    calendarRepository = calendarRepository,
+    tableLoader = tableLoader,
+    clock = clock,
+  )
   val domainScheduleRepository = DomainScheduleRepository(
     tableLoader = tableLoader,
+    semesterSynchronizer = semesterSynchronizer,
     studyRepository = studyRepository,
     calendarRepository = calendarRepository,
     cacheStore = cacheStore,

@@ -37,6 +37,7 @@ import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
@@ -736,8 +737,15 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       studyRepository = studyRepository,
       isPersonal = cacheStore::isPersonal,
     )
+    val semesterSynchronizer = SemesterSynchronizer(
+      requestGate = requestGate,
+      cacheStore = cacheStore,
+      calendarRepository = calendarRepository,
+      tableLoader = tableLoader,
+    )
     val scheduleRepository = DomainScheduleRepository(
       tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
       studyRepository = studyRepository,
       calendarRepository = calendarRepository,
       cacheStore = cacheStore,

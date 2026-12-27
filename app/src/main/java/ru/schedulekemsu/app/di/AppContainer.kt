@@ -41,6 +41,7 @@ import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.AppearanceSettings
 import ru.schedulekemsu.app.data.settings.AppearanceStore
 import ru.schedulekemsu.app.data.settings.InMemoryAppearanceStore
@@ -138,8 +139,16 @@ internal class AppContainer internal constructor(
       clock = clock,
       diagnosticLog = diagnosticLog,
     )
+    val semesterSynchronizer = SemesterSynchronizer(
+      requestGate = requestGate,
+      cacheStore = cacheStore,
+      calendarRepository = calendarRepository,
+      tableLoader = tableLoader,
+      clock = clock,
+    )
     scheduleRepository = DomainScheduleRepository(
       tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
       studyRepository = studyRepository,
       calendarRepository = calendarRepository,
       cacheStore = cacheStore,

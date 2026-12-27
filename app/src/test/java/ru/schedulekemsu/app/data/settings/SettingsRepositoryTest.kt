@@ -37,6 +37,7 @@ import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.reply
@@ -355,8 +356,16 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
       isPersonal = cacheStore::isPersonal,
       clock = clock,
     )
+    val semesterSynchronizer = SemesterSynchronizer(
+      requestGate = requestGate,
+      cacheStore = cacheStore,
+      calendarRepository = calendarRepository,
+      tableLoader = tableLoader,
+      clock = clock,
+    )
     val scheduleRepository = DomainScheduleRepository(
       tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
       studyRepository = studyRepository,
       calendarRepository = calendarRepository,
       cacheStore = cacheStore,

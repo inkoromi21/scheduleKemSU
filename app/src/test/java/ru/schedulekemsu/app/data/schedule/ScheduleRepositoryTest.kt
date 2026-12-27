@@ -9,6 +9,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -22,6 +24,7 @@ import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
+import ru.schedulekemsu.app.EiosError
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.NetworkCoordinator
@@ -45,8 +48,10 @@ import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
+import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.reply
 
 internal class ScheduleRepositoryTest : EiosApiTestSupport() {
@@ -388,7 +393,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     assertFalse(bundle.scheduleRepository.supportsPerWeekDownload)
     assertFalse(bundle.facade.supportsPerWeekDownload)
 
-    val missing = bundle.scheduleRepository.loadMissingSemester(group, cached = null)
+    val missing = bundle.facade.loadMissingSemester(group, cached = null)
     assertTrue(missing.tables.isEmpty())
     assertFalse(missing.complete)
     assertTrue(paths.isEmpty())
@@ -520,6 +525,178 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val facade: LegacyScheduleRepository,
   )
 
+  @Test
+  fun semesterSkipsMissingPreferredWeekAndReportsOnlyFirstSuccess() = runBlocking {
+    val requests = mutableListOf<Int>()
+    val bundle = semesterBundle(requests) { week -> if (week == 203) 404 else 200 }
+    val first = mutableListOf<Int?>()
+    val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+    val today = kemerovoDay(FIXED_NOW_MILLIS)
+    val result = bundle.facade.loadMissingSemester(group, null, today + 7) { table ->
+      first += table.snapshot.sourceWeekId
+    }
+    assertEquals(listOf(203, 202, 201, 204), requests)
+    assertEquals(listOf(202), first)
+    assertEquals(listOf(202, 201, 204), result.tables.map { it.snapshot.sourceWeekId })
+    assertFalse(result.complete)
+  }
+
+  @Test
+  fun semesterCancellationBetweenWeeksStopsBeforeNextRequest() = runBlocking {
+    val requests = mutableListOf<Int>()
+    val bundle = semesterBundle(requests)
+    val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+    val pending = async {
+      bundle.facade.loadMissingSemester(group, null) {
+        currentCoroutineContext().cancel()
+      }
+    }
+    assertTrue(runCatching { pending.await() }.exceptionOrNull() is CancellationException)
+    assertEquals(listOf(202), requests)
+    assertTrue(bundle.scheduleRepository.cacheStore.localCache.value.schedules.isEmpty())
+  }
+
+  @Test
+  fun semesterFailurePreservesProgressAndPropagatesTheError() = runBlocking {
+    val requests = mutableListOf<Int>()
+    val repository = semesterBundle(requests) { week ->
+      if (week == 201) 400 else 200
+    }.scheduleRepository
+    val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+    val failure = runCatching {
+      repository.loadOpenedSemester(group, null, kemerovoDay(FIXED_NOW_MILLIS)) { true }
+    }.exceptionOrNull()
+    assertEquals(400, (failure as EiosError).http?.status)
+    assertEquals(listOf(202, 201), requests)
+    val saved = repository.cacheStore.localCache.value.schedules.single()
+    assertEquals(202, saved.snapshot.sourceWeekId)
+    assertEquals(group, saved.choice)
+  }
+
+  @Test
+  fun semesterClearDuringSecondResponseRevokesProgressAndLaterRequests() = runBlocking {
+    withTimeout(5_000L) {
+      val requests = mutableListOf<Int>()
+      val started = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val repository = semesterBundle(requests) { week ->
+        if (week == 201) {
+          started.complete(Unit)
+          release.await()
+        }
+        200
+      }.scheduleRepository
+      val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+      val pending = async {
+        repository.loadOpenedSemester(group, null, kemerovoDay(FIXED_NOW_MILLIS)) { true }
+      }
+      started.await()
+      repository.cacheStore.clearMemoryCache()
+      release.complete(Unit)
+      val result = pending.await()
+      assertFalse(result.complete)
+      assertTrue(result.tables.isEmpty())
+      assertEquals(listOf(202, 201), requests)
+      assertTrue(repository.cacheStore.localCache.value.schedules.isEmpty())
+    }
+  }
+
+  @Test
+  fun semesterReloginAfterFirstWeekDiscardsPriorGeneration() = runBlocking {
+    val requests = mutableListOf<Int>()
+    val bundle = semesterBundle(requests)
+    val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+    val result = bundle.facade.loadMissingSemester(group, null) {
+      bundle.authRepository.session = testSession("student-1", "access-2")
+    }
+    assertEquals(listOf(202), requests)
+    assertFalse(result.complete)
+    assertTrue(result.tables.isEmpty())
+  }
+
+  @Test
+  fun semesterTeacherLoadsOnceAndOnlyReusesMatchingChoice() = runBlocking {
+    val requests = mutableListOf<Int>()
+    val api = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/currentDayInfo" -> request.reply(200, CURRENT_DAY_INFO)
+
+        "/api/schedule/integration/weekList" -> request.reply(200, WEEK_LIST)
+
+        "/api/schedule/integration/prepSheduleTable" -> {
+          requests += checkNotNull(request.url.parameters["prepId"]).toInt()
+          assertNull(request.url.parameters["semesterWeekId"])
+          request.reply(200, TEACHER_RESPONSE)
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val facade = createBundle(api).facade
+    val teacher = Choice(11, "Преподаватель 11", ScheduleKind.TEACHER)
+    val first = facade.loadMissingSemester(teacher, null)
+    assertTrue(first.complete)
+    val cached = first.tables.single()
+    val repeated = facade.loadMissingSemester(teacher, cached)
+    assertTrue(repeated.complete)
+    assertTrue(repeated.tables.isEmpty())
+    val other = Choice(12, "Преподаватель 12", ScheduleKind.TEACHER)
+    assertEquals(other, facade.loadMissingSemester(other, cached).tables.single().choice)
+    assertEquals(listOf(11, 12), requests)
+  }
+
+  @Test
+  fun clearAfterPersonalTablePreventsSemesterFromAdoptingNewEpoch() = runBlocking {
+    val requests = mutableListOf<Int>()
+    val bundle = semesterBundle(requests)
+    val store = bundle.scheduleRepository.cacheStore
+    var completedSemesters = 0
+    val result = bundle.facade.synchronizeSchedules(
+      cached = emptyList(),
+      stillCurrent = { true },
+      persist = { fresh, current -> store.persistSchedules(fresh, current) },
+      onTable = { store.clearMemoryCache() },
+      onSemester = { completedSemesters++ },
+    )
+    assertFalse(result.completed)
+    assertEquals(0, completedSemesters)
+    assertEquals(listOf(202), requests)
+    assertTrue(store.localCache.value.schedules.isEmpty())
+  }
+
+  private fun semesterBundle(
+    requests: MutableList<Int>,
+    status: suspend (Int) -> Int = { 200 },
+  ): TestBundle {
+    val api = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/currentGroupList" -> request.reply(
+          200,
+          """{"currentGroupList":[{"groupId":42,"groupName":"ПИ-251"}]}""",
+        )
+
+        "/api/schedule/integration/currentDayInfo" ->
+          request.reply(200, """{"currentDay":{"weekNum":2,"weekType":"чётная"}}""")
+
+        "/api/schedule/integration/weekList" -> request.reply(
+          200,
+          """{"result":[{"Id":204,"Num":4},{"Id":201,"Num":1},""" +
+            """{"Id":203,"Num":3},{"Id":202,"Num":2}]}""",
+        )
+
+        "/api/schedule/integration/getGroupSheduleTable" -> {
+          val week = checkNotNull(request.url.parameters["semesterWeekId"]).toInt()
+          requests += week
+          val code = status(week)
+          request.reply(code, if (code == 200) GROUP_RESPONSE else "{}")
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    return createBundle(api)
+  }
+
   private fun createBundle(
     api: EiosApi,
     browser: Boolean = false,
@@ -574,8 +751,16 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
       isPersonal = cacheStore::isPersonal,
       clock = clock,
     )
+    val semesterSynchronizer = SemesterSynchronizer(
+      requestGate = requestGate,
+      cacheStore = cacheStore,
+      calendarRepository = calendarRepository,
+      tableLoader = tableLoader,
+      clock = clock,
+    )
     val scheduleRepository = ScheduleRepository(
       tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
       studyRepository = studyRepository,
       calendarRepository = calendarRepository,
       cacheStore = cacheStore,

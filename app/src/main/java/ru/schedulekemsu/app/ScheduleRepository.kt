@@ -180,8 +180,12 @@ internal class ScheduleRepository(
     cached: TimeTable?,
     preferredDay: Int? = null,
     onFirstTable: suspend (TimeTable) -> Unit = {},
-  ): SemesterDownload =
-    scheduleRepository.loadMissingSemester(choice, cached, preferredDay, onFirstTable)
+  ): SemesterDownload = scheduleRepository.semesterSynchronizer.loadMissingSemester(
+    choice = choice,
+    cached = cached,
+    preferredDay = preferredDay,
+    onFirstTable = onFirstTable,
+  )
 
   suspend fun loadScheduleDirectory(
     catalog: Catalog,
