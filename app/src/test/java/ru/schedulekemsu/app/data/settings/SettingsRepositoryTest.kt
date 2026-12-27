@@ -34,9 +34,10 @@ import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AppThemeMode
@@ -251,7 +252,7 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
       assertEquals(1, storage.cacheClearCount.get())
       assertEquals(mapOf(11 to 101), settings.selectedSubgroups())
 
-      val queued = bundle.scheduleRepository.cacheStore.withStorageLock {
+      val queued = bundle.cacheStore.withStorageLock {
         val pending = async(start = CoroutineStart.UNDISPATCHED) {
           runCatching { settings.saveSelectedSubgroup(11, 202) }.exceptionOrNull()
         }
@@ -305,7 +306,7 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
     val directoryRepository: DirectoryRepository,
     val studyRepository: StudyRepository,
     val profileRepository: ProfileRepository,
-    val scheduleRepository: DomainScheduleRepository,
+    val cacheStore: ScheduleCacheStore,
     val settingsRepository: SettingsRepository,
     val facade: LegacyScheduleRepository,
   )
@@ -363,16 +364,22 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
       tableLoader = tableLoader,
       clock = clock,
     )
-    val scheduleRepository = DomainScheduleRepository(
+    val ownScheduleRepository = OwnScheduleRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
+      directoryRepository = directoryRepository,
+      requestGate = requestGate,
+      cacheStore = cacheStore,
       tableLoader = tableLoader,
       semesterSynchronizer = semesterSynchronizer,
-      studyRepository = studyRepository,
-      calendarRepository = calendarRepository,
-      cacheStore = cacheStore,
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
       clock = clock,
-      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
+    )
+    val externalScheduleRepository = ExternalScheduleRepository(
+      requestGate = requestGate,
+      cacheStore = cacheStore,
+      tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
+      clock = clock,
     )
     val settingsRepository = SettingsRepository(
       cacheStore = cacheStore,
@@ -404,7 +411,12 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
-      scheduleRepository = scheduleRepository,
+      ownScheduleRepository = ownScheduleRepository,
+      externalScheduleRepository = externalScheduleRepository,
+      cacheStore = cacheStore,
+      calendarRepository = calendarRepository,
+      tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
       studyRepository = studyRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
@@ -418,7 +430,7 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
       directoryRepository = directoryRepository,
       studyRepository = studyRepository,
       profileRepository = profileRepository,
-      scheduleRepository = scheduleRepository,
+      cacheStore = cacheStore,
       settingsRepository = settingsRepository,
       facade = facade,
     )

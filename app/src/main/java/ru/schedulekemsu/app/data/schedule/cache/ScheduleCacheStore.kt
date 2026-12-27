@@ -83,10 +83,28 @@ internal class ScheduleCacheStore(
     cacheState.value = LocalScheduleCache()
   }
 
+  /** Session preparation can discover a teacher name and role before any target is selected. */
+  fun isSessionCurrent(start: Generation): Boolean = synchronized(cacheState) {
+    val expected = start.account ?: return false
+    val current = authorizedClient.currentAccount() ?: return false
+    cacheEpoch === start.epoch &&
+      current.sessionGeneration == expected.sessionGeneration &&
+      current.login == expected.login
+  }
+
+  /** A legacy role may resolve to student without replacing the session or cache epoch. */
+  fun isScheduleCurrent(start: Generation): Boolean = synchronized(cacheState) {
+    matchesScheduleOwner(start)
+  }
+
+  private fun matchesScheduleOwner(start: Generation): Boolean {
+    val account = start.account ?: return false
+    return cacheEpoch === start.epoch && authorizedClient.isSameScheduleAccount(account)
+  }
+
   fun rememberPersonalKeys(start: Generation, choices: List<Choice>): Boolean =
     synchronized(cacheState) {
-      val account = start.account ?: return false
-      if (cacheEpoch !== start.epoch || !authorizedClient.isSameScheduleAccount(account)) {
+      if (!matchesScheduleOwner(start)) {
         return false
       }
       if (choices.isNotEmpty()) {

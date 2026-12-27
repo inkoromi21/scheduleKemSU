@@ -38,9 +38,10 @@ import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
@@ -490,10 +491,10 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
       )
       assertEquals(6, bundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).size)
 
-      // Domain ScheduleRepository resolves teacher catalog directly through DirectoryRepository.
+      // OwnScheduleRepository resolves teacher catalog directly through DirectoryRepository.
       val directTeachers = bundle.directoryRepository.catalog(Catalog.TEACHERS)
       assertEquals(listOf("Волков В. В."), directTeachers.map { it.name })
-      assertNotNull(bundle.scheduleRepository)
+      assertNotNull(bundle.ownScheduleRepository)
     }
 
   private suspend fun verifyStaleRejection(mutateMidLoad: suspend (TestBundle) -> Unit) {
@@ -534,7 +535,7 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
     val authRepository: AuthRepository,
     val directoryRepository: DirectoryRepository,
     val profileRepository: ProfileRepository,
-    val scheduleRepository: DomainScheduleRepository,
+    val ownScheduleRepository: OwnScheduleRepository,
     val facade: LegacyScheduleRepository,
   )
 
@@ -598,17 +599,24 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
       tableLoader = tableLoader,
       clock = clock,
     )
-    val scheduleRepository = DomainScheduleRepository(
+    val ownScheduleRepository = OwnScheduleRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
+      directoryRepository = directoryRepository,
+      requestGate = requestGate,
+      cacheStore = cacheStore,
       tableLoader = tableLoader,
       semesterSynchronizer = semesterSynchronizer,
-      studyRepository = studyRepository,
-      calendarRepository = calendarRepository,
-      cacheStore = cacheStore,
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
       policy = policy,
       clock = clock,
-      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
+    )
+    val externalScheduleRepository = ExternalScheduleRepository(
+      requestGate = requestGate,
+      cacheStore = cacheStore,
+      tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
+      policy = policy,
+      clock = clock,
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
@@ -638,7 +646,12 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
-      scheduleRepository = scheduleRepository,
+      ownScheduleRepository = ownScheduleRepository,
+      externalScheduleRepository = externalScheduleRepository,
+      cacheStore = cacheStore,
+      calendarRepository = calendarRepository,
+      tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
       studyRepository = studyRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
@@ -664,7 +677,7 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
       authRepository = authRepository,
       directoryRepository = directoryRepository,
       profileRepository = profileRepository,
-      scheduleRepository = scheduleRepository,
+      ownScheduleRepository = ownScheduleRepository,
       facade = facade,
     )
   }

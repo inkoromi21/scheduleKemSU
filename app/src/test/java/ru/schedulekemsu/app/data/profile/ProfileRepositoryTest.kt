@@ -48,9 +48,10 @@ import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
@@ -732,13 +733,13 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     assertEquals("Петров Пётр Петрович", loadedProfile.name)
     assertEquals(1, bundle.studyRepository.currentOwnGroups().size)
 
-    // ScheduleRepository reads OwnGroup.semesterId directly from ProfileRepository without facade.
-    val loadedTable = bundle.scheduleRepository.loadRequestedSchedule(
+    // The loader reads the current semester from StudyRepository without the facade.
+    val loadedTable = bundle.externalScheduleRepository.loadRequestedSchedule(
       choice = Choice(42, "ПИ-251", ScheduleKind.GROUP),
       knownPersonal = true,
     )
     assertEquals(101, loadedTable.snapshot.semesterId)
-    val savedTables = bundle.scheduleRepository.cacheStore.saveSchedules(listOf(loadedTable))
+    val savedTables = bundle.cacheStore.saveSchedules(listOf(loadedTable))
     assertEquals(1, savedTables.size)
 
     // Schedule save leaves cached profile and own groups intact.
@@ -749,7 +750,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     val updatedProfile = loadedProfile.copy(name = "Петров Пётр Обновлённый")
     bundle.profileRepository.saveProfile(updatedProfile)
     assertEquals(updatedProfile, bundle.profileRepository.cachedProfile())
-    val merged = bundle.scheduleRepository.cacheStore.mergeLocalSchedules(
+    val merged = bundle.cacheStore.mergeLocalSchedules(
       existing = savedTables,
       choices = { listOf(Choice(42, "ПИ-251", ScheduleKind.GROUP)) },
     )
@@ -762,7 +763,8 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     val requestGate: ScheduleRequestGate,
     val studyRepository: StudyRepository,
     val profileRepository: ProfileRepository,
-    val scheduleRepository: DomainScheduleRepository,
+    val externalScheduleRepository: ExternalScheduleRepository,
+    val cacheStore: ScheduleCacheStore,
     val facade: LegacyScheduleRepository,
   )
 
@@ -835,17 +837,24 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
       tableLoader = tableLoader,
       clock = clock,
     )
-    val scheduleRepository = DomainScheduleRepository(
+    val ownScheduleRepository = OwnScheduleRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
+      directoryRepository = directoryRepository,
+      requestGate = requestGate,
+      cacheStore = cacheStore,
       tableLoader = tableLoader,
       semesterSynchronizer = semesterSynchronizer,
-      studyRepository = studyRepository,
-      calendarRepository = calendarRepository,
-      cacheStore = cacheStore,
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
       policy = policy,
       clock = clock,
-      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
+    )
+    val externalScheduleRepository = ExternalScheduleRepository(
+      requestGate = requestGate,
+      cacheStore = cacheStore,
+      tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
+      policy = policy,
+      clock = clock,
     )
     val settingsRepository = SettingsRepository(
       cacheStore = cacheStore,
@@ -870,7 +879,12 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
-      scheduleRepository = scheduleRepository,
+      ownScheduleRepository = ownScheduleRepository,
+      externalScheduleRepository = externalScheduleRepository,
+      cacheStore = cacheStore,
+      calendarRepository = calendarRepository,
+      tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
       studyRepository = studyRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
@@ -891,7 +905,8 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
       requestGate = requestGate,
       studyRepository = studyRepository,
       profileRepository = profileRepository,
-      scheduleRepository = scheduleRepository,
+      externalScheduleRepository = externalScheduleRepository,
+      cacheStore = cacheStore,
       facade = facade,
     )
   }

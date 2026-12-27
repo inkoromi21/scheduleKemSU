@@ -10,9 +10,10 @@ import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.PhotoCodec
 import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
@@ -26,7 +27,10 @@ internal class ScheduleRepositoryTestGraph(
   val authRepository: AuthRepository,
   val calendarRepository: AcademicCalendarRepository,
   val cacheStore: ScheduleCacheStore,
-  val scheduleRepository: DomainScheduleRepository,
+  val ownScheduleRepository: OwnScheduleRepository,
+  val externalScheduleRepository: ExternalScheduleRepository,
+  val tableLoader: ScheduleTableLoader,
+  val semesterSynchronizer: SemesterSynchronizer,
   val studyRepository: StudyRepository,
   val profileRepository: ProfileRepository,
   val directoryRepository: DirectoryRepository,
@@ -104,17 +108,24 @@ internal fun scheduleRepositoryTestGraph(
     tableLoader = tableLoader,
     clock = clock,
   )
-  val domainScheduleRepository = DomainScheduleRepository(
+  val ownScheduleRepository = OwnScheduleRepository(
+    authorizedClient = authorizedClient,
+    studyRepository = studyRepository,
+    directoryRepository = directoryRepository,
+    requestGate = requestGate,
+    cacheStore = cacheStore,
     tableLoader = tableLoader,
     semesterSynchronizer = semesterSynchronizer,
-    studyRepository = studyRepository,
-    calendarRepository = calendarRepository,
-    cacheStore = cacheStore,
-    authorizedClient = authorizedClient,
-    requestGate = requestGate,
     policy = policy,
     clock = clock,
-    loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
+  )
+  val externalScheduleRepository = ExternalScheduleRepository(
+    requestGate = requestGate,
+    cacheStore = cacheStore,
+    tableLoader = tableLoader,
+    semesterSynchronizer = semesterSynchronizer,
+    policy = policy,
+    clock = clock,
   )
   val settingsRepository = SettingsRepository(
     cacheStore = cacheStore,
@@ -151,7 +162,10 @@ internal fun scheduleRepositoryTestGraph(
     authorizedClient = authorizedClient,
     requestGate = requestGate,
     authRepository = authRepository,
-    scheduleRepository = domainScheduleRepository,
+    ownScheduleRepository = ownScheduleRepository,
+    externalScheduleRepository = externalScheduleRepository,
+    tableLoader = tableLoader,
+    semesterSynchronizer = semesterSynchronizer,
     studyRepository = studyRepository,
     profileRepository = profileRepository,
     directoryRepository = directoryRepository,
@@ -184,7 +198,12 @@ internal fun scheduleRepository(
   return ScheduleRepository(
     api = graph.api,
     authRepository = graph.authRepository,
-    scheduleRepository = graph.scheduleRepository,
+    ownScheduleRepository = graph.ownScheduleRepository,
+    externalScheduleRepository = graph.externalScheduleRepository,
+    cacheStore = graph.cacheStore,
+    calendarRepository = graph.calendarRepository,
+    tableLoader = graph.tableLoader,
+    semesterSynchronizer = graph.semesterSynchronizer,
     studyRepository = graph.studyRepository,
     profileRepository = graph.profileRepository,
     directoryRepository = graph.directoryRepository,

@@ -32,8 +32,8 @@ import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.study.StudyRepository
@@ -591,14 +591,11 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
         tableLoader = tableLoader,
         clock = clock,
       )
-      val repository = ScheduleRepository(
+      val repository = ExternalScheduleRepository(
+        requestGate = requestGate,
+        cacheStore = cacheStore,
         tableLoader = tableLoader,
         semesterSynchronizer = semesterSynchronizer,
-        studyRepository = studyRepository,
-        calendarRepository = calendarRepository,
-        cacheStore = cacheStore,
-        authorizedClient = authorizedClient,
-        requestGate = requestGate,
         policy = policy,
         clock = clock,
       )
@@ -623,7 +620,7 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
       val groupChoice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
 
       // Navigating across 31 days (full month + multiple weeks) inside covered semester: 0 requests.
-      val monthRange = repository.queryRange(
+      val monthRange = ScheduleDateQuery.rangeSchedule(
         cachedGroup,
         epochDay(2026, 9, 1),
         epochDay(2026, 10, 1),
@@ -631,7 +628,7 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
       )
       assertTrue(monthRange.isFullyCovered)
       for (dayResult in monthRange.days) {
-        assertTrue(repository.isDayCovered(cachedGroup, dayResult.day, calendar))
+        assertTrue(ScheduleDateQuery.isDayCovered(cachedGroup, dayResult.day, calendar))
         assertFalse(repository.needsNetworkLoadForDay(cachedGroup, dayResult.day, calendar))
         val returned = repository.loadDayIfUncovered(
           choice = groupChoice,
@@ -649,13 +646,13 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
 
       // After TTL expires, coverage is still true, AND TTL refresh policy still triggers!
       clock.advanceBy(25.hours)
-      assertTrue(repository.isDayCovered(cachedGroup, startMonday + 7, calendar))
+      assertTrue(ScheduleDateQuery.isDayCovered(cachedGroup, startMonday + 7, calendar))
       assertTrue(repository.shouldRefreshOnOpen(cachedGroup, startMonday + 7, calendar))
       assertEquals(0, paths.size)
 
       // Day outside covered semester triggers network load via loadDayIfUncovered.
       val uncoveredDay = startMonday + 16 * 7
-      assertFalse(repository.isDayCovered(cachedGroup, uncoveredDay, calendar))
+      assertFalse(ScheduleDateQuery.isDayCovered(cachedGroup, uncoveredDay, calendar))
       assertTrue(repository.needsNetworkLoadForDay(cachedGroup, uncoveredDay, calendar))
       assertFalse(repository.shouldRefreshOnOpen(cachedGroup, uncoveredDay, calendar))
 

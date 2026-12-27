@@ -34,9 +34,10 @@ import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
@@ -743,15 +744,20 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       calendarRepository = calendarRepository,
       tableLoader = tableLoader,
     )
-    val scheduleRepository = DomainScheduleRepository(
+    val ownScheduleRepository = OwnScheduleRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
+      directoryRepository = directoryRepository,
+      requestGate = requestGate,
+      cacheStore = cacheStore,
       tableLoader = tableLoader,
       semesterSynchronizer = semesterSynchronizer,
-      studyRepository = studyRepository,
-      calendarRepository = calendarRepository,
-      cacheStore = cacheStore,
-      authorizedClient = authorizedClient,
+    )
+    val externalScheduleRepository = ExternalScheduleRepository(
       requestGate = requestGate,
-      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
+      cacheStore = cacheStore,
+      tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
     )
     val settingsRepository = SettingsRepository(
       cacheStore = cacheStore,
@@ -776,7 +782,12 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val facade = ScheduleRepository(
       api = api,
       authRepository = authRepository,
-      scheduleRepository = scheduleRepository,
+      ownScheduleRepository = ownScheduleRepository,
+      externalScheduleRepository = externalScheduleRepository,
+      cacheStore = cacheStore,
+      calendarRepository = calendarRepository,
+      tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
       studyRepository = studyRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,

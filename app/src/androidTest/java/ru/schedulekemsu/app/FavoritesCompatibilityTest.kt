@@ -31,9 +31,10 @@ import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
@@ -74,7 +75,7 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
     assertFavoritesIntact(expectedFavorites)
 
     withContext(store.accountContext) {
-      bundle.scheduleRepository.cacheStore.saveSchedules(listOf(personalTable(week = 1)))
+      bundle.cacheStore.saveSchedules(listOf(personalTable(week = 1)))
     }
     assertFavoritesIntact(expectedFavorites)
 
@@ -113,12 +114,12 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
       },
       async(Dispatchers.IO) {
         withContext(store.accountContext) {
-          bundle.scheduleRepository.cacheStore.saveSchedules(listOf(personalTable(week = 1)))
+          bundle.cacheStore.saveSchedules(listOf(personalTable(week = 1)))
         }
       },
       async(Dispatchers.IO) {
         withContext(store.accountContext) {
-          bundle.scheduleRepository.cacheStore.saveSchedules(listOf(personalTable(week = 2)))
+          bundle.cacheStore.saveSchedules(listOf(personalTable(week = 2)))
         }
       },
     )
@@ -146,7 +147,7 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
       secondBundle.profileRepository.saveProfile(
         UserProfile(role = AccountType.STUDENT, name = "Второй Аккаунт"),
       )
-      secondBundle.scheduleRepository.cacheStore.saveSchedules(listOf(personalTable(week = 1)))
+      secondBundle.cacheStore.saveSchedules(listOf(personalTable(week = 1)))
     }
     assertFalse("favorites" in readDecryptedAccountSchedules())
 
@@ -246,7 +247,7 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
     val authRepository: AuthRepository,
     val studyRepository: StudyRepository,
     val profileRepository: ProfileRepository,
-    val scheduleRepository: DomainScheduleRepository,
+    val cacheStore: ScheduleCacheStore,
     val facade: LegacyScheduleRepository,
   )
 
@@ -310,15 +311,20 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
       calendarRepository = calendarRepository,
       tableLoader = tableLoader,
     )
-    val scheduleRepository = DomainScheduleRepository(
+    val ownScheduleRepository = OwnScheduleRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
+      directoryRepository = directoryRepository,
+      requestGate = requestGate,
+      cacheStore = cacheStore,
       tableLoader = tableLoader,
       semesterSynchronizer = semesterSynchronizer,
-      studyRepository = studyRepository,
-      calendarRepository = calendarRepository,
-      cacheStore = cacheStore,
-      authorizedClient = authorizedClient,
+    )
+    val externalScheduleRepository = ExternalScheduleRepository(
       requestGate = requestGate,
-      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
+      cacheStore = cacheStore,
+      tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
     )
     val settingsRepository = SettingsRepository(
       cacheStore = cacheStore,
@@ -344,7 +350,12 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
     val facade = LegacyScheduleRepository(
       api = api,
       authRepository = authRepository,
-      scheduleRepository = scheduleRepository,
+      ownScheduleRepository = ownScheduleRepository,
+      externalScheduleRepository = externalScheduleRepository,
+      cacheStore = cacheStore,
+      calendarRepository = calendarRepository,
+      tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
       studyRepository = studyRepository,
       profileRepository = profileRepository,
       directoryRepository = directoryRepository,
@@ -361,7 +372,7 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
       authRepository = authRepository,
       studyRepository = studyRepository,
       profileRepository = profileRepository,
-      scheduleRepository = scheduleRepository,
+      cacheStore = cacheStore,
       facade = facade,
     )
   }

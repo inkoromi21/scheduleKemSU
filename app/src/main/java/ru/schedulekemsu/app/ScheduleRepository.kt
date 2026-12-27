@@ -4,9 +4,14 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
+import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
+import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
+import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AppThemeMode
@@ -14,7 +19,12 @@ import ru.schedulekemsu.app.domain.model.AppThemeMode
 internal class ScheduleRepository(
     api: EiosApi,
   private val authRepository: AuthRepository,
-  private val scheduleRepository: DomainScheduleRepository,
+  private val ownScheduleRepository: OwnScheduleRepository,
+  private val externalScheduleRepository: ExternalScheduleRepository,
+  private val cacheStore: ScheduleCacheStore,
+  private val calendarRepository: AcademicCalendarRepository,
+  private val tableLoader: ScheduleTableLoader,
+  private val semesterSynchronizer: SemesterSynchronizer,
   private val studyRepository: StudyRepository,
   private val profileRepository: ProfileRepository,
   internal val directoryRepository: DirectoryRepository,
@@ -23,7 +33,7 @@ internal class ScheduleRepository(
 ) {
     private val browser = api.browser
     val isBrowser: Boolean get() = browser
-  val supportsPerWeekDownload: Boolean get() = scheduleRepository.supportsPerWeekDownload
+  val supportsPerWeekDownload: Boolean get() = externalScheduleRepository.supportsPerWeekDownload
   val authorization = authRepository.authorization
   val account = authRepository.account
   val theme: StateFlow<AppThemeMode> = settingsRepository.theme
@@ -64,16 +74,16 @@ internal class ScheduleRepository(
     profileRepository.profileCache(stillCurrent)
 
   fun isPersonalScheduleFresh(cached: List<TimeTable>): Boolean =
-    scheduleRepository.isPersonalScheduleFresh(cached)
+    ownScheduleRepository.isPersonalScheduleFresh(cached)
 
   fun shouldRefreshPersonalSchedule(cached: List<TimeTable>, force: Boolean = false): Boolean =
-    scheduleRepository.shouldRefreshPersonalSchedule(cached, force)
+    ownScheduleRepository.shouldRefreshPersonalSchedule(cached, force)
 
   fun shouldRefreshRelatedSchedule(table: TimeTable, force: Boolean = false): Boolean =
-    scheduleRepository.shouldRefreshRelatedSchedule(table, force)
+    externalScheduleRepository.shouldRefreshRelatedSchedule(table, force)
 
   fun shouldRefreshOnOpen(table: TimeTable, day: Int, calendar: LocalAcademicCalendar): Boolean =
-    scheduleRepository.shouldRefreshOnOpen(table, day, calendar)
+    externalScheduleRepository.shouldRefreshOnOpen(table, day, calendar)
 
   suspend fun saveProfile(profile: UserProfile, stillCurrent: () -> Boolean = { true }) {
     profileRepository.saveProfile(profile, stillCurrent)
@@ -125,22 +135,22 @@ internal class ScheduleRepository(
   suspend fun mergeLocalSchedules(
     existing: List<TimeTable>,
     choices: suspend () -> List<Choice>,
-  ): List<TimeTable> = scheduleRepository.cacheStore.mergeLocalSchedules(existing, choices)
+  ): List<TimeTable> = cacheStore.mergeLocalSchedules(existing, choices)
 
   suspend fun refreshLocalSchedules(login: String, existing: List<TimeTable>): List<TimeTable> =
-    scheduleRepository.cacheStore.refreshLocalSchedules(login, existing)
+    cacheStore.refreshLocalSchedules(login, existing)
 
   suspend fun readOpenedSchedule(choice: Choice, existing: List<TimeTable>): TimeTable? =
-    scheduleRepository.cacheStore.readOpenedSchedule(choice, existing)
+    cacheStore.readOpenedSchedule(choice, existing)
 
   suspend fun saveSchedules(
     fresh: List<TimeTable>,
     stillCurrent: () -> Boolean = { true },
     canWrite: () -> Boolean = { true },
-  ): List<TimeTable> = scheduleRepository.cacheStore.saveSchedules(fresh, stillCurrent, canWrite)
+  ): List<TimeTable> = cacheStore.saveSchedules(fresh, stillCurrent, canWrite)
 
   suspend fun readLocalAcademicCalendar(): LocalAcademicCalendar =
-    scheduleRepository.calendarRepository.readLocalAcademicCalendar()
+    calendarRepository.readLocalAcademicCalendar()
 
   suspend fun refreshSchedules(
     selected: Choice?,
@@ -148,7 +158,7 @@ internal class ScheduleRepository(
     onTable: suspend (TimeTable) -> Unit = {},
     shouldContinue: () -> Boolean = { true },
   ): List<TimeTable> =
-    scheduleRepository.refreshSchedules(selected, onUnavailable, onTable, shouldContinue)
+    ownScheduleRepository.refreshSchedules(selected, onUnavailable, onTable, shouldContinue)
 
   suspend fun synchronizeSchedules(
     cached: List<TimeTable>,
@@ -157,7 +167,7 @@ internal class ScheduleRepository(
     onUnavailable: (Choice, Exception) -> Unit = { _, _ -> },
     onTable: suspend (TimeTable) -> Unit = {},
     onSemester: suspend (Choice) -> Unit = {},
-  ): ScheduleSynchronization = scheduleRepository.synchronizeSchedules(
+  ): ScheduleSynchronization = ownScheduleRepository.synchronizeSchedules(
     cached = cached,
     stillCurrent = stillCurrent,
     persist = persist,
@@ -167,20 +177,21 @@ internal class ScheduleRepository(
   )
 
   suspend fun readUniversitySchedule(choice: Choice): TimeTable? =
-    scheduleRepository.cacheStore.readUniversitySchedule(choice)
+    cacheStore.readUniversitySchedule(choice)
 
   suspend fun loadRequestedSchedule(
     choice: Choice,
     knownPersonal: Boolean,
     selectedDay: Int? = null,
-  ): TimeTable = scheduleRepository.loadRequestedSchedule(choice, knownPersonal, selectedDay)
+  ): TimeTable =
+    externalScheduleRepository.loadRequestedSchedule(choice, knownPersonal, selectedDay)
 
   suspend fun loadMissingSemester(
     choice: Choice,
     cached: TimeTable?,
     preferredDay: Int? = null,
     onFirstTable: suspend (TimeTable) -> Unit = {},
-  ): SemesterDownload = scheduleRepository.semesterSynchronizer.loadMissingSemester(
+  ): SemesterDownload = semesterSynchronizer.loadMissingSemester(
     choice = choice,
     cached = cached,
     preferredDay = preferredDay,
@@ -208,8 +219,7 @@ internal class ScheduleRepository(
       directoryRepository.catalog(catalog, faculty)
     }
 
-  suspend fun universityCalendar(): ScheduleCalendarData =
-    scheduleRepository.calendarRepository.universityCalendar()
+  suspend fun universityCalendar(): ScheduleCalendarData = calendarRepository.universityCalendar()
 
   suspend fun load(
     choice: Choice,
@@ -218,7 +228,7 @@ internal class ScheduleRepository(
     calendar: ScheduleCalendarData? = null,
     semesterWeekId: Int? = null,
     selectedDay: Int? = null,
-  ): TimeTable = scheduleRepository.tableLoader.load(
+  ): TimeTable = tableLoader.load(
     choice = choice,
     allowWeekFallback = allowWeekFallback,
     knownPersonal = personal,

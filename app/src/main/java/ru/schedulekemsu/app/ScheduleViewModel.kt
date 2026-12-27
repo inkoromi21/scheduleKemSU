@@ -30,10 +30,12 @@ import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
+import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
+import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
 import ru.schedulekemsu.app.domain.calendar.ScheduleRangeResult
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
@@ -51,7 +53,8 @@ import ru.schedulekemsu.app.ui.state.withOwnScheduleRestored
 
 internal class ScheduleViewModel(
   private val authRepository: AuthRepository,
-  private val scheduleRepository: DomainScheduleRepository,
+  private val ownScheduleRepository: OwnScheduleRepository,
+  private val externalScheduleRepository: ExternalScheduleRepository,
   private val cacheStore: ScheduleCacheStore,
   private val directoryRepository: DirectoryRepository,
   private val settingsRepository: SettingsRepository,
@@ -368,12 +371,12 @@ internal class ScheduleViewModel(
 
   fun daySchedule(day: Int = scheduleState.value.selectedDay): DayScheduleResult {
     val current = scheduleState.value
-    return scheduleRepository.queryDay(current.visibleSchedule, day, current.academicCalendar)
+    return ScheduleDateQuery.daySchedule(current.visibleSchedule, day, current.academicCalendar)
   }
 
   fun weekSchedule(day: Int = scheduleState.value.selectedDay): ScheduleRangeResult {
     val current = scheduleState.value
-    return scheduleRepository.queryWeek(current.visibleSchedule, day, current.academicCalendar)
+    return ScheduleDateQuery.weekSchedule(current.visibleSchedule, day, current.academicCalendar)
   }
 
   fun onScreenStarted() {
@@ -578,8 +581,7 @@ internal class ScheduleViewModel(
     syncToken: Any,
     userRequested: Boolean,
   ) {
-    val initialCache = cacheStore.localCache.value.schedules
-    if (!canRunPersonalSync(account, syncToken, userRequested, initialCache)) {
+    if (!canRunPersonalSync(account, syncToken, userRequested)) {
       return
     }
     val personalKey = current.schedule?.takeIf { it.snapshot.personal }?.choice?.key
@@ -619,17 +621,15 @@ internal class ScheduleViewModel(
     account: Session,
     syncToken: Any,
     userRequested: Boolean,
-    initialCache: List<TimeTable>,
   ): Boolean = isCurrentPersonalSync(syncToken) &&
     account.matchesScheduleAccount(authRepository.session) &&
     !authRepository.authorization.value.phase.waitsForUser &&
     connections.value.online &&
-    (userRequested || scheduleRepository.shouldRefreshPersonalSchedule(initialCache))
+    ownScheduleRepository.shouldRefreshPersonalSchedule(force = userRequested)
 
   private suspend fun executePersonalSync(context: PersonalSyncContext): ScheduleSynchronization =
     awaitScheduleResult(if (context.userRequested) 60_000L else 180_000L) {
-      scheduleRepository.synchronizeSchedules(
-        cached = cacheStore.localCache.value.schedules,
+      ownScheduleRepository.synchronizeSchedules(
         stillCurrent = context.stillCurrent,
         persist = { fresh, isCurrent ->
           persistSchedules(fresh) {
@@ -877,21 +877,12 @@ internal class ScheduleViewModel(
 
   private suspend fun refreshPrivateCache(account: Session? = null) {
     val session = account ?: authRepository.session ?: return
-    try {
-      cacheStore.refreshLocalPersonalCache(
-        login = session.login,
-        canPublish = {
-          !screen.value.logoutPending &&
-            !screen.value.cacheClearing &&
-            screen.value.hasSameAccount(session) &&
-            session.matchesScheduleAccount(authRepository.session) &&
-            authRepository.session?.login == session.login
-        },
-      )
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (_: Exception) {
-      // Keep the data already available in memory.
+    ownScheduleRepository.refreshCachedPersonalSchedules(session.login) {
+      !screen.value.logoutPending &&
+        !screen.value.cacheClearing &&
+        screen.value.hasSameAccount(session) &&
+        session.matchesScheduleAccount(authRepository.session) &&
+        authRepository.session?.login == session.login
     }
   }
 
@@ -1217,7 +1208,7 @@ internal class ScheduleViewModel(
       return
     }
     val target = ScheduleDayRequest(key, mondayOf(selectedDay))
-    if (scheduleRepository.isDayCovered(
+    if (ScheduleDateQuery.isDayCovered(
         current.visibleSchedule,
         selectedDay,
         current.academicCalendar,
@@ -1236,7 +1227,7 @@ internal class ScheduleViewModel(
     }
     val cachedCache = cacheStore.localCache.value
     val cached = cachedCache.scheduleFor(key)
-    if (scheduleRepository.isDayCovered(cached, selectedDay, cachedCache.calendar)) {
+    if (ScheduleDateQuery.isDayCovered(cached, selectedDay, cachedCache.calendar)) {
       screen.update {
         it.copy(
           schedule = cached,
@@ -1368,22 +1359,19 @@ internal class ScheduleViewModel(
     try {
       val timeout = if (!context.userRequested && context.missingDay == null) 180_000L else 60_000L
       val table = awaitScheduleResult(timeout) {
-        val loaded = scheduleRepository.loadRequestedSchedule(
-          context.choice,
-          context.knownPersonal,
-          context.selectedDay,
-        )
+        val loaded = externalScheduleRepository.refreshSelectedSchedule(
+          choice = context.choice,
+          knownPersonal = context.knownPersonal,
+          selectedDay = context.selectedDay,
+          stillCurrent = context.isCurrent,
+          canWrite = { !screen.value.logoutPending && !screen.value.cacheClearing },
+        ) ?: throw CancellationException("Schedule refresh revoked")
         if (context.isCurrent()) {
-          if (persistSchedules(listOf(loaded), context.isCurrent).isEmpty()) {
-            throw EiosTransientFailure()
-          }
-          if (context.isCurrent()) {
-            refreshCalendarIntoState(
-              apply = false,
-              account = context.account,
-              current = context.isCurrent,
-            )
-          }
+          refreshCalendarIntoState(
+            apply = false,
+            account = context.account,
+            current = context.isCurrent,
+          )
         }
         loaded
       }
@@ -1405,8 +1393,8 @@ internal class ScheduleViewModel(
     val cache = cacheStore.localCache.value
     val cached = cache.scheduleFor(key)
     val calendar = cache.calendar
-    val freshCovered = scheduleRepository.isDayCovered(table, context.selectedDay, calendar)
-    val cachedCovered = scheduleRepository.isDayCovered(cached, context.selectedDay, calendar)
+    val freshCovered = ScheduleDateQuery.isDayCovered(table, context.selectedDay, calendar)
+    val cachedCovered = ScheduleDateQuery.isDayCovered(cached, context.selectedDay, calendar)
     val saved = when {
       cachedCovered -> cached ?: table
       freshCovered -> table
@@ -1421,7 +1409,7 @@ internal class ScheduleViewModel(
         "slot=${context.slot} userRequested=${context.userRequested} " +
         "weekCount=${table.snapshot.weekIds.size}",
     )
-    val savedCovered = scheduleRepository.isDayCovered(saved, context.selectedDay, calendar)
+    val savedCovered = ScheduleDateQuery.isDayCovered(saved, context.selectedDay, calendar)
     screen.update {
       if (!context.isCurrent()) {
         return@update it
@@ -1492,7 +1480,8 @@ internal class ScheduleViewModel(
     ) {
       return
     }
-    if (!scheduleRepository.shouldRefreshOnOpen(table, selectedDay, current.academicCalendar)) {
+    val calendar = current.academicCalendar
+    if (!externalScheduleRepository.shouldRefreshOnOpen(table, selectedDay, calendar)) {
       return
     }
     requestScheduleRefresh(choice, selectedDay, missingDay = null, userRequested = false)
@@ -1523,7 +1512,7 @@ internal class ScheduleViewModel(
         state.openedSchedule?.key == key &&
         !hasActiveScheduleRefresh(key)
       loads.readOpeningCache(::currentVisit) {
-        val loaded = cacheStore.loadOpenedFromStorage(
+        val loaded = externalScheduleRepository.readCachedForOpen(
           choice = choice,
           stillCurrent = {
             openRequests.isOwner(key, token) &&
@@ -1559,7 +1548,7 @@ internal class ScheduleViewModel(
   }
 
   private fun warmOpenedSemester(choice: Choice, selectedDay: Int) {
-    if (!scheduleRepository.supportsPerWeekDownload) {
+    if (!externalScheduleRepository.supportsPerWeekDownload) {
       return
     }
     val current = screen.value
@@ -1598,7 +1587,7 @@ internal class ScheduleViewModel(
             screen.value.refreshableSchedule?.key == key
         }
         val semester = awaitScheduleResult(180_000L) {
-          scheduleRepository.loadOpenedSemester(choice, cached, selectedDay, stillCurrent)
+          externalScheduleRepository.loadOpenedSemester(choice, cached, selectedDay, stillCurrent)
         }
         if (!stillCurrent()) {
           return@launch

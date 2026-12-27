@@ -1,5 +1,6 @@
-package ru.schedulekemsu.app.data.schedule
+package ru.schedulekemsu.app.data.schedule.own
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheFreshness
@@ -7,7 +8,6 @@ import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosRefreshFailure
 import ru.schedulekemsu.app.EiosTransientFailure
-import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.NetworkClock
 import ru.schedulekemsu.app.NetworkOperation
 import ru.schedulekemsu.app.NetworkPolicy
@@ -15,37 +15,33 @@ import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleSynchronization
-import ru.schedulekemsu.app.SemesterDownload
 import ru.schedulekemsu.app.SystemNetworkClock
 import ru.schedulekemsu.app.TimeTable
-import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
+import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.study.StudyRepository
-import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
-import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
-import ru.schedulekemsu.app.domain.calendar.ScheduleRangeResult
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.findTeacher
 
-internal class ScheduleRepository(
+/** Coordinates personal targets and progress. The shared store owns all snapshots and keys. */
+internal class OwnScheduleRepository(
   private val authorizedClient: EiosAuthorizedClient,
   private val requestGate: ScheduleRequestGate,
-  val calendarRepository: AcademicCalendarRepository,
-  val cacheStore: ScheduleCacheStore,
+  private val cacheStore: ScheduleCacheStore,
   private val studyRepository: StudyRepository,
-  private val policy: NetworkPolicy = NetworkPolicy(),
+  policy: NetworkPolicy = NetworkPolicy(),
   private val clock: NetworkClock = SystemNetworkClock,
-  private val loadCatalog: suspend (Catalog) -> List<Choice> = { emptyList() },
-  val tableLoader: ScheduleTableLoader,
-  val semesterSynchronizer: SemesterSynchronizer,
+  private val directoryRepository: DirectoryRepository,
+  private val tableLoader: ScheduleTableLoader,
+  private val semesterSynchronizer: SemesterSynchronizer,
 ) {
   private val freshness = CacheFreshness(policy)
 
-  val supportsPerWeekDownload: Boolean
+  private val supportsPerWeekDownload: Boolean
     get() = requestGate.supportsPerWeekDownload
 
   fun isPersonalScheduleFresh(cached: List<TimeTable>): Boolean {
@@ -57,80 +53,35 @@ internal class ScheduleRepository(
     return personal.all { table -> freshness.personalSchedule(table.snapshot.receivedAt, now) }
   }
 
-  fun shouldRefreshPersonalSchedule(cached: List<TimeTable>, force: Boolean = false): Boolean {
-    if (force) {
-      return true
+  fun shouldRefreshPersonalSchedule(
+    cached: List<TimeTable> = cacheStore.localCache.value.schedules,
+    force: Boolean = false,
+  ): Boolean = force || !isPersonalScheduleFresh(cached)
+
+  /** A failed local read leaves the current snapshot visible. Cancellation propagates. */
+  suspend fun refreshCachedPersonalSchedules(login: String, canPublish: () -> Boolean) {
+    try {
+      cacheStore.refreshLocalPersonalCache(login, canPublish)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: Exception) {
+      // The next successful read or synchronization will replace the old snapshot.
     }
-    val personal = cached.filter { table -> table.snapshot.personal }
-    return personal.isEmpty() || !isPersonalScheduleFresh(personal)
   }
 
-  fun shouldRefreshRelatedSchedule(table: TimeTable, force: Boolean = false): Boolean =
-    freshness.shouldRefresh(
-      force = force,
-      hasRequiredData = table.snapshot.receivedAt != null,
-      lastSuccess = table.snapshot.receivedAt,
-      now = clock.epochMillis(),
-      ttl = policy.relatedScheduleSyncInterval,
-    )
-
-  fun queryDay(table: TimeTable?, day: Int, calendar: LocalAcademicCalendar): DayScheduleResult =
-    ScheduleDateQuery.daySchedule(table, day, calendar)
-
-  fun queryWeek(
-    table: TimeTable?,
-    day: Int,
-    calendar: LocalAcademicCalendar,
-  ): ScheduleRangeResult = ScheduleDateQuery.weekSchedule(table, day, calendar)
-
-  fun queryRange(
-    table: TimeTable?,
-    fromDay: Int,
-    toDay: Int,
-    calendar: LocalAcademicCalendar,
-  ): ScheduleRangeResult = ScheduleDateQuery.rangeSchedule(table, fromDay, toDay, calendar)
-
-  fun isDayCovered(table: TimeTable?, day: Int, calendar: LocalAcademicCalendar): Boolean =
-    ScheduleDateQuery.isDayCovered(table, day, calendar)
-
-  fun needsNetworkLoadForDay(
-    table: TimeTable?,
-    day: Int,
-    calendar: LocalAcademicCalendar,
-  ): Boolean = !isDayCovered(table, day, calendar)
-
-  suspend fun loadDayIfUncovered(
-    choice: Choice,
-    cached: TimeTable?,
-    knownPersonal: Boolean,
-    day: Int,
-    calendar: LocalAcademicCalendar,
-  ): TimeTable {
-    if (cached != null && isDayCovered(cached, day, calendar)) {
-      return cached
-    }
-    return loadRequestedSchedule(
-      choice = choice,
-      knownPersonal = knownPersonal,
-      selectedDay = day,
-    )
-  }
-
-  // Missing days belong to the DAY slot. A silent TTL refresh has no manual
-  // indicator, so starting it too would let the screen request the same day.
-  fun shouldRefreshOnOpen(table: TimeTable, day: Int, calendar: LocalAcademicCalendar): Boolean =
-    !table.snapshot.personal &&
-      isDayCovered(table, day, calendar) &&
-      shouldRefreshRelatedSchedule(table)
-
+  /** Fetch own choices first, then a distinct selection. Only own keys become personal. */
   suspend fun refreshSchedules(
     selected: Choice?,
     onUnavailable: (Choice, Exception) -> Unit = { _, _ -> },
     onTable: suspend (TimeTable) -> Unit = {},
     shouldContinue: () -> Boolean = { true },
   ): List<TimeTable> = requestGate.withBatch {
+    val beforeRestore = cacheStore.capture()
     authorizedClient.ensureSessionReady()
     val start = cacheStore.capture()
+    if (!cacheStore.isSessionCurrent(beforeRestore) || !shouldContinue()) {
+      return@withBatch emptyList()
+    }
     val previous = start.account ?: return@withBatch emptyList()
     if (!supportsPerWeekDownload) {
       return@withBatch refreshSingleWeekSchedule(start, onTable, shouldContinue)
@@ -141,7 +92,7 @@ internal class ScheduleRepository(
       emptyList()
     }
     val current = authorizedClient.currentAccount() ?: return@withBatch emptyList()
-    if (!previous.matchesScheduleAccount(current)) {
+    if (!previous.matchesScheduleAccount(current) || !cacheStore.isScheduleCurrent(start)) {
       return@withBatch emptyList()
     }
     // Legacy sessions may have valid tokens but no saved profile or password.
@@ -150,8 +101,12 @@ internal class ScheduleRepository(
     } else {
       current
     }
-    val own = resolveOwnChoices(account, groups)
-    // A catalog request may have renewed the session and received a different profile.
+    val teachers = if (account.role == AccountType.TEACHER && account.teacherName != null) {
+      directoryRepository.catalog(Catalog.TEACHERS)
+    } else {
+      emptyList()
+    }
+    val own = resolveOwnChoices(account, groups, teachers)
     val browsed = selected?.takeIf { choice ->
       account.role == AccountType.STUDENT &&
         (choice.kind == ScheduleKind.GROUP || choice.kind == ScheduleKind.TEACHER)
@@ -164,24 +119,31 @@ internal class ScheduleRepository(
       choices = (own + listOfNotNull(browsed)).distinctBy(Choice::key),
       onUnavailable = onUnavailable,
       onTable = onTable,
-      shouldContinue = shouldContinue,
+      shouldContinue = { shouldContinue() && cacheStore.isScheduleCurrent(start) },
     )
   }
 
+  /**
+   * Persist each accepted table before reporting progress. A missing week leaves partial coverage.
+   * The caller can revoke publication for manual work, logout or cancellation.
+   */
   suspend fun synchronizeSchedules(
-    cached: List<TimeTable>,
+    cached: List<TimeTable> = cacheStore.localCache.value.schedules,
     stillCurrent: () -> Boolean,
     persist: suspend (List<TimeTable>, () -> Boolean) -> List<TimeTable>,
     onUnavailable: (Choice, Exception) -> Unit = { _, _ -> },
     onTable: suspend (TimeTable) -> Unit = {},
     onSemester: suspend (Choice) -> Unit = {},
   ): ScheduleSynchronization {
+    val owner = cacheStore.capture()
     val received = mutableSetOf<Pair<ScheduleKind, Int>>()
     val unavailable = mutableSetOf<Pair<ScheduleKind, Int>>()
     var known = cached
     // OWN may refine the role or invalidate a prior semester before the first table arrives.
     var firstOwner: ScheduleCacheStore.Generation? = null
-    fun ownsSemester() = stillCurrent() && firstOwner?.let(cacheStore::isCalendarCurrent) != false
+    fun ownsSemester() = stillCurrent() &&
+      cacheStore.isSessionCurrent(owner) &&
+      firstOwner?.let(cacheStore::isCalendarCurrent) != false
     refreshSchedules(
       selected = null,
       shouldContinue = ::ownsSemester,
@@ -250,32 +212,6 @@ internal class ScheduleRepository(
     )
   }
 
-  suspend fun loadRequestedSchedule(
-    choice: Choice,
-    knownPersonal: Boolean,
-    selectedDay: Int? = null,
-  ): TimeTable = requestGate.withBatch {
-    tableLoader.load(
-      choice = choice,
-      knownPersonal = knownPersonal,
-      selectedDay = selectedDay,
-    )
-  }
-
-  /** Leave successful batch persistence to the visit owner, outside its network timeout. */
-  suspend fun loadOpenedSemester(
-    choice: Choice,
-    cached: TimeTable?,
-    preferredDay: Int,
-    stillCurrent: () -> Boolean,
-  ): SemesterDownload = semesterSynchronizer.loadMissingSemester(
-    choice = choice,
-    cached = cached,
-    preferredDay = preferredDay,
-    stillCurrent = stillCurrent,
-    onPartialFailure = { tables, allowed -> cacheStore.persistSchedules(tables, allowed) },
-  )
-
   private suspend fun refreshSingleWeekSchedule(
     start: ScheduleCacheStore.Generation,
     onTable: suspend (TimeTable) -> Unit,
@@ -299,14 +235,15 @@ internal class ScheduleRepository(
     return listOf(table)
   }
 
-  private suspend fun resolveOwnChoices(
+  private fun resolveOwnChoices(
     account: AccountIdentity,
     groups: List<Choice>,
+    teachers: List<Choice>,
   ): List<Choice> = when (account.role) {
     AccountType.STUDENT -> groups
 
     AccountType.TEACHER -> account.teacherName?.let { name ->
-      listOfNotNull(loadCatalog(Catalog.TEACHERS).findTeacher(name))
+      listOfNotNull(teachers.findTeacher(name))
     }.orEmpty()
 
     null -> emptyList()
@@ -332,12 +269,12 @@ internal class ScheduleRepository(
       } catch (error: EiosRefreshFailure) {
         throw error
       } catch (error: EiosTransientFailure) {
-        if (authorizedClient.isSameAccount(account)) {
+        if (shouldContinue() && authorizedClient.isSameAccount(account)) {
           onUnavailable(choice, error)
         }
         continue
       }
-      if (!authorizedClient.isSameAccount(account)) {
+      if (!shouldContinue() || !authorizedClient.isSameAccount(account)) {
         break
       }
       onTable(table)

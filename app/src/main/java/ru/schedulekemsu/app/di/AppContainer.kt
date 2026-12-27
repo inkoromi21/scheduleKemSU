@@ -38,9 +38,10 @@ import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.PhotoCodec
 import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.ScheduleRepository as DomainScheduleRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
+import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.AppearanceSettings
 import ru.schedulekemsu.app.data.settings.AppearanceStore
@@ -110,7 +111,10 @@ internal class AppContainer internal constructor(
   )
   val studyRepository: StudyRepository
   val profileRepository: ProfileRepository
-  val scheduleRepository: DomainScheduleRepository
+  val ownScheduleRepository: OwnScheduleRepository
+  val externalScheduleRepository: ExternalScheduleRepository
+  private val tableLoader: ScheduleTableLoader
+  private val semesterSynchronizer: SemesterSynchronizer
 
   init {
     studyRepository = StudyRepository(
@@ -130,7 +134,7 @@ internal class AppContainer internal constructor(
       photoCodec = photoCodec,
       verboseDiagnostics = verboseDiagnostics,
     )
-    val tableLoader = ScheduleTableLoader(
+    tableLoader = ScheduleTableLoader(
       authorizedClient = authorizedClient,
       requestGate = requestGate,
       calendarRepository = calendarRepository,
@@ -139,24 +143,31 @@ internal class AppContainer internal constructor(
       clock = clock,
       diagnosticLog = diagnosticLog,
     )
-    val semesterSynchronizer = SemesterSynchronizer(
+    semesterSynchronizer = SemesterSynchronizer(
       requestGate = requestGate,
       cacheStore = cacheStore,
       calendarRepository = calendarRepository,
       tableLoader = tableLoader,
       clock = clock,
     )
-    scheduleRepository = DomainScheduleRepository(
+    ownScheduleRepository = OwnScheduleRepository(
+      authorizedClient = authorizedClient,
+      studyRepository = studyRepository,
+      directoryRepository = directoryRepository,
+      requestGate = requestGate,
+      cacheStore = cacheStore,
       tableLoader = tableLoader,
       semesterSynchronizer = semesterSynchronizer,
-      studyRepository = studyRepository,
-      calendarRepository = calendarRepository,
-      cacheStore = cacheStore,
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
       policy = policy,
       clock = clock,
-      loadCatalog = { catalog -> directoryRepository.catalog(catalog) },
+    )
+    externalScheduleRepository = ExternalScheduleRepository(
+      requestGate = requestGate,
+      cacheStore = cacheStore,
+      tableLoader = tableLoader,
+      semesterSynchronizer = semesterSynchronizer,
+      policy = policy,
+      clock = clock,
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
@@ -194,7 +205,12 @@ internal class AppContainer internal constructor(
   val legacyRepository = ScheduleRepository(
     api = api,
     authRepository = authRepository,
-    scheduleRepository = scheduleRepository,
+    ownScheduleRepository = ownScheduleRepository,
+    externalScheduleRepository = externalScheduleRepository,
+    cacheStore = cacheStore,
+    calendarRepository = calendarRepository,
+    tableLoader = tableLoader,
+    semesterSynchronizer = semesterSynchronizer,
     studyRepository = studyRepository,
     profileRepository = profileRepository,
     directoryRepository = directoryRepository,
@@ -330,7 +346,8 @@ internal class AppContainer internal constructor(
         ScheduleViewModel(
           cacheStore = cacheStore,
           authRepository = authRepository,
-          scheduleRepository = scheduleRepository,
+          ownScheduleRepository = ownScheduleRepository,
+          externalScheduleRepository = externalScheduleRepository,
           directoryRepository = directoryRepository,
           settingsRepository = settingsRepository,
           localSessionRestorer = localSessionRestorer,
@@ -343,7 +360,8 @@ internal class AppContainer internal constructor(
         ScheduleViewModel(
           cacheStore = cacheStore,
           authRepository = authRepository,
-          scheduleRepository = scheduleRepository,
+          ownScheduleRepository = ownScheduleRepository,
+          externalScheduleRepository = externalScheduleRepository,
           directoryRepository = directoryRepository,
           settingsRepository = settingsRepository,
           localSessionRestorer = localSessionRestorer,
