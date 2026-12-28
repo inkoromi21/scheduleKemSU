@@ -4,6 +4,7 @@ import android.app.job.JobScheduler
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import kotlin.coroutines.CoroutineContext
@@ -21,6 +22,7 @@ import ru.schedulekemsu.app.NetworkClock
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.PreferencesLimitStore
+import ru.schedulekemsu.app.ScheduleNavigationTarget
 import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.SystemNetworkClock
@@ -49,8 +51,10 @@ import ru.schedulekemsu.app.data.settings.LocalDataSettingsStorage
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.data.study.StudyRepository
+import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleViewModel
 import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
@@ -352,6 +356,24 @@ internal class AppContainer internal constructor(
           scope,
         )
       } as T
+    }
+  }
+
+  fun externalScheduleViewModelFactory(
+    target: ScheduleNavigationTarget,
+    account: AccountIdentity,
+    savedState: SavedStateHandle,
+  ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+      require(modelClass == ExternalScheduleViewModel::class.java)
+      return ExternalScheduleViewModel(
+        target, account, savedState, scheduleOperations, authRepository, externalScheduleRepository,
+        cacheStore, directoryRepository, settingsRepository, networkStatus, {
+          accountStorageContext
+        },
+        diagnosticLog, viewModelScopeFactory?.invoke(),
+      ) as T
     }
   }
 

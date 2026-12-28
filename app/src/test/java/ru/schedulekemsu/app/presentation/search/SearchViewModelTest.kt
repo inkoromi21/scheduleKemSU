@@ -1,5 +1,6 @@
 package ru.schedulekemsu.app.presentation.search
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import java.util.concurrent.atomic.AtomicInteger
@@ -27,15 +28,18 @@ import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.FakeNetworkClock
+import ru.schedulekemsu.app.GroupDestination
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.ScheduleRoute
 import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.kemerovoDay
+import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
@@ -443,15 +447,19 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         assertEquals("ПИ-251", closedSearch.query)
         assertEquals(ScheduleSearchCategory.GROUPS, closedSearch.category)
 
-        // UI bridge forwards chosen schedule to ScheduleViewModel without VM-to-VM coupling.
-        scheduleViewModel.openScheduleFromSearch(groupChoice, day)
-        val opened = withTimeout(5_000L) {
-          scheduleViewModel.scheduleState.first { state -> state.openedSchedule?.id == 42 }
-        }
+        val route = ScheduleRoute.forScheduleChoice(groupChoice, day, 1L) as GroupDestination
+        val factory = container.externalScheduleViewModelFactory(
+          checkNotNull(route.toScheduleTarget()),
+          checkNotNull(container.authRepository.currentAccount()),
+          SavedStateHandle(),
+        )
+        val external = ViewModelProvider(store, factory)[ExternalScheduleViewModel::class.java]
+        external.activate()
+        val opened = withTimeout(5_000L) { external.uiState.first { it.active }.schedule }
         assertEquals(groupChoice, opened.openedSchedule)
 
         // Returning to OwnRoute restores own schedule cleanly without hand-rolled stack.
-        scheduleViewModel.returnToOwnSchedule()
+        external.cover(search = false)
         val closed = withTimeout(5_000L) {
           scheduleViewModel.scheduleState.first { state -> state.openedSchedule == null }
         }

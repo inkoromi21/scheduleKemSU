@@ -657,7 +657,6 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
         externalScheduleRepository = repository,
         online = { true },
         accountStorageContextProvider = { EmptyCoroutineContext },
-        restoreSessionForRefresh = { _, _ -> error("Unexpected recovery") },
         retryInitialSchedule = { error("Unexpected initial synchronization") },
         warmOpenedSemester = { _, _ -> error("Unexpected warmup") },
         refreshCalendar = { _, current -> graph.cacheStore.refreshLocalCalendar(current) },

@@ -33,23 +33,17 @@ import ru.schedulekemsu.app.presentation.schedule.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
-import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
-import ru.schedulekemsu.app.presentation.schedule.loading.readOpeningCache
-import ru.schedulekemsu.app.presentation.schedule.operation.ManualScheduleAction
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleAdmission
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
-import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleWork
-import ru.schedulekemsu.app.presentation.schedule.withOpenedSchedule
-import ru.schedulekemsu.app.presentation.schedule.withOwnScheduleRestored
 import ru.schedulekemsu.app.presentation.schedule.withRefreshWarning
 
 internal class ScheduleViewModel(
   private val scheduleOperations: ScheduleOperations,
   private val authRepository: AuthRepository,
   private val ownScheduleRepository: OwnScheduleRepository,
-  private val externalScheduleRepository: ExternalScheduleRepository,
+  externalScheduleRepository: ExternalScheduleRepository,
   private val cacheStore: ScheduleCacheStore,
   directoryRepository: DirectoryRepository,
   private val settingsRepository: SettingsRepository,
@@ -79,8 +73,7 @@ internal class ScheduleViewModel(
   }.stateIn(viewModelScope, SharingStarted.Eagerly, screen.value)
 
   private val loads = ScheduleLoadState(screen, scheduleOperations)
-  private var nextVisitId = 0L
-  private var warmedVisitId: Long? = null
+  private var externalVisible = false
   private val started = MutableStateFlow(false)
   private val screenStarted get() = started.value
   private val connections = networkStatus.connections
@@ -99,9 +92,7 @@ internal class ScheduleViewModel(
     externalScheduleRepository = externalScheduleRepository,
     online = { connections.value.online },
     accountStorageContextProvider = accountStorageContextProvider,
-    restoreSessionForRefresh = ::restoreSessionForRefresh,
     retryInitialSchedule = ::retryInitialSchedule,
-    warmOpenedSemester = ::warmOpenedSemester,
     refreshCalendar = { account, current ->
       refreshCalendarIntoState(apply = false, account = account, current = current)
     },
@@ -187,7 +178,6 @@ internal class ScheduleViewModel(
     (waiting || loads.destination()?.let(scheduleOperations::awaits) == true)
 
   private fun resetScreen(access: ScheduleAdmission) {
-    warmedVisitId = null
     val current = screen.value
     val clearing = access == ScheduleAdmission.Clearing
     screen.value = ScheduleUiState(
@@ -202,7 +192,6 @@ internal class ScheduleViewModel(
   }
 
   private fun installAccount(account: AccountIdentity) {
-    warmedVisitId = null
     val snapshot = cacheStore.localCache.value
     val cache = snapshot.takeIf { it.owner?.matchesScheduleAccount(account) == true }
     screen.update { current ->
@@ -250,10 +239,8 @@ internal class ScheduleViewModel(
 
   fun selectDay(day: Int) {
     if (screen.value.selectedDay == day) return
-    val opening = screen.value.openedSchedule?.takeIf { it.key in screen.value.openingSchedules }
     cancelScheduleLoadingOperations()
     screen.update { current -> current.withSelectedDay(day) }
-    if (opening != null) readOpenedSchedule(opening)
   }
 
   fun onScreenStarted() {
@@ -302,7 +289,6 @@ internal class ScheduleViewModel(
           synced.observedWeeks.isNotEmpty()
         ) {
           val sameView = latest.selectedDay == origin.selectedDay &&
-            latest.scheduleVisit == origin.scheduleVisit &&
             latest.refreshableSchedule?.key == origin.refreshableSchedule?.key
           if (!screenStarted || sameView) {
             applySavedSchedules()
@@ -347,7 +333,6 @@ internal class ScheduleViewModel(
     scheduleOperations.active(loads.owner).any { it.target?.key == key }
 
   private fun cancelScheduleLoadingOperations() {
-    warmedVisitId = null
     loads.cancelVisible()
   }
 
@@ -598,22 +583,15 @@ internal class ScheduleViewModel(
     }
     if (context.userRequested &&
       recoveryRequired &&
-      restoreSessionForRefresh(null, screen.value.selectedDay)
+      dayActions.restoreSessionForRefresh(null, screen.value.selectedDay)
     ) {
       return
     }
     networkTriggers.onScheduleSynchronized()
   }
 
-  private fun publishSemesterCoverage(
-    choice: Choice,
-    token: Any? = null,
-    account: AccountIdentity? = null,
-    visit: ScheduleVisit? = null,
-  ) {
-    if (token != null &&
-      (!isCurrentPersonalSync(token) || !scheduleOperations.syncCanPublish(choice.key))
-    ) {
+  private fun publishSemesterCoverage(choice: Choice, token: Any, account: AccountIdentity,) {
+    if (!isCurrentPersonalSync(token) || !scheduleOperations.syncCanPublish(choice.key)) {
       return
     }
     val downloaded = cacheStore.localCache.value.scheduleFor(choice.key) ?: return
@@ -621,8 +599,7 @@ internal class ScheduleViewModel(
     screen.update {
       if (it.logoutPending ||
         it.cacheClearing ||
-        (account != null && !it.hasSameAccount(account)) ||
-        (visit != null && it.scheduleVisit?.id != visit.id) ||
+        !it.hasSameAccount(account) ||
         active
       ) {
         return@update it
@@ -633,8 +610,6 @@ internal class ScheduleViewModel(
 
         shown.snapshot.periodKey == downloaded.snapshot.periodKey ->
           shown.withMissingWeeksFrom(downloaded)
-
-        it.openedSchedule?.key == choice.key -> downloaded
 
         else -> shown
       }
@@ -744,22 +719,13 @@ internal class ScheduleViewModel(
     ) {
       return
     }
-    if (!restoreSessionForRefresh(null, screen.value.selectedDay)) {
+    if (!dayActions.restoreSessionForRefresh(null, screen.value.selectedDay)) {
       synchronizeInBackground(userRequested = true)
     }
   }
 
   fun cancelPendingRefresh() {
     scheduleOperations.discard(loads.owner)
-  }
-
-  private fun restoreSessionForRefresh(slot: ScheduleRefreshSlot?, day: Int): Boolean {
-    if (!authRepository.authorization.value.phase.waitsForUser) return false
-    val destination = loads.destination() ?: return true
-    if (dayActions.canRefreshSchedule(screen.value)) {
-      scheduleOperations.defer(ManualScheduleAction(destination, slot, day))
-    }
-    return true
   }
 
   private fun onSessionRecovered() {
@@ -772,7 +738,7 @@ internal class ScheduleViewModel(
     val destination = loads.destination() ?: return
     val action = scheduleOperations.take(destination)
     if (action == null) {
-      synchronizeInBackground()
+      if (!externalVisible) synchronizeInBackground()
       return
     }
     if (!dayActions.canRefreshSchedule(screen.value)) return
@@ -806,155 +772,8 @@ internal class ScheduleViewModel(
     screen.update { it.withNavigationSection(section) }
   }
 
-  fun allocateVisitId(): Long = ++nextVisitId
-
-  fun returnToOwnSchedule() {
-    if (screen.value.openedSchedule == null) {
-      return
-    }
-    cancelScheduleLoadingOperations()
-    val cachedSchedules = cacheStore.localCache.value.schedules
-    screen.update { it.withOwnScheduleRestored(cachedSchedules) }
-  }
-
-  fun syncScheduleDestination(choice: Choice, day: Int?, visitId: Long) {
-    val current = screen.value
-    if (!current.hasSession || current.cacheClearing || current.logoutPending) {
-      return
-    }
-    if (choice.kind != ScheduleKind.TEACHER && choice.kind != ScheduleKind.GROUP) {
-      return
-    }
-    if (current.section != ScheduleSection.OWN) {
-      updateSection(ScheduleSection.OWN)
-    }
-    val latest = screen.value
-    val effectiveVisitId = if (visitId > 0L) visitId else allocateVisitId()
-    nextVisitId = maxOf(nextVisitId, effectiveVisitId)
-    if (latest.openedSchedule?.key == choice.key && latest.scheduleVisit?.id == effectiveVisitId) {
-      return
-    }
-    cancelScheduleLoadingOperations()
-    val visit = ScheduleVisit(effectiveVisitId, day ?: latest.selectedDay)
-    val cached = cacheStore.localCache.value.schedules
-    val snapshot = (latest.saved + cached).firstOrNull { it.choice.key == choice.key }
-    screen.update { it.withOpenedSchedule(choice, snapshot, visit) }
-    readOpenedSchedule(choice)
-  }
-
-  fun updateScheduleVisitDay(visitId: Long, day: Int) {
-    if (screen.value.scheduleVisit?.id == visitId) selectDay(day)
-  }
-
-  fun openScheduleFromSearch(choice: Choice, day: Int) {
-    if (screen.value.section != ScheduleSection.OWN) {
-      return
-    }
-    syncScheduleDestination(choice, day, allocateVisitId())
-  }
-
-  private fun isOpening(key: Pair<ScheduleKind, Int>): Boolean =
-    scheduleOperations.active(loads.owner).any {
-      (it.task == ScheduleTask.OPEN || it.task == ScheduleTask.WARM) && it.destination?.key == key
-    }
-
-  private fun readOpenedSchedule(choice: Choice) {
-    val key = choice.key
-    if (isOpening(key) || hasActiveScheduleRefresh(key)) {
-      return
-    }
-    val account = authRepository.currentAccount() ?: return
-    val current = screen.value
-    if (!current.hasSameAccount(account) || current.openedSchedule?.key != key) {
-      return
-    }
-    val token = Any()
-    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
-      var shared: TimeTable? = null
-      fun currentVisit(state: ScheduleUiState) =
-        scheduleOperations.owns(loads.owner, ScheduleTask.OPEN, token, loads.destination(state)) &&
-          state.openedSchedule?.key == key && !hasActiveScheduleRefresh(key)
-      screen.readOpeningCache(::currentVisit) {
-        val loaded = externalScheduleRepository.readCachedForOpen(
-          choice = choice,
-          stillCurrent = { currentVisit(screen.value) },
-        ) ?: return@readOpeningCache
-        shared = loaded
-        screen.update {
-          if (!currentVisit(it)) {
-            it
-          } else {
-            it.copy(
-              schedule = loaded,
-              saved = (listOf(loaded) + it.saved).distinctBy { table -> table.choice.key },
-            )
-          }
-        }
-      }
-      if (!currentVisit(screen.value)) {
-        return@launch
-      }
-      val table = shared ?: screen.value.visibleSchedule?.takeIf { it.choice.key == key }
-      dayActions.refreshOpenedIfStale(
-        choice,
-        table,
-        screen.value.scheduleVisit?.selectedDay ?: kemerovoDay()
-      )
-    }
-    loads.startOpening(key, token, job)
-  }
-
-  private fun warmOpenedSemester(choice: Choice, selectedDay: Int) {
-    if (!externalScheduleRepository.supportsPerWeekDownload) {
-      return
-    }
-    val current = screen.value
-    val visit = current.scheduleVisit ?: return
-    val key = choice.key
-    if (warmedVisitId == visit.id ||
-      isOpening(key) ||
-      hasActiveScheduleRefresh(key) ||
-      !connections.value.online ||
-      authRepository.authorization.value.phase.waitsForUser ||
-      !current.hasSameAccount(authRepository.currentAccount())
-    ) {
-      return
-    }
-    val account = authRepository.currentAccount() ?: return
-    warmedVisitId = visit.id
-    val token = Any()
-    val destination = loads.destination() ?: return
-    val job = viewModelScope.launch(
-      NetworkWork(NetworkPriority.PREFETCH) + accountStorageContextProvider(),
-      start = CoroutineStart.LAZY,
-    ) {
-      try {
-        val start = cacheStore.capture()
-        val cached = cacheStore.localCache.value.scheduleFor(key)
-        val stillCurrent = {
-          cacheStore.isCalendarCurrent(start) &&
-            scheduleOperations.owns(loads.owner, ScheduleTask.WARM, token, loads.destination()) &&
-            !hasActiveScheduleRefresh(key)
-        }
-        val semester = awaitScheduleResult(180_000L) {
-          externalScheduleRepository.loadOpenedSemester(choice, cached, selectedDay, stillCurrent)
-        }
-        if (!stillCurrent()) {
-          return@launch
-        }
-        persistSchedules(semester.tables, stillCurrent)
-        if (stillCurrent()) {
-          publishSemesterCoverage(choice, account = account, visit = visit)
-        }
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (_: EiosRecoveryCodeRequired) {
-        // Recovery starts on a manual schedule refresh.
-      } catch (_: Exception) {
-        // A missing date can still be requested directly.
-      }
-    }
-    val work = ScheduleWork(loads.owner, ScheduleTask.WARM, account, destination)
-    scheduleOperations.start(work, token, job)
+  fun setExternalVisible(visible: Boolean) {
+    externalVisible = visible
+    if (visible) cancelScheduleLoadingOperations()
   }
 }

@@ -14,10 +14,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
-import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.presentation.session.AppUiState
@@ -69,18 +67,8 @@ class MainActivity : ComponentActivity() {
           profileModel.onProfileScreenVisible(false)
         }
       }
-      LaunchedEffect(shell, model, authModel) {
-        launch {
-          shell.recoveryRequests.collect { authModel.startRecovery() }
-        }
-        launch {
-          authModel.recoveryNotices.collect { notice ->
-            if (model.scheduleState.value.section == ScheduleSection.OWN) {
-              shell.showRecoveryNotice(notice)
-              model.showRecoveryNotice(notice)
-            }
-          }
-        }
+      LaunchedEffect(shell, authModel) {
+        shell.recoveryRequests.collect { authModel.startRecovery() }
       }
       ScheduleAppTheme(theme, hasHeader = showSchedule) {
         SideEffect {
@@ -101,6 +89,9 @@ class MainActivity : ComponentActivity() {
                 settingsModel,
                 controller,
                 account,
+                externalFactory = appContainer::externalScheduleViewModelFactory,
+                notices = authModel.recoveryNotices,
+                onNotice = shell::showRecoveryNotice,
                 onLogout = shell::logout,
               )
             }

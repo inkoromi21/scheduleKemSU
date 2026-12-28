@@ -8,7 +8,6 @@ import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.schedule.withOpenedSchedule
-import ru.schedulekemsu.app.presentation.schedule.withOwnScheduleRestored
 
 internal class ScheduleVisitStateTest {
   private fun table(id: Int, personal: Boolean = false) = TimeTable(
@@ -37,7 +36,8 @@ internal class ScheduleVisitStateTest {
       message = "ошибка",
     )
 
-    val ownState = state.withOwnScheduleRestored(listOf(own, other))
+    val ownState = ScheduleUiState(hasSession = true).withSavedSchedules(state.saved)
+    assertEquals(other, state.visibleSchedule)
 
     assertEquals(own, ownState.schedule)
     assertNull(ownState.openedSchedule)
@@ -56,7 +56,8 @@ internal class ScheduleVisitStateTest {
       scheduleVisit = ScheduleVisit(2, 20_803),
     )
 
-    val ownState = state.withOwnScheduleRestored(listOf(own, group))
+    val ownState = ScheduleUiState(hasSession = true).withSavedSchedules(listOf(own, group))
+    assertEquals(group, state.visibleSchedule)
 
     assertNull(ownState.openedSchedule)
     assertNull(ownState.scheduleVisit)

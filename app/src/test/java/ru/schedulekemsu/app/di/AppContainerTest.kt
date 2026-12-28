@@ -163,7 +163,7 @@ internal class AppContainerTest : EiosApiTestSupport() {
         assertSame(container.ownScheduleRepository, viewModel.dependency("ownScheduleRepository"))
         assertSame(
           container.externalScheduleRepository,
-          viewModel.dependency("externalScheduleRepository"),
+          viewModel.dayActions.dependency("externalScheduleRepository"),
         )
         assertSame(container.cacheStore, viewModel.dependency("cacheStore"))
         assertSame(

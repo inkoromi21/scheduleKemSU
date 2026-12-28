@@ -151,7 +151,10 @@ internal fun ScheduleDestinationScreen(
   }
   var handledReturnToToday by remember { mutableIntStateOf(0) }
   var restoringDay by remember(isActive) {
-    mutableStateOf(isActive && state.selectedDay != savedDay && returnToTodayTrigger == 0)
+    mutableStateOf(
+      state.scheduleVisit == null && isActive && state.selectedDay != savedDay &&
+        returnToTodayTrigger == 0,
+    )
   }
   val selectedDay = if (isActive && !restoringDay) state.selectedDay else savedDay
 

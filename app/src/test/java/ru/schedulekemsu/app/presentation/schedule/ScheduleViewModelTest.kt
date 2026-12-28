@@ -40,7 +40,6 @@ import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.ScheduleNavigationRequest
 import ru.schedulekemsu.app.ScheduleSnapshot
 import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
@@ -57,6 +56,18 @@ import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.CURRENT_DAY_INFO
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.FIXED_NOW_MILLIS
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.GROUP_CHOICE
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.GROUP_RESPONSE
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.OWN_GROUPS
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.STUDENT_PROFILE
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.STUDENT_TOKENS
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.WEEK_LIST
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.coveredSemesterMatrix
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.createContainer
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.studentSession
+import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.testCoordinator
 import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
@@ -763,93 +774,6 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun navHostDestinationSyncAvoidsDuplicateLoadsAndParticipantEmitsNavigationRequest() =
-    runBlocking {
-      val groupRequests = AtomicInteger(0)
-      val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-      val api = testApi(coordinator = testCoordinator(clock)) { req ->
-        when (req.url.encodedPath) {
-          "/api/schedule/integration/currentGroupList" -> req.reply(200, OWN_GROUPS)
-
-          "/api/schedule/integration/currentDayInfo" -> req.reply(200, CURRENT_DAY_INFO)
-
-          "/api/schedule/integration/weekList" -> req.reply(200, WEEK_LIST)
-
-          "/api/schedule/integration/getGroupSheduleTable" -> {
-            groupRequests.incrementAndGet()
-            req.reply(200, GROUP_RESPONSE)
-          }
-
-          "/api/schedule/integration/teacherList" -> req.reply(
-            200,
-            """{"teacherList":[{"prepId":77,"fio":"Иванов Иван Иванович"}]}""",
-          )
-
-          else -> req.reply(503, """{"message":"unmocked:${req.url.encodedPath}"}""")
-        }
-      }
-      val container = createContainer(
-        api = api,
-        clock = clock,
-        readStoredSession = { studentSession("student-nav") },
-      )
-      val store = ViewModelStore()
-      try {
-        val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
-          AppSessionViewModel::class.java,
-        ]
-        val model = ViewModelProvider(store, container.scheduleViewModelFactory)[
-          ScheduleViewModel::class.java,
-        ]
-        model.onScreenStarted()
-        model.awaitSchedule { it.hasSession && it.visibleSchedule != null && !it.preparingSchedule }
-        val initialRequests = groupRequests.get()
-
-        // Returning to OwnRoute when already on own schedule must be a no-op.
-        model.returnToOwnSchedule()
-        assertEquals(initialRequests, groupRequests.get())
-
-        // Opening an already cached schedule via NavHost destination sync and returning from Profile
-        // with the same visitId must not trigger extra network loads.
-        val visitId = 42L
-        val day = model.scheduleState.value.selectedDay
-        model.syncScheduleDestination(GROUP_CHOICE, day, visitId)
-        val opened = model.awaitSchedule {
-          it.openedSchedule?.key == GROUP_CHOICE.key && it.scheduleVisit?.id == visitId
-        }
-        assertEquals(visitId, opened.scheduleVisit?.id)
-        assertTrue(model.allocateVisitId() > visitId)
-        val afterOpenRequests = groupRequests.get()
-
-        model.syncSectionFromNavigation(ScheduleSection.PROFILE)
-        model.awaitSchedule { it.section == ScheduleSection.PROFILE }
-        model.syncScheduleDestination(GROUP_CHOICE, day, visitId)
-        val returned = model.awaitSchedule {
-          it.section == ScheduleSection.OWN &&
-            it.scheduleVisit?.id == visitId
-        }
-        assertEquals(GROUP_CHOICE, returned.openedSchedule)
-        assertEquals(afterOpenRequests, groupRequests.get())
-
-        // Clicking a lesson participant emits a one-shot navigation request for NavController.
-        model.dayActions.openLessonParticipant(
-          source = GROUP_CHOICE,
-          name = "Иванов И. И.",
-          day = day,
-          kind = ScheduleKind.TEACHER,
-        )
-        val navRequest = withTimeout(5_000L) { model.navigationRequests.first() }
-        val openRequest = navRequest as ScheduleNavigationRequest.OpenSchedule
-        assertEquals(77, openRequest.choice.id)
-        assertEquals(ScheduleKind.TEACHER, openRequest.choice.kind)
-        assertEquals(day, openRequest.day)
-      } finally {
-        store.clear()
-        container.close()
-      }
-    }
-
-  @Test
   fun manualRefreshKeepsSelectedDayAndReturnToTodayMakesNoExtraRequestsWhenCovered() = runBlocking {
     val groupRequests = AtomicInteger(0)
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
@@ -918,7 +842,19 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
     scheduleState.first(predicate)
   }
 
-  private fun studentSession(login: String): Session = Session(
+  private class MutableNetworkStatusProvider(initial: ScheduleConnection) : NetworkStatusProvider {
+    private val state = MutableStateFlow(initial)
+    override val connections = state
+    override fun current(): ScheduleConnection = state.value
+
+    fun setOnline(online: Boolean) {
+      state.value = ScheduleConnection(online = online)
+    }
+  }
+}
+
+internal object ScheduleFixtures {
+  fun studentSession(login: String): Session = Session(
     login = login,
     access = "access-$login",
     refresh = "refresh-$login",
@@ -926,10 +862,10 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
     accountType = AccountType.STUDENT,
   )
 
-  private fun testCoordinator(clock: FakeNetworkClock): NetworkCoordinator =
+  fun testCoordinator(clock: FakeNetworkClock): NetworkCoordinator =
     NetworkCoordinator(NetworkPolicy(), clock, jitter = { 0 })
 
-  private fun coveredSemesterMatrix(referenceDay: Int, firstDay: Int, lastDay: Int): TimeTable {
+  fun coveredSemesterMatrix(referenceDay: Int, firstDay: Int, lastDay: Int): TimeTable {
     val body: JsonObject = Json.decodeFromString(BROWSER_MATRIX_BODY)
     return ScheduleSnapshot(
       id = 42,
@@ -950,7 +886,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
     ).table()
   }
 
-  private fun createContainer(
+  fun createContainer(
     api: EiosApi,
     clock: FakeNetworkClock = FakeNetworkClock(FIXED_NOW_MILLIS),
     networkStatus: NetworkStatusProvider = StaticNetworkStatusProvider(
@@ -973,44 +909,32 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
     )
   }
 
-  private class MutableNetworkStatusProvider(initial: ScheduleConnection) : NetworkStatusProvider {
-    private val state = MutableStateFlow(initial)
-    override val connections = state
-    override fun current(): ScheduleConnection = state.value
-
-    fun setOnline(online: Boolean) {
-      state.value = ScheduleConnection(online = online)
-    }
-  }
-
-  private companion object {
-    const val FIXED_NOW_MILLIS = 1_796_363_400_000L
-    val GROUP_CHOICE = Choice(42, "ПИ-251", ScheduleKind.GROUP)
-    const val STUDENT_TOKENS =
-      """{"accessToken":"student-access","refreshToken":"student-refresh"}"""
-    const val STUDENT_PROFILE = """{"userType":"обучающийся"}"""
-    const val OWN_GROUPS =
-      """{"success":true,"currentGroupList":[{"groupId":42,"groupName":"ПИ-251"}]}"""
-    const val CURRENT_DAY_INFO =
-      """{"success":true,"currentDay":{"weekNum":1,"weekType":"нечетная"}}"""
-    const val WEEK_LIST = """{"success":true,"result":[{"Id":201,"Num":1}]}"""
-    const val GROUP_RESPONSE =
-      """{"success":true,"result":{""" +
-        """"WeekList":[{"DayNum":1,"DayName":"Понедельник"}],""" +
-        """"CoupleList":[{"Num":1,"Description":"08:30–10:00"}],""" +
-        """"Table":{"weekDay1":{"coupleAll1":[{"DiscName":"Математика","AuditoryName":"105"}],""" +
-        """"coupleOdd1":[],"coupleEven1":[]}}}}"""
-    const val EMPTY_CELL = """{"coupleAll":[],"coupleOdd":[],"coupleEven":[]}"""
-    const val BROWSER_MATRIX_BODY =
-      """{"success":true,"groupName":"ПИ-251","weekTypeList":[],""" +
-        """"weekDayList":[{"DayNum":1,"DayName":"Понедельник"},""" +
-        """{"DayNum":2,"DayName":"Вторник"},{"DayNum":3,"DayName":"Среда"},""" +
-        """{"DayNum":4,"DayName":"Четверг"},{"DayNum":5,"DayName":"Пятница"},""" +
-        """{"DayNum":6,"DayName":"Суббота"}],""" +
-        """"coupleList":[{"Num":1,"Description":"08:30–10:00"}],""" +
-        """"table":[[{"coupleAll":[],"coupleOdd":[{"DiscName":"Математика",""" +
-        """"AuditoryName":"105","minWeekNum":1,"maxWeekNum":2}],"coupleEven":[""" +
-        """{"DiscName":"Физика","AuditoryName":"205","minWeekNum":1,"maxWeekNum":2}]},""" +
-        """$EMPTY_CELL,$EMPTY_CELL,$EMPTY_CELL,$EMPTY_CELL,$EMPTY_CELL]]}"""
-  }
+  const val FIXED_NOW_MILLIS = 1_796_363_400_000L
+  val GROUP_CHOICE = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+  const val STUDENT_TOKENS =
+    """{"accessToken":"student-access","refreshToken":"student-refresh"}"""
+  const val STUDENT_PROFILE = """{"userType":"обучающийся"}"""
+  const val OWN_GROUPS =
+    """{"success":true,"currentGroupList":[{"groupId":42,"groupName":"ПИ-251"}]}"""
+  const val CURRENT_DAY_INFO =
+    """{"success":true,"currentDay":{"weekNum":1,"weekType":"нечетная"}}"""
+  const val WEEK_LIST = """{"success":true,"result":[{"Id":201,"Num":1}]}"""
+  const val GROUP_RESPONSE =
+    """{"success":true,"result":{""" +
+      """"WeekList":[{"DayNum":1,"DayName":"Понедельник"}],""" +
+      """"CoupleList":[{"Num":1,"Description":"08:30–10:00"}],""" +
+      """"Table":{"weekDay1":{"coupleAll1":[{"DiscName":"Математика","AuditoryName":"105"}],""" +
+      """"coupleOdd1":[],"coupleEven1":[]}}}}"""
+  const val EMPTY_CELL = """{"coupleAll":[],"coupleOdd":[],"coupleEven":[]}"""
+  const val BROWSER_MATRIX_BODY =
+    """{"success":true,"groupName":"ПИ-251","weekTypeList":[],""" +
+      """"weekDayList":[{"DayNum":1,"DayName":"Понедельник"},""" +
+      """{"DayNum":2,"DayName":"Вторник"},{"DayNum":3,"DayName":"Среда"},""" +
+      """{"DayNum":4,"DayName":"Четверг"},{"DayNum":5,"DayName":"Пятница"},""" +
+      """{"DayNum":6,"DayName":"Суббота"}],""" +
+      """"coupleList":[{"Num":1,"Description":"08:30–10:00"}],""" +
+      """"table":[[{"coupleAll":[],"coupleOdd":[{"DiscName":"Математика",""" +
+      """"AuditoryName":"105","minWeekNum":1,"maxWeekNum":2}],"coupleEven":[""" +
+      """{"DiscName":"Физика","AuditoryName":"205","minWeekNum":1,"maxWeekNum":2}]},""" +
+      """$EMPTY_CELL,$EMPTY_CELL,$EMPTY_CELL,$EMPTY_CELL,$EMPTY_CELL]]}"""
 }

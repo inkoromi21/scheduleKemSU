@@ -28,6 +28,7 @@ import ru.schedulekemsu.app.failureFor
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
 import ru.schedulekemsu.app.presentation.schedule.loading.task
+import ru.schedulekemsu.app.presentation.schedule.operation.ManualScheduleAction
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
 
 /** Uses the host's scope and its sole screen state. All work belongs to the same load owner. */
@@ -40,9 +41,8 @@ internal class ScheduleDayActions(
   private val externalScheduleRepository: ExternalScheduleRepository,
   private val online: () -> Boolean,
   private val accountStorageContextProvider: () -> CoroutineContext,
-  private val restoreSessionForRefresh: (ScheduleRefreshSlot, Int) -> Boolean,
   private val retryInitialSchedule: () -> Unit,
-  private val warmOpenedSemester: (Choice, Int) -> Unit,
+  private val warmOpenedSemester: ((Choice, Int) -> Unit)? = null,
   private val refreshCalendar: suspend (AccountIdentity, () -> Boolean) -> Unit,
   private val navigate: (Long, ScheduleNavigationRequest) -> Unit,
   private val diagnosticLog: (String) -> Unit,
@@ -60,6 +60,15 @@ internal class ScheduleDayActions(
     val failedOperation: FailedOperation,
     val isCurrent: () -> Boolean,
   )
+
+  fun restoreSessionForRefresh(slot: ScheduleRefreshSlot?, day: Int): Boolean {
+    if (!authRepository.authorization.value.phase.waitsForUser) return false
+    val destination = loads.destination() ?: return true
+    if (canRefreshSchedule(screen.value)) {
+      loads.operations.defer(ManualScheduleAction(destination, slot, day))
+    }
+    return true
+  }
 
   fun canRefreshSchedule(state: ScheduleUiState): Boolean =
     state.hasSession && state.section == ScheduleSection.OWN &&
@@ -160,7 +169,7 @@ internal class ScheduleDayActions(
     val target = ScheduleDayRequest(key, mondayOf(selectedDay))
     if (current.isDayCovered(selectedDay)) {
       if (current.openedSchedule?.key == key) {
-        warmOpenedSemester(choice, selectedDay)
+        warmOpenedSemester?.invoke(choice, selectedDay)
       }
       return
     }
