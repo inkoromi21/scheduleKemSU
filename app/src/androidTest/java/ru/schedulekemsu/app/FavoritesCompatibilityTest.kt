@@ -22,9 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import ru.schedulekemsu.app.ScheduleRepository as LegacyScheduleRepository
 import ru.schedulekemsu.app.data.auth.AuthRepository
-import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
@@ -32,10 +30,6 @@ import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
-import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
-import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
-import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
-import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 
@@ -80,7 +74,7 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
     assertFavoritesIntact(expectedFavorites)
 
     withContext(store.accountContext) {
-      bundle.facade.clearCachedData(FIRST_LOGIN)
+      bundle.settingsRepository.clearCachedData(FIRST_LOGIN)
     }
     val afterClear = readDecryptedAccountSchedules()
     assertEquals(expectedFavorites, afterClear["favorites"])
@@ -248,7 +242,7 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
     val studyRepository: StudyRepository,
     val profileRepository: ProfileRepository,
     val cacheStore: ScheduleCacheStore,
-    val facade: LegacyScheduleRepository,
+    val settingsRepository: SettingsRepository,
   )
 
   private suspend fun createBundle(login: String): TestBundle {
@@ -298,34 +292,6 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
       local = store,
       photoCodec = AndroidPhotoCodec,
     )
-    val tableLoader = ScheduleTableLoader(
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
-      calendarRepository = calendarRepository,
-      studyRepository = studyRepository,
-      isPersonal = cacheStore::isPersonal,
-    )
-    val semesterSynchronizer = SemesterSynchronizer(
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      calendarRepository = calendarRepository,
-      tableLoader = tableLoader,
-    )
-    val ownScheduleRepository = OwnScheduleRepository(
-      authorizedClient = authorizedClient,
-      studyRepository = studyRepository,
-      directoryRepository = directoryRepository,
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-    )
-    val externalScheduleRepository = ExternalScheduleRepository(
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-    )
     val settingsRepository = SettingsRepository(
       cacheStore = cacheStore,
       authorizedClient = authorizedClient,
@@ -338,30 +304,6 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
         requestGate.resetScope()
       },
     )
-    val localSessionRestorer = LocalSessionRestorer(
-      calendarRepository = calendarRepository,
-      authRepository = authRepository,
-      authorizedClient = authorizedClient,
-      studyRepository = studyRepository,
-      profileRepository = profileRepository,
-      cacheStore = cacheStore,
-      settingsRepository = settingsRepository,
-    )
-    val facade = LegacyScheduleRepository(
-      api = api,
-      authRepository = authRepository,
-      ownScheduleRepository = ownScheduleRepository,
-      externalScheduleRepository = externalScheduleRepository,
-      cacheStore = cacheStore,
-      calendarRepository = calendarRepository,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-      studyRepository = studyRepository,
-      profileRepository = profileRepository,
-      directoryRepository = directoryRepository,
-      settingsRepository = settingsRepository,
-      localSessionRestorer = localSessionRestorer,
-    )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
     authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
@@ -373,7 +315,7 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
       studyRepository = studyRepository,
       profileRepository = profileRepository,
       cacheStore = cacheStore,
-      facade = facade,
+      settingsRepository = settingsRepository,
     )
   }
 

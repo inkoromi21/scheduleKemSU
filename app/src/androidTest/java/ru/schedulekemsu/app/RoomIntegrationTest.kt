@@ -35,15 +35,22 @@ internal class RoomIntegrationTest : StorageFixture() {
         it.saveSession(Session(name, null, null, null, accountType = AccountType.STUDENT))
     }
 
-    private suspend fun offline(store: LocalData, test: suspend (ScheduleRepository, RestoredLocalData) -> Unit) {
-        val api = EiosApi("test", "test", "https://offline.invalid/".toHttpUrl(), isOffline = { true })
-        try {
-            val repository = scheduleRepository(api, local = store, restoreStoredSession = store::readSession)
-            test(repository, requireNotNull(repository.restoreLocalData()))
-        } finally {
-            api.close()
-        }
+  private suspend fun offline(
+    store: LocalData,
+    test: suspend (ScheduleRepositoryTestGraph, RestoredLocalData) -> Unit,
+  ) {
+    val api = EiosApi("test", "test", "https://offline.invalid/".toHttpUrl(), isOffline = { true })
+    try {
+      val graph = scheduleRepositoryTestGraph(
+        api,
+        local = store,
+        restoreStoredSession = store::readSession,
+      )
+      test(graph, requireNotNull(graph.localSessionRestorer.restoreLocalData()))
+    } finally {
+      api.close()
     }
+  }
 
     private fun table(owner: Choice = group, time: Long = 500,
                       lessons: List<Lesson> = listOf(Lesson(1, "08:00", Week.BOTH, "Обновление"))): TimeTable {
@@ -99,44 +106,49 @@ internal class RoomIntegrationTest : StorageFixture() {
         assertRoom()
     }
 
-    @Test fun repositoryRestoresMigratedCatalogCalendarAndWeeklyHistoryOffline(): Unit = runBlocking {
-        createV7(file)
-        val store = signedIn()
-        seedPrivate(store)
-        closeStores()
-        val reopened = accountStore()
-        offline(reopened) { repo, data ->
-            assertPrivate(data)
-            assertEquals(PERIOD, data.academicPeriod!!.key)
-            assertEquals(Week.EVEN, data.observedWeeks[MONDAY + 7]!!.parity)
-            assertEquals(2, repo.scheduleDirectory(ScheduleKind.GROUP).size)
-            assertEquals(listOf(group), reopened.universityChoices(Catalog.GROUPS, "тест-11", 1))
-            assertEquals(listOf(teacher), reopened.universityChoices(Catalog.TEACHERS, "альфа"))
-            assertEquals(1000L, reopened.directoryUpdatedAt(Catalog.GROUPS))
-            val restored = requireNotNull(repo.readUniversitySchedule(group))
-            assertEquals("Модели", restored.lessonsOn(MONDAY)!!.first().subject)
-            assertEquals("Системы", restored.lessonsOn(MONDAY + 7)!!.single().subject)
-            assertEquals("Архив", restored.previousPeriods.single().days.first().lessons.single().subject)
-            assertEquals("Модели", repo.readOpenedSchedule(teacher, emptyList())!!.days.first().lessons.first().subject)
-        }
-        assertRoom()
-        inspect { assertEquals("0", it.scalar("SELECT count(*) FROM lesson WHERE subject='Только личное'")) }
+  @Test
+  fun repositoryRestoresMigratedCatalogCalendarAndWeeklyHistoryOffline(): Unit = runBlocking {
+    createV7(file)
+    val store = signedIn()
+    seedPrivate(store)
+    closeStores()
+    val reopened = accountStore()
+    offline(reopened) { graph, data ->
+      assertPrivate(data)
+      assertEquals(PERIOD, data.academicPeriod!!.key)
+      assertEquals(Week.EVEN, data.observedWeeks[MONDAY + 7]!!.parity)
+      assertEquals(2, graph.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).size)
+      assertEquals(listOf(group), reopened.universityChoices(Catalog.GROUPS, "тест-11", 1))
+      assertEquals(listOf(teacher), reopened.universityChoices(Catalog.TEACHERS, "альфа"))
+      assertEquals(1000L, reopened.directoryUpdatedAt(Catalog.GROUPS))
+      val restored = requireNotNull(graph.cacheStore.readUniversitySchedule(group))
+      assertEquals("Модели", restored.lessonsOn(MONDAY)!!.first().subject)
+      assertEquals("Системы", restored.lessonsOn(MONDAY + 7)!!.single().subject)
+      assertEquals("Архив", restored.previousPeriods.single().days.first().lessons.single().subject)
+      val opened = graph.cacheStore.readOpenedSchedule(teacher, emptyList())!!
+      assertEquals("Модели", opened.days.first().lessons.first().subject)
     }
+    assertRoom()
+    inspect {
+      assertEquals("0", it.scalar("SELECT count(*) FROM lesson WHERE subject='Только личное'"))
+    }
+  }
 
-    @Test fun repositoryUpdatePreservesOtherWeeksAndRejectsLateSliceAfterRestart(): Unit = runBlocking {
-        createV7(file)
-        offline(signedIn()) { repo, _ ->
-            repo.saveSchedules(listOf(table()))
-            repo.saveSchedules(listOf(table(time = 400, lessons = emptyList())))
-        }
-        closeStores()
-        offline(accountStore()) { repo, _ ->
-            val saved = requireNotNull(repo.readUniversitySchedule(group))
-            assertEquals("Обновление", saved.lessonsOn(MONDAY)!!.single().subject)
-            assertEquals("Системы", saved.lessonsOn(MONDAY + 7)!!.single().subject)
-            assertEquals(1, saved.previousPeriods.size)
-        }
+  @Test
+  fun repositoryUpdatePreservesOtherWeeksAndRejectsLateSliceAfterRestart(): Unit = runBlocking {
+    createV7(file)
+    offline(signedIn()) { graph, _ ->
+      graph.cacheStore.saveSchedules(listOf(table()))
+      graph.cacheStore.saveSchedules(listOf(table(time = 400, lessons = emptyList())))
     }
+    closeStores()
+    offline(accountStore()) { graph, _ ->
+      val saved = requireNotNull(graph.cacheStore.readUniversitySchedule(group))
+      assertEquals("Обновление", saved.lessonsOn(MONDAY)!!.single().subject)
+      assertEquals("Системы", saved.lessonsOn(MONDAY + 7)!!.single().subject)
+      assertEquals(1, saved.previousPeriods.size)
+    }
+  }
 
     @Test fun versionSixUsesRegisteredChainAndRetainsHistory(): Unit = runBlocking {
         createV7(file)
@@ -150,31 +162,41 @@ internal class RoomIntegrationTest : StorageFixture() {
         assertRoom()
     }
 
-    @Test fun clearPreservesSessionPreferencesAndLastCompletedSync(): Unit = runBlocking {
-        createV7(file)
-        val store = signedIn()
-        seedPrivate(store)
-        offline(store) { repo, _ ->
-            val usage = requireNotNull(repo.cacheUsage(login))
-            assertTrue(usage.shared > 0)
-            assertEquals(listOf("", "-wal", "-shm", "-journal").sumOf { File(file.path + it).length() }, usage.shared)
-            repo.clearCachedData(login)
-        }
-        closeStores()
-        val next = accountStore()
-        offline(next) { repo, data ->
-            assertEquals(login, data.session.login)
-            assertTrue(data.schedules.isEmpty())
-            assertEquals(101, data.selectedSubgroups[group.id])
-            assertEquals(AppThemeMode.DARK, AppearanceSettings(context).theme.value)
-            assertNull(data.profile)
-            assertNull(repo.readUniversitySchedule(group))
-            assertNull(next.directoryUpdatedAt(Catalog.GROUPS))
-            assertTrue(repo.scheduleDirectory(ScheduleKind.TEACHER).isEmpty())
-        }
-        inspect { assertEquals(listOf("900", null, null, null),
-            it.rows("SELECT last_completed_at,run_key,period_key,started_at FROM university_sync_state").single()) }
+  @Test
+  fun clearPreservesSessionPreferencesAndLastCompletedSync(): Unit = runBlocking {
+    createV7(file)
+    val store = signedIn()
+    seedPrivate(store)
+    offline(store) { graph, _ ->
+      val usage = requireNotNull(graph.settingsRepository.cacheUsage(login))
+      assertTrue(usage.shared > 0)
+      assertEquals(
+        listOf("", "-wal", "-shm", "-journal").sumOf { File(file.path + it).length() },
+        usage.shared,
+      )
+      graph.settingsRepository.clearCachedData(login)
     }
+    closeStores()
+    val next = accountStore()
+    offline(next) { graph, data ->
+      assertEquals(login, data.session.login)
+      assertTrue(data.schedules.isEmpty())
+      assertEquals(101, data.selectedSubgroups[group.id])
+      assertEquals(AppThemeMode.DARK, AppearanceSettings(context).theme.value)
+      assertNull(data.profile)
+      assertNull(graph.cacheStore.readUniversitySchedule(group))
+      assertNull(next.directoryUpdatedAt(Catalog.GROUPS))
+      assertTrue(graph.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER).isEmpty())
+    }
+    inspect {
+      assertEquals(
+        listOf("900", null, null, null),
+        it.rows(
+          "SELECT last_completed_at,run_key,period_key,started_at FROM university_sync_state",
+        ).single(),
+      )
+    }
+  }
 
     @Test fun failedUpgradePreservesVersionAndPrivateOfflineAccess(): Unit = runBlocking {
         createV7(file)

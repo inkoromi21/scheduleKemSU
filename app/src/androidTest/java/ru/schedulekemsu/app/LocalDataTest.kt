@@ -76,15 +76,19 @@ internal class LocalDataTest : StorageFixture() {
         ).table()
     }
 
-    private suspend fun restoreOffline(store: LocalData = accountStore()): RestoredLocalData {
-        val api = EiosApi("test", "test", "https://offline.invalid/".toHttpUrl(), isOffline = { true })
-        return try {
-            val repository = scheduleRepository(api, local = store, restoreStoredSession = store::readSession)
-            requireNotNull(repository.restoreLocalData())
-        } finally {
-            api.close()
-        }
+  private suspend fun restoreOffline(store: LocalData = accountStore()): RestoredLocalData {
+    val api = EiosApi("test", "test", "https://offline.invalid/".toHttpUrl(), isOffline = { true })
+    return try {
+      val graph = scheduleRepositoryTestGraph(
+        api,
+        local = store,
+        restoreStoredSession = store::readSession,
+      )
+      requireNotNull(graph.localSessionRestorer.restoreLocalData())
+    } finally {
+      api.close()
     }
+  }
 
     @Test fun offlineRestartRestoresFreshPrivateSlicesProfileAndCalendar(): Unit = runBlocking {
         createV7(context.getDatabasePath(UNIVERSITY_SCHEDULE_DB))
