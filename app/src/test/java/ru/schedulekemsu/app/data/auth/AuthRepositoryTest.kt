@@ -26,7 +26,6 @@ import ru.schedulekemsu.app.EiosRecoveryCodeRequired
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.EiosSessionUnavailable
 import ru.schedulekemsu.app.Response
-import ru.schedulekemsu.app.ScheduleRepository
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
@@ -35,11 +34,6 @@ import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
-import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
-import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
-import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
-import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
-import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.domain.model.AuthSessionState
@@ -225,56 +219,55 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun logoutClearsStorageNotifiesListenersClearsFacadeCachesAndAttemptsServerRevocation() =
-    runBlocking {
-      val clearStorageCalls = AtomicInteger()
-      val clearTokensCalls = AtomicInteger()
-      val events = CopyOnWriteArrayList<SessionChangeEvent>()
-      val api = testApi(browser = true) { request ->
-        when (request.url.encodedPath) {
-          EiosApi.WEB_AUTH + "clear-tokens" -> {
-            clearTokensCalls.incrementAndGet()
-            request.reply(503, "{}")
-          }
-
-          else -> error("Unexpected route: ${request.url.encodedPath}")
+  fun logoutClearsStorageNotifiesListenersClearsProfileAndAttemptsServerRevocation() = runBlocking {
+    val clearStorageCalls = AtomicInteger()
+    val clearTokensCalls = AtomicInteger()
+    val events = CopyOnWriteArrayList<SessionChangeEvent>()
+    val api = testApi(browser = true) { request ->
+      when (request.url.encodedPath) {
+        EiosApi.WEB_AUTH + "clear-tokens" -> {
+          clearTokensCalls.incrementAndGet()
+          request.reply(503, "{}")
         }
+
+        else -> error("Unexpected route: ${request.url.encodedPath}")
       }
-      val manager = EiosSessionManager(api) {}
-      val authRepository = AuthRepository(
-        sessionManager = manager,
-        clearAccountStorage = { clearStorageCalls.incrementAndGet() },
-      )
-      authRepository.addSessionChangeListener { event -> events += event }
-      val authorizedClient = SessionAuthorizedClient(manager)
-      val facade = createFacade(api, authRepository, authorizedClient)
-      val session = Session(
-        login = "student-logout",
-        access = "access-token",
-        refresh = "refresh-token",
-        teacherName = null,
-        password = "secret-password",
-        accountType = AccountType.STUDENT,
-        cookies = listOf("refreshToken=cookie-refresh; Path=/; Secure; HttpOnly"),
-      )
-      authRepository.session = session
-      facade.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Student Name"))
-      assertNotNull(facade.cachedProfile())
-
-      authRepository.logout()
-
-      assertEquals(1, clearStorageCalls.get())
-      assertEquals(1, clearTokensCalls.get())
-      assertEquals(EiosAuthPhase.SIGNED_OUT, authRepository.authorization.value.phase)
-      assertNull(authRepository.account.value)
-      assertNull(authRepository.session)
-      assertNull(facade.cachedProfile())
-      assertEquals(SessionChangeEvent.LOGGED_OUT, events.last())
-      assertEquals(
-        AuthSessionState(authRepository.authorization.value, null),
-        authRepository.state.value,
-      )
     }
+    val manager = EiosSessionManager(api) {}
+    val authRepository = AuthRepository(
+      sessionManager = manager,
+      clearAccountStorage = { clearStorageCalls.incrementAndGet() },
+    )
+    authRepository.addSessionChangeListener { event -> events += event }
+    val authorizedClient = SessionAuthorizedClient(manager)
+    val profiles = createProfileRepository(api, authRepository, authorizedClient)
+    val session = Session(
+      login = "student-logout",
+      access = "access-token",
+      refresh = "refresh-token",
+      teacherName = null,
+      password = "secret-password",
+      accountType = AccountType.STUDENT,
+      cookies = listOf("refreshToken=cookie-refresh; Path=/; Secure; HttpOnly"),
+    )
+    authRepository.session = session
+    profiles.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Student Name"))
+    assertNotNull(profiles.cachedProfile())
+
+    authRepository.logout()
+
+    assertEquals(1, clearStorageCalls.get())
+    assertEquals(1, clearTokensCalls.get())
+    assertEquals(EiosAuthPhase.SIGNED_OUT, authRepository.authorization.value.phase)
+    assertNull(authRepository.account.value)
+    assertNull(authRepository.session)
+    assertNull(profiles.cachedProfile())
+    assertEquals(SessionChangeEvent.LOGGED_OUT, events.last())
+    assertEquals(
+      AuthSessionState(authRepository.authorization.value, null),
+      authRepository.state.value,
+    )
+  }
 
   @Test
   fun switchingAccountUpdatesIdentityAtomicallyAndPreservesTeacherStub() = runBlocking {
@@ -288,7 +281,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val manager = EiosSessionManager(api) {}
     val authRepository = AuthRepository(manager)
     val authorizedClient = SessionAuthorizedClient(manager)
-    val facade = createFacade(api, authRepository, authorizedClient)
+    val profiles = createProfileRepository(api, authRepository, authorizedClient)
 
     authRepository.session = Session(
       login = "student-a",
@@ -298,7 +291,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       password = "student-password",
       accountType = AccountType.STUDENT,
     )
-    facade.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Student A"))
+    profiles.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Student A"))
     val studentIdentity = checkNotNull(authRepository.account.value)
 
     val teacherSession = checkNotNull(authRepository.login("teacher-b", "teacher-password"))
@@ -311,7 +304,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     assertTrue(teacherIdentity.sessionGeneration > studentIdentity.sessionGeneration)
     assertFalse(authorizedClient.isSameAccount(studentIdentity))
     assertTrue(authorizedClient.isSameAccount(teacherIdentity))
-    assertNull(facade.cachedProfile())
+    assertNull(profiles.cachedProfile())
     assertEquals(
       AuthSessionState(authRepository.authorization.value, teacherIdentity),
       authRepository.state.value,
@@ -420,7 +413,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun authRepositoryAuthorizedClientAndFacadeShareSingleSessionManager() = runBlocking {
+  fun authRepositoryAndAuthorizedClientShareSingleSessionManager() = runBlocking {
     val api = testApi { request ->
       when (request.url.encodedPath) {
         EiosApi.loginPath -> request.reply(200, STUDENT_TOKENS)
@@ -431,17 +424,16 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val manager = EiosSessionManager(api) {}
     val authRepository = AuthRepository(manager)
     val authorizedClient = SessionAuthorizedClient(manager)
-    val facade = createFacade(api, authRepository, authorizedClient)
 
-    assertSame(authRepository.authorization, facade.authorization)
-    assertSame(authRepository.account, facade.account)
+    assertSame(authRepository.authorization, manager.authorization)
+    assertSame(authRepository.account, manager.account)
 
     val loggedIn = checkNotNull(authRepository.login("shared-user", "shared-pass"))
-    assertSame(loggedIn, facade.session)
+    assertSame(loggedIn, authRepository.session)
     assertSame(loggedIn, manager.session)
     assertEquals(authRepository.account.value, authorizedClient.currentAccount())
 
-    facade.logout()
+    authRepository.logout()
     assertNull(authRepository.session)
     assertNull(manager.session)
     assertNull(authorizedClient.currentAccount())
@@ -449,7 +441,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun facadeAndAuthRepositoryStayConsistentAcrossLoginSessionSwapAndLogout() = runBlocking {
+  fun sessionSwapClearsProfileAndLogoutResetsIdentity() = runBlocking {
     val api = testApi { request ->
       when (request.url.encodedPath) {
         EiosApi.loginPath -> request.reply(200, STUDENT_TOKENS)
@@ -460,15 +452,15 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val manager = EiosSessionManager(api) {}
     val authRepository = AuthRepository(manager)
     val authorizedClient = SessionAuthorizedClient(manager)
-    val facade = createFacade(api, authRepository, authorizedClient)
+    val profiles = createProfileRepository(api, authRepository, authorizedClient)
 
-    val signedIn = checkNotNull(facade.login("facade-user", "facade-pass"))
+    val signedIn = checkNotNull(authRepository.login("profile-user", "profile-pass"))
     assertSame(signedIn, authRepository.session)
-    assertEquals("facade-user", authRepository.account.value?.login)
-    facade.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Facade User"))
-    assertNotNull(facade.cachedProfile())
+    assertEquals("profile-user", authRepository.account.value?.login)
+    profiles.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Profile User"))
+    assertNotNull(profiles.cachedProfile())
 
-    // Swapping session through AuthRepository clears facade caches and advances identity.
+    // Swapping session through AuthRepository clears the profile cache and advances identity.
     val replacement = Session(
       login = "other-user",
       access = "other-access",
@@ -478,14 +470,14 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       accountType = AccountType.STUDENT,
     )
     authRepository.session = replacement
-    assertSame(replacement, facade.session)
-    assertEquals("other-user", facade.account.value?.login)
-    assertNull(facade.cachedProfile())
+    assertSame(replacement, manager.session)
+    assertEquals("other-user", manager.account.value?.login)
+    assertNull(profiles.cachedProfile())
 
     authRepository.logout()
-    assertNull(facade.session)
-    assertNull(facade.account.value)
-    assertEquals(EiosAuthPhase.SIGNED_OUT, facade.authorization.value.phase)
+    assertNull(manager.session)
+    assertNull(manager.account.value)
+    assertEquals(EiosAuthPhase.SIGNED_OUT, manager.authorization.value.phase)
   }
 
   @Test
@@ -639,7 +631,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
           }
         }
         val authorizedClient = SessionAuthorizedClient(manager)
-        val facade = createFacade(api, authRepository, authorizedClient)
+        val profiles = createProfileRepository(api, authRepository, authorizedClient)
 
         authRepository.session = Session(
           login = "user-before-logout",
@@ -650,15 +642,15 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
           accountType = AccountType.STUDENT,
           cookies = listOf("refreshToken=cookie-1; Path=/; Secure; HttpOnly"),
         )
-        facade.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Old User"))
-        assertNotNull(facade.cachedProfile())
+        profiles.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Old User"))
+        assertNotNull(profiles.cachedProfile())
 
         val logoutJob = async(start = CoroutineStart.UNDISPATCHED) { authRepository.logout() }
         clearTokensStarted.await()
 
         // In-memory caches are already cleared before best-effort server revocation finishes.
         assertEquals(1, logoutEvents.get())
-        assertNull(facade.cachedProfile())
+        assertNull(profiles.cachedProfile())
 
         // A new session started while server revocation is finishing must not be wiped on return.
         authRepository.session = Session(
@@ -669,12 +661,12 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
           password = "pass-2",
           accountType = AccountType.STUDENT,
         )
-        facade.saveProfile(UserProfile(role = AccountType.STUDENT, name = "New User"))
+        profiles.saveProfile(UserProfile(role = AccountType.STUDENT, name = "New User"))
         releaseClearTokens.complete(Unit)
         logoutJob.await()
 
         assertEquals(1, logoutEvents.get())
-        assertEquals("New User", facade.cachedProfile()?.name)
+        assertEquals("New User", profiles.cachedProfile()?.name)
 
         // Storage failure during logout still clears in-memory caches exactly once.
         val failingAuth = AuthRepository(
@@ -701,11 +693,11 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       }
     }
 
-  private fun createFacade(
+  private fun createProfileRepository(
     api: EiosApi,
     authRepository: AuthRepository,
     authorizedClient: SessionAuthorizedClient,
-  ): ScheduleRepository {
+  ): ProfileRepository {
     val requestGate = ScheduleRequestGate(authorizedClient, browser = api.browser)
     val directoryRepository = DirectoryRepository(
       authorizedClient = authorizedClient,
@@ -731,75 +723,12 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       authorization = authRepository.authorization,
       browser = api.browser,
     )
-    val tableLoader = ScheduleTableLoader(
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
-      calendarRepository = calendarRepository,
-      studyRepository = studyRepository,
-      isPersonal = cacheStore::isPersonal,
-    )
-    val semesterSynchronizer = SemesterSynchronizer(
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      calendarRepository = calendarRepository,
-      tableLoader = tableLoader,
-    )
-    val ownScheduleRepository = OwnScheduleRepository(
-      authorizedClient = authorizedClient,
-      studyRepository = studyRepository,
-      directoryRepository = directoryRepository,
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-    )
-    val externalScheduleRepository = ExternalScheduleRepository(
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-    )
-    val settingsRepository = SettingsRepository(
-      cacheStore = cacheStore,
-      authorizedClient = authorizedClient,
-      clearMemoryCaches = {
-        directoryRepository.clearMemoryCache()
-        studyRepository.clearMemoryCache()
-        profileRepository.clearMemoryCache()
-        cacheStore.clearMemoryCache()
-        requestGate.resetScope()
-      },
-    )
-    val localSessionRestorer = LocalSessionRestorer(
-      calendarRepository = calendarRepository,
-      authRepository = authRepository,
-      authorizedClient = authorizedClient,
-      studyRepository = studyRepository,
-      profileRepository = profileRepository,
-      cacheStore = cacheStore,
-      settingsRepository = settingsRepository,
-    )
-    val facade = ScheduleRepository(
-      api = api,
-      authRepository = authRepository,
-      ownScheduleRepository = ownScheduleRepository,
-      externalScheduleRepository = externalScheduleRepository,
-      cacheStore = cacheStore,
-      calendarRepository = calendarRepository,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-      studyRepository = studyRepository,
-      profileRepository = profileRepository,
-      directoryRepository = directoryRepository,
-      settingsRepository = settingsRepository,
-      localSessionRestorer = localSessionRestorer,
-    )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
     authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
     authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
-    return facade
+    return profileRepository
   }
 
   private fun Session.copyWithRejected(): Session = Session(

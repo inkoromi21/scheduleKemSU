@@ -34,13 +34,11 @@ import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.ScheduleCalendarData
 import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.ScheduleRepository as LegacyScheduleRepository
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UnconfirmedSchedule
 import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.data.auth.AuthRepository
-import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
@@ -51,14 +49,13 @@ import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
-import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.reply
 
 internal class ScheduleRepositoryTest : EiosApiTestSupport() {
   @Test
-  fun facadeDelegatesScheduleOperationsWithoutExtraNetworkRequests() = runBlocking {
+  fun personalScheduleReusesCalendarAndHonorsFreshnessInterval() = runBlocking {
     val paths = CopyOnWriteArrayList<String>()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
     val api = testApi { request ->
@@ -74,9 +71,12 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
 
     assertTrue(bundle.externalScheduleRepository.supportsPerWeekDownload)
-    assertTrue(bundle.facade.supportsPerWeekDownload)
+    assertTrue(bundle.requestGate.supportsPerWeekDownload)
 
-    val loaded = bundle.facade.loadRequestedSchedule(group, knownPersonal = true)
+    val loaded = bundle.externalScheduleRepository.loadRequestedSchedule(
+      group,
+      knownPersonal = true,
+    )
     assertEquals(group, loaded.choice)
     assertTrue(loaded.snapshot.personal)
     assertEquals(1, loaded.days.size)
@@ -90,15 +90,15 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     )
 
     // Subsequent universityCalendar uses the cached in-memory calendar on the same day.
-    val calendar = bundle.facade.universityCalendar()
+    val calendar = bundle.calendarRepository.universityCalendar()
     assertEquals(201, calendar.currentWeekId)
     assertEquals(3, paths.size)
 
-    assertTrue(bundle.facade.isPersonalScheduleFresh(listOf(loaded)))
-    assertFalse(bundle.facade.shouldRefreshPersonalSchedule(listOf(loaded)))
+    assertTrue(bundle.ownScheduleRepository.isPersonalScheduleFresh(listOf(loaded)))
+    assertFalse(bundle.ownScheduleRepository.shouldRefreshPersonalSchedule(listOf(loaded)))
     clock.advanceBy(2.hours)
-    assertFalse(bundle.facade.isPersonalScheduleFresh(listOf(loaded)))
-    assertTrue(bundle.facade.shouldRefreshPersonalSchedule(listOf(loaded)))
+    assertFalse(bundle.ownScheduleRepository.isPersonalScheduleFresh(listOf(loaded)))
+    assertTrue(bundle.ownScheduleRepository.shouldRefreshPersonalSchedule(listOf(loaded)))
   }
 
   @Test
@@ -410,9 +410,9 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
 
     assertFalse(bundle.externalScheduleRepository.supportsPerWeekDownload)
-    assertFalse(bundle.facade.supportsPerWeekDownload)
+    assertFalse(bundle.requestGate.supportsPerWeekDownload)
 
-    val missing = bundle.facade.loadMissingSemester(group, cached = null)
+    val missing = bundle.semesterSynchronizer.loadMissingSemester(group, cached = null)
     assertTrue(missing.tables.isEmpty())
     assertFalse(missing.complete)
     assertTrue(paths.isEmpty())
@@ -551,7 +551,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val cacheStore: ScheduleCacheStore,
     val calendarRepository: AcademicCalendarRepository,
     val tableLoader: ScheduleTableLoader,
-    val facade: LegacyScheduleRepository,
+    val semesterSynchronizer: SemesterSynchronizer,
   )
 
   @Test
@@ -561,7 +561,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val first = mutableListOf<Int?>()
     val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
     val today = kemerovoDay(FIXED_NOW_MILLIS)
-    val result = bundle.facade.loadMissingSemester(group, null, today + 7) { table ->
+    val result = bundle.semesterSynchronizer.loadMissingSemester(group, null, today + 7) { table ->
       first += table.snapshot.sourceWeekId
     }
     assertEquals(listOf(203, 202, 201, 204), requests)
@@ -576,7 +576,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val bundle = semesterBundle(requests)
     val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
     val pending = async {
-      bundle.facade.loadMissingSemester(group, null) {
+      bundle.semesterSynchronizer.loadMissingSemester(group, null) {
         currentCoroutineContext().cancel()
       }
     }
@@ -645,7 +645,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val requests = mutableListOf<Int>()
     val bundle = semesterBundle(requests)
     val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
-    val result = bundle.facade.loadMissingSemester(group, null) {
+    val result = bundle.semesterSynchronizer.loadMissingSemester(group, null) {
       bundle.authRepository.session = testSession("student-1", "access-2")
     }
     assertEquals(listOf(202), requests)
@@ -671,16 +671,16 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
         else -> error("Unexpected path: ${request.url.encodedPath}")
       }
     }
-    val facade = createBundle(api).facade
+    val synchronizer = createBundle(api).semesterSynchronizer
     val teacher = Choice(11, "Преподаватель 11", ScheduleKind.TEACHER)
-    val first = facade.loadMissingSemester(teacher, null)
+    val first = synchronizer.loadMissingSemester(teacher, null)
     assertTrue(first.complete)
     val cached = first.tables.single()
-    val repeated = facade.loadMissingSemester(teacher, cached)
+    val repeated = synchronizer.loadMissingSemester(teacher, cached)
     assertTrue(repeated.complete)
     assertTrue(repeated.tables.isEmpty())
     val other = Choice(12, "Преподаватель 12", ScheduleKind.TEACHER)
-    assertEquals(other, facade.loadMissingSemester(other, cached).tables.single().choice)
+    assertEquals(other, synchronizer.loadMissingSemester(other, cached).tables.single().choice)
     assertEquals(listOf(11, 12), requests)
   }
 
@@ -690,7 +690,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val bundle = semesterBundle(requests)
     val store = bundle.cacheStore
     var completedSemesters = 0
-    val result = bundle.facade.synchronizeSchedules(
+    val result = bundle.ownScheduleRepository.synchronizeSchedules(
       cached = emptyList(),
       stillCurrent = { true },
       persist = { fresh, current -> store.persistSchedules(fresh, current) },
@@ -859,41 +859,6 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
       policy = policy,
       clock = clock,
     )
-    val settingsRepository = SettingsRepository(
-      cacheStore = cacheStore,
-      authorizedClient = authorizedClient,
-      clearMemoryCaches = {
-        directoryRepository.clearMemoryCache()
-        studyRepository.clearMemoryCache()
-        profileRepository.clearMemoryCache()
-        cacheStore.clearMemoryCache()
-        requestGate.resetScope()
-      },
-    )
-    val localSessionRestorer = LocalSessionRestorer(
-      calendarRepository = calendarRepository,
-      authRepository = authRepository,
-      authorizedClient = authorizedClient,
-      studyRepository = studyRepository,
-      profileRepository = profileRepository,
-      cacheStore = cacheStore,
-      settingsRepository = settingsRepository,
-    )
-    val facade = LegacyScheduleRepository(
-      api = api,
-      authRepository = authRepository,
-      ownScheduleRepository = ownScheduleRepository,
-      externalScheduleRepository = externalScheduleRepository,
-      cacheStore = cacheStore,
-      calendarRepository = calendarRepository,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-      studyRepository = studyRepository,
-      profileRepository = profileRepository,
-      directoryRepository = directoryRepository,
-      settingsRepository = settingsRepository,
-      localSessionRestorer = localSessionRestorer,
-    )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
     authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
@@ -909,7 +874,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
       cacheStore,
       calendarRepository,
       tableLoader,
-      facade,
+      semesterSynchronizer,
     )
   }
 

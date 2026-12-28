@@ -30,16 +30,13 @@ import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.ScheduleRepository as LegacyScheduleRepository
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.auth.AuthRepository
-import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
-import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
@@ -75,7 +72,7 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
     assertTrue(mobile.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS))
     val teachers = mobile.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER)
     assertEquals(listOf("Абрамов А. А.", "Петров П. П."), teachers.map { it.choice.name })
-    assertEquals(teachers, mobile.facade.scheduleDirectory(ScheduleKind.TEACHER))
+    assertEquals(teachers, mobile.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER))
     assertEquals(listOf("/api/schedule/integration/teacherList"), mobilePaths)
 
     val rooms = mobile.directoryRepository.catalog(Catalog.ROOMS)
@@ -182,7 +179,9 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
 
     val partial = bundle.directoryRepository.partialGroups()
     assertEquals(setOf(10, 30), partial.map { it.choice.id }.toSet())
-    assertEquals(setOf(10, 30), bundle.facade.partialGroups().map { it.choice.id }.toSet())
+    val reread = bundle.directoryRepository.partialGroups()
+    assertEquals(setOf(10, 30), reread.map { it.choice.id }.toSet())
+    assertEquals(2, reread.size)
     assertEquals(
       setOf(10, 30),
       bundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP)
@@ -357,7 +356,7 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
     assertEquals(1, bundle.directoryRepository.partialGroups().size)
     assertEquals(1, bundle.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER).size)
 
-    bundle.facade.clearCachedData("student-1")
+    bundle.settingsRepository.clearCachedData("student-1")
     assertTrue(bundle.directoryRepository.partialGroups().isEmpty())
     assertTrue(bundle.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER).isEmpty())
     assertTrue(bundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).isEmpty())
@@ -399,7 +398,7 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
 
       // Scenario 4: clearCachedData mid-load rejects stale result even for the same session.
       verifyStaleRejection { bundle ->
-        bundle.facade.clearCachedData("student-1")
+        bundle.settingsRepository.clearCachedData("student-1")
       }
     }
 
@@ -447,55 +446,54 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun respectsNetworkConcurrencyLimitAndServesDomainScheduleRepositoryWithoutFacade() =
-    runBlocking {
-      val policy = NetworkPolicy(maxConcurrentRequests = 2)
-      val clock = FakeNetworkClock(1_000_000L)
-      val coordinator = NetworkCoordinator(policy = policy, clock = clock, jitter = { 0 })
-      val active = AtomicInteger()
-      val peak = AtomicInteger()
-      val api = testApi(coordinator = coordinator) { request ->
-        when (request.url.encodedPath) {
-          "/api/schedule/integration/facultyList" -> request.reply(
-            200,
-            (1..6).joinToString(",", """{"result":[""", "]}") { id ->
-              """{"Id":$id,"Faculty":"И-$id"}"""
-            },
-          )
+  fun respectsNetworkConcurrencyLimitAndLoadsTeacherCatalog() = runBlocking {
+    val policy = NetworkPolicy(maxConcurrentRequests = 2)
+    val clock = FakeNetworkClock(1_000_000L)
+    val coordinator = NetworkCoordinator(policy = policy, clock = clock, jitter = { 0 })
+    val active = AtomicInteger()
+    val peak = AtomicInteger()
+    val api = testApi(coordinator = coordinator) { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/facultyList" -> request.reply(
+          200,
+          (1..6).joinToString(",", """{"result":[""", "]}") { id ->
+            """{"Id":$id,"Faculty":"И-$id"}"""
+          },
+        )
 
-          "/api/schedule/integration/groupList" -> {
-            val current = active.incrementAndGet()
-            peak.accumulateAndGet(current, ::maxOf)
-            try {
-              val id = request.url.parameters["facultyId"]!!.toInt()
-              request.reply(200, """{"result":[{"Id":$id,"GroupName":"Г-$id"}]}""")
-            } finally {
-              active.decrementAndGet()
-            }
+        "/api/schedule/integration/groupList" -> {
+          val current = active.incrementAndGet()
+          peak.accumulateAndGet(current, ::maxOf)
+          try {
+            val id = request.url.parameters["facultyId"]!!.toInt()
+            request.reply(200, """{"result":[{"Id":$id,"GroupName":"Г-$id"}]}""")
+          } finally {
+            active.decrementAndGet()
           }
-
-          "/api/schedule/integration/teacherList" -> request.reply(
-            200,
-            """{"teacherList":[{"prepId":77,"fio":"Волков В. В."}]}""",
-          )
-
-          else -> error("Unexpected path: ${request.url.encodedPath}")
         }
+
+        "/api/schedule/integration/teacherList" -> request.reply(
+          200,
+          """{"teacherList":[{"prepId":77,"fio":"Волков В. В."}]}""",
+        )
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
       }
-      val bundle = createBundle(api, clock = clock, policy = policy)
-
-      assertTrue(bundle.directoryRepository.loadScheduleDirectory(Catalog.GROUPS))
-      assertTrue(
-        "Peak (${peak.get()}) exceeded limit (${policy.maxConcurrentRequests})",
-        peak.get() <= policy.maxConcurrentRequests,
-      )
-      assertEquals(6, bundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).size)
-
-      // OwnScheduleRepository resolves teacher catalog directly through DirectoryRepository.
-      val directTeachers = bundle.directoryRepository.catalog(Catalog.TEACHERS)
-      assertEquals(listOf("Волков В. В."), directTeachers.map { it.name })
-      assertNotNull(bundle.ownScheduleRepository)
     }
+    val bundle = createBundle(api, clock = clock, policy = policy)
+
+    assertTrue(bundle.directoryRepository.loadScheduleDirectory(Catalog.GROUPS))
+    assertTrue(
+      "Peak (${peak.get()}) exceeded limit (${policy.maxConcurrentRequests})",
+      peak.get() <= policy.maxConcurrentRequests,
+    )
+    assertEquals(6, bundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).size)
+
+    // OwnScheduleRepository resolves teacher catalog directly through DirectoryRepository.
+    val directTeachers = bundle.directoryRepository.catalog(Catalog.TEACHERS)
+    assertEquals(listOf("Волков В. В."), directTeachers.map { it.name })
+    assertNotNull(bundle.ownScheduleRepository)
+  }
 
   private suspend fun verifyStaleRejection(mutateMidLoad: suspend (TestBundle) -> Unit) {
     val entered = CompletableDeferred<Unit>()
@@ -536,7 +534,7 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
     val directoryRepository: DirectoryRepository,
     val profileRepository: ProfileRepository,
     val ownScheduleRepository: OwnScheduleRepository,
-    val facade: LegacyScheduleRepository,
+    val settingsRepository: SettingsRepository,
   )
 
   private fun createBundle(
@@ -610,14 +608,6 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
       policy = policy,
       clock = clock,
     )
-    val externalScheduleRepository = ExternalScheduleRepository(
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-      policy = policy,
-      clock = clock,
-    )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
     authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
@@ -633,30 +623,6 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
         cacheStore.clearMemoryCache()
         requestGate.resetScope()
       },
-    )
-    val localSessionRestorer = LocalSessionRestorer(
-      calendarRepository = calendarRepository,
-      authRepository = authRepository,
-      authorizedClient = authorizedClient,
-      studyRepository = studyRepository,
-      profileRepository = profileRepository,
-      cacheStore = cacheStore,
-      settingsRepository = settingsRepository,
-    )
-    val facade = LegacyScheduleRepository(
-      api = api,
-      authRepository = authRepository,
-      ownScheduleRepository = ownScheduleRepository,
-      externalScheduleRepository = externalScheduleRepository,
-      cacheStore = cacheStore,
-      calendarRepository = calendarRepository,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-      studyRepository = studyRepository,
-      profileRepository = profileRepository,
-      directoryRepository = directoryRepository,
-      settingsRepository = settingsRepository,
-      localSessionRestorer = localSessionRestorer,
     )
     authRepository.session = Session(
       login = "student-1",
@@ -678,7 +644,7 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
       directoryRepository = directoryRepository,
       profileRepository = profileRepository,
       ownScheduleRepository = ownScheduleRepository,
-      facade = facade,
+      settingsRepository = settingsRepository,
     )
   }
 }

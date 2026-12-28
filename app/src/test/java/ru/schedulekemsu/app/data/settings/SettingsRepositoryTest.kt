@@ -24,21 +24,15 @@ import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.EiosSessionUnavailable
 import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.ScheduleRepository as LegacyScheduleRepository
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.data.auth.AuthRepository
-import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
-import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
-import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
-import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
-import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.reply
@@ -51,11 +45,11 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
     val bundle = createBundle(api, appearanceStore = appearanceStore)
 
     assertEquals(AppThemeMode.SYSTEM, bundle.settingsRepository.theme.value)
-    assertEquals(AppThemeMode.SYSTEM, bundle.facade.theme.value)
+    assertEquals(AppThemeMode.SYSTEM, appearanceStore.theme.value)
 
     bundle.settingsRepository.setTheme(AppThemeMode.DARK)
     assertEquals(AppThemeMode.DARK, bundle.settingsRepository.theme.value)
-    assertEquals(AppThemeMode.DARK, bundle.facade.theme.value)
+    assertEquals(AppThemeMode.DARK, appearanceStore.theme.value)
 
     bundle.authRepository.logout()
     assertEquals(AppThemeMode.DARK, bundle.settingsRepository.theme.value)
@@ -64,7 +58,7 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
     val recreated = createBundle(api, appearanceStore = appearanceStore)
     assertEquals(AppThemeMode.DARK, recreated.settingsRepository.theme.value)
 
-    recreated.facade.setTheme(AppThemeMode.LIGHT)
+    recreated.settingsRepository.setTheme(AppThemeMode.LIGHT)
     assertEquals(AppThemeMode.LIGHT, recreated.settingsRepository.theme.value)
   }
 
@@ -78,7 +72,7 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
 
     val savedA = bundle.settingsRepository.saveSelectedSubgroup(groupId = 11, subgroupId = 101)
     assertEquals(mapOf(11 to 101), savedA)
-    assertEquals(mapOf(11 to 101), bundle.facade.selectedSubgroups())
+    assertEquals(mapOf(11 to 101), bundle.settingsRepository.selectedSubgroups())
 
     // Logout removes persisted subgroup choices including account key (SEC-03).
     bundle.authRepository.logout()
@@ -308,7 +302,6 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
     val profileRepository: ProfileRepository,
     val cacheStore: ScheduleCacheStore,
     val settingsRepository: SettingsRepository,
-    val facade: LegacyScheduleRepository,
   )
 
   private fun createBundle(
@@ -349,38 +342,6 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
       authorization = authRepository.authorization,
       clock = clock,
     )
-    val tableLoader = ScheduleTableLoader(
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
-      calendarRepository = calendarRepository,
-      studyRepository = studyRepository,
-      isPersonal = cacheStore::isPersonal,
-      clock = clock,
-    )
-    val semesterSynchronizer = SemesterSynchronizer(
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      calendarRepository = calendarRepository,
-      tableLoader = tableLoader,
-      clock = clock,
-    )
-    val ownScheduleRepository = OwnScheduleRepository(
-      authorizedClient = authorizedClient,
-      studyRepository = studyRepository,
-      directoryRepository = directoryRepository,
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-      clock = clock,
-    )
-    val externalScheduleRepository = ExternalScheduleRepository(
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-      clock = clock,
-    )
     val settingsRepository = SettingsRepository(
       cacheStore = cacheStore,
       authorizedClient = authorizedClient,
@@ -399,30 +360,6 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
     authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
     authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
-    val localSessionRestorer = LocalSessionRestorer(
-      calendarRepository = calendarRepository,
-      authRepository = authRepository,
-      authorizedClient = authorizedClient,
-      studyRepository = studyRepository,
-      profileRepository = profileRepository,
-      cacheStore = cacheStore,
-      settingsRepository = settingsRepository,
-    )
-    val facade = LegacyScheduleRepository(
-      api = api,
-      authRepository = authRepository,
-      ownScheduleRepository = ownScheduleRepository,
-      externalScheduleRepository = externalScheduleRepository,
-      cacheStore = cacheStore,
-      calendarRepository = calendarRepository,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-      studyRepository = studyRepository,
-      profileRepository = profileRepository,
-      directoryRepository = directoryRepository,
-      settingsRepository = settingsRepository,
-      localSessionRestorer = localSessionRestorer,
-    )
     authRepository.session =
       Session("student-1", "access-1", null, null, accountType = AccountType.STUDENT)
     return TestBundle(
@@ -432,7 +369,6 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
       profileRepository = profileRepository,
       cacheStore = cacheStore,
       settingsRepository = settingsRepository,
-      facade = facade,
     )
   }
 }
