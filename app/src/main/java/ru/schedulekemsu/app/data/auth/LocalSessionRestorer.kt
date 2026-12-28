@@ -58,7 +58,9 @@ internal class LocalSessionRestorer(
       return null
     }
     studyRepository.restoreOwnGroups(account)
+    if (!authorizedClient.isSameAccount(account)) return null
     val calendar = calendarRepository.readLocalAcademicCalendar()
+    if (!authorizedClient.isSameAccount(account)) return null
     val restored = RestoredLocalData(
       account = account,
       selectedSubgroups = settingsRepository.selectedSubgroups(),

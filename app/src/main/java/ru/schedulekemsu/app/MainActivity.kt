@@ -17,16 +17,24 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
+import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
+import ru.schedulekemsu.app.presentation.session.AppUiState
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
 import ru.schedulekemsu.app.ui.auth.LoginCodeForm
 import ru.schedulekemsu.app.ui.auth.LoginPasswordDialog
 import ru.schedulekemsu.app.ui.auth.LoginScreen
 import ru.schedulekemsu.app.ui.design.ScheduleAppTheme
-import ru.schedulekemsu.app.ui.state.AppUiState
 
 class MainActivity : ComponentActivity() {
   private val appContainer by lazy { (application as KemsuApplication).appContainer }
+  private val sessionModel by lazy {
+    ViewModelProvider(
+      this,
+      appContainer.appSessionViewModelFactory
+    )[AppSessionViewModel::class.java]
+  }
   private val authModel by lazy {
     ViewModelProvider(this, appContainer.authViewModelFactory)[AuthViewModel::class.java]
   }
@@ -42,36 +50,46 @@ class MainActivity : ComponentActivity() {
   private val model by lazy {
     ViewModelProvider(this, appContainer.scheduleViewModelFactory)[ScheduleViewModel::class.java]
   }
-    private var resumed by mutableStateOf(false)
+  private var resumed by mutableStateOf(false)
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        enableEdgeToEdge()
-        setContent {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    enableEdgeToEdge()
+    val shell = sessionModel
+    setContent {
       val theme by settingsModel.theme.collectAsStateWithLifecycle()
-            val app by model.appState.collectAsStateWithLifecycle()
+      val app by shell.appState.collectAsStateWithLifecycle()
       val session by appContainer.authRepository.state.collectAsStateWithLifecycle()
-            val showSchedule = app.hasSession && !app.logoutPending
+      val showSchedule =
+        app.hasSession && app.account?.matchesScheduleAccount(session.account) == true
       val account = session.account
       LaunchedEffect(showSchedule) {
         if (!showSchedule) {
           profileModel.onProfileScreenVisible(false)
         }
       }
-      LaunchedEffect(model, authModel) {
+      LaunchedEffect(shell, model, authModel) {
         launch {
-          model.recoveryRequests.collect { authModel.startRecovery() }
+          shell.recoveryRequests.collect { authModel.startRecovery() }
         }
         launch {
-          authModel.recoveryNotices.collect { notice -> model.showRecoveryNotice(notice) }
+          authModel.recoveryNotices.collect { notice ->
+            if (model.scheduleState.value.section == ScheduleSection.OWN) {
+              shell.showRecoveryNotice(notice)
+              model.showRecoveryNotice(notice)
+            }
+          }
         }
       }
-            ScheduleAppTheme(theme, hasHeader = showSchedule) {
-                SideEffect {
-                    if (app.hasSession && !app.preparingSchedule) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                }
+      ScheduleAppTheme(theme, hasHeader = showSchedule) {
+        SideEffect {
+          if (showSchedule && !app.preparingSchedule) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+          } else {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+          }
+        }
         if (app.ready) {
           key(rememberAccountScope(account.takeIf { showSchedule })) {
             val controller = rememberScheduleNavController(showSchedule && account != null)
@@ -83,6 +101,7 @@ class MainActivity : ComponentActivity() {
                 settingsModel,
                 controller,
                 account,
+                onLogout = shell::logout,
               )
             }
           }
@@ -91,38 +110,38 @@ class MainActivity : ComponentActivity() {
           authModel = authModel,
           app = app,
           showLogin = !showSchedule,
-          showRecovery = resumed && app.hasSession && session.account != null && !app.logoutPending,
-          onRetryLogout = model::logout,
-          onRetrySessionRestore = model::retrySessionRestore,
-          onCancelRecovery = model::cancelPendingRefresh,
+          showRecovery = resumed && showSchedule,
+          onRetryLogout = shell::logout,
+          onRetrySessionRestore = shell::retrySessionRestore,
+          onCancelRecovery = shell::cancelPendingRefresh,
         )
-            }
-        }
+      }
     }
+  }
 
-    override fun onStart() {
-        super.onStart()
-        model.onScreenStarted()
+  override fun onStart() {
+    super.onStart()
+    model.onScreenStarted()
     profileModel.onScreenStarted()
-    }
+  }
 
-    override fun onResume() {
-        super.onResume()
-        resumed = true
-    }
+  override fun onResume() {
+    super.onResume()
+    resumed = true
+  }
 
-    override fun onPause() {
-        resumed = false
-        super.onPause()
-    }
+  override fun onPause() {
+    resumed = false
+    super.onPause()
+  }
 
-    override fun onStop() {
-        super.onStop()
+  override fun onStop() {
+    super.onStop()
     if (!isChangingConfigurations) {
       model.onScreenStopped()
       profileModel.onScreenStopped()
     }
-    }
+  }
 }
 
 @Composable

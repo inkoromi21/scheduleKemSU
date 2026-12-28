@@ -42,29 +42,6 @@ internal class ExternalScheduleRepository(
       ttl = policy.relatedScheduleSyncInterval,
     )
 
-  fun needsNetworkLoadForDay(
-    table: TimeTable?,
-    day: Int,
-    calendar: LocalAcademicCalendar,
-  ): Boolean = !ScheduleDateQuery.isDayCovered(table, day, calendar)
-
-  suspend fun loadDayIfUncovered(
-    choice: Choice,
-    cached: TimeTable?,
-    knownPersonal: Boolean,
-    day: Int,
-    calendar: LocalAcademicCalendar,
-  ): TimeTable {
-    if (cached != null && !needsNetworkLoadForDay(cached, day, calendar)) {
-      return cached
-    }
-    return loadRequestedSchedule(
-      choice = choice,
-      knownPersonal = knownPersonal,
-      selectedDay = day,
-    )
-  }
-
   // Missing days belong to the DAY slot. A silent TTL refresh has no manual
   // indicator, so starting it too would let the screen request the same day.
   fun shouldRefreshOnOpen(table: TimeTable, day: Int, calendar: LocalAcademicCalendar): Boolean =

@@ -36,6 +36,7 @@ import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
+import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
 import ru.schedulekemsu.app.reply
 
@@ -165,9 +166,17 @@ internal class AppContainerTest : EiosApiTestSupport() {
           viewModel.dependency("externalScheduleRepository"),
         )
         assertSame(container.cacheStore, viewModel.dependency("cacheStore"))
-        assertSame(container.directoryRepository, viewModel.dependency("directoryRepository"))
+        assertSame(
+          container.directoryRepository,
+          viewModel.dayActions.dependency("directoryRepository")
+        )
         assertSame(container.settingsRepository, viewModel.dependency("settingsRepository"))
-        assertSame(container.localSessionRestorer, viewModel.dependency("localSessionRestorer"))
+        val shell = container.appSessionViewModelFactory.create(AppSessionViewModel::class.java)
+        assertSame(container.localSessionRestorer, shell.dependency("localSessionRestorer"))
+        assertSame(container.authRepository, shell.dependency("authRepository"))
+        assertSame(container.scheduleOperations, shell.dependency("scheduleOperations"))
+        assertSame(container.settingsRepository, shell.dependency("settingsRepository"))
+        assertSame(container.cacheStore, shell.dependency("cacheStore"))
         assertTrue(container.networkStatus.connections.first().online)
 
         val unsupported = runCatching {

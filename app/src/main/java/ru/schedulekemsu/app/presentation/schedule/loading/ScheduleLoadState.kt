@@ -1,11 +1,16 @@
 package ru.schedulekemsu.app.presentation.schedule.loading
 
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.awaitScheduleResult
 import ru.schedulekemsu.app.cacheReadFailure
@@ -27,10 +32,33 @@ internal val ScheduleRefreshSlot.task: ScheduleTask
 
 /** Screen-local indicator transitions. No jobs or authorization data are retained here. */
 internal class ScheduleLoadState(
-  private val screen: MutableStateFlow<ScheduleUiState>,
-  private val operations: ScheduleOperations,
+  val screen: MutableStateFlow<ScheduleUiState>,
+  val operations: ScheduleOperations,
 ) {
   val owner = Any()
+
+  fun cancelTask(task: ScheduleTask) {
+    operations.cancel(owner, matches = { it == task })
+  }
+
+  fun launchTracked(
+    scope: CoroutineScope,
+    task: ScheduleTask,
+    context: CoroutineContext = EmptyCoroutineContext,
+    action: suspend CoroutineScope.(() -> Boolean) -> Unit,
+  ) {
+    val destination = if (task.visible) destination() ?: return else null
+    val account = destination?.account ?: screen.value.account
+    val work = ScheduleWork(owner, task, account, destination)
+    val token = Any()
+    val job = scope.launch(context, start = CoroutineStart.LAZY) {
+      val isCurrent = { operations.owns(owner, task, token, destination()) }
+      if (isCurrent()) {
+        action(isCurrent)
+      }
+    }
+    operations.start(work, token, job)
+  }
 
   fun destination(state: ScheduleUiState = screen.value): ScheduleDestination? {
     if (!state.hasSession || state.logoutPending || state.cacheClearing) return null

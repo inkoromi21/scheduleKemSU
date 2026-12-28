@@ -20,6 +20,7 @@ import ru.schedulekemsu.app.domain.model.AccountIdentity
 
 internal data class LocalScheduleCache(
   val schedules: List<TimeTable> = emptyList(),
+  val owner: AccountIdentity? = null,
   val academicPeriod: AcademicPeriod? = null,
   val observedWeeks: Map<Int, ObservedAcademicWeek> = emptyMap(),
 ) {
@@ -130,7 +131,11 @@ internal class ScheduleCacheStore(
   ): Boolean = publish(start) { snapshot(schedules, calendar) } != null
 
   private fun snapshot(schedules: List<TimeTable>, calendar: LocalAcademicCalendar) =
-    LocalScheduleCache(schedules.toList(), calendar.period, calendar.observedWeeks.toMap())
+    LocalScheduleCache(
+      schedules = schedules.toList(),
+      academicPeriod = calendar.period,
+      observedWeeks = calendar.observedWeeks.toMap(),
+    )
 
   private fun publish(
     start: Generation,
@@ -139,7 +144,7 @@ internal class ScheduleCacheStore(
     if (!isCurrent(start)) {
       return null
     }
-    transform(cacheState.value).also { cacheState.value = it }
+    transform(cacheState.value).copy(owner = start.account).also { cacheState.value = it }
   }
 
   suspend fun <Result> withStorageLock(block: suspend () -> Result): Result =

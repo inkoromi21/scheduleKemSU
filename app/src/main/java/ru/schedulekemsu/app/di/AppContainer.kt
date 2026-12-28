@@ -54,6 +54,7 @@ import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
+import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
 
 /**
@@ -326,6 +327,34 @@ internal class AppContainer internal constructor(
     }
   }
 
+  val appSessionViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+      require(modelClass.isAssignableFrom(AppSessionViewModel::class.java)) {
+        "Unsupported ViewModel class: ${modelClass.name}"
+      }
+      val scope = viewModelScopeFactory?.invoke()
+      return if (scope == null) {
+        AppSessionViewModel(
+          authRepository,
+          localSessionRestorer,
+          settingsRepository,
+          cacheStore,
+          scheduleOperations,
+        )
+      } else {
+        AppSessionViewModel(
+          authRepository,
+          localSessionRestorer,
+          settingsRepository,
+          cacheStore,
+          scheduleOperations,
+          scope,
+        )
+      } as T
+    }
+  }
+
   val scheduleViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -342,7 +371,6 @@ internal class AppContainer internal constructor(
           externalScheduleRepository = externalScheduleRepository,
           directoryRepository = directoryRepository,
           settingsRepository = settingsRepository,
-          localSessionRestorer = localSessionRestorer,
           networkStatus = networkStatus,
           accountStorageContextProvider = { accountStorageContext },
           diagnosticLog = diagnosticLog,
@@ -357,7 +385,6 @@ internal class AppContainer internal constructor(
           externalScheduleRepository = externalScheduleRepository,
           directoryRepository = directoryRepository,
           settingsRepository = settingsRepository,
-          localSessionRestorer = localSessionRestorer,
           networkStatus = networkStatus,
           accountStorageContextProvider = { accountStorageContext },
           diagnosticLog = diagnosticLog,

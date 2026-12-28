@@ -354,11 +354,14 @@ internal fun TimeTable.academicWeekOn(
     day: Int, activePeriod: AcademicPeriod?, observations: Map<Int, ObservedAcademicWeek>
 ): ObservedAcademicWeek? = academicWeekOn(day, LocalAcademicCalendar(activePeriod, observations))
 
-internal fun TimeTable.academicWeekOn(day: Int, calendar: LocalAcademicCalendar): ObservedAcademicWeek? {
+internal fun TimeTable.academicWeekOn(
+  day: Int,
+  calendar: LocalAcademicCalendar,
+  data: ScheduleDayData? = dayDataOn(day, calendar),
+): ObservedAcademicWeek? {
     val period = calendar.period
   val observations = calendar.validObservationsFor(day) ?: return null
     val panel = confirmedWeekForPanel(mondayOf(day), day, period, calendar.observedWeeks)
-    val data = dayDataOn(day, calendar)
     val anchor = observations.maxByOrNull { it.day }
     // Without period bounds only use the observed panel or coverage established
     // by the timetable itself. A bare anchor cannot establish a semester end.

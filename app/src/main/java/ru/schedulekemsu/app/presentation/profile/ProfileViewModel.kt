@@ -251,7 +251,6 @@ internal class ProfileViewModel(
           cancelAllOperations()
           localState.value = LocalProfileUiState(profile = profileRepository.cachedProfile())
           wasWaiting = waitsForUser
-          loadPersistedSubgroups(account)
           if (profileScreenVisible) {
             refreshProfile(immediate = true)
           }
@@ -476,19 +475,6 @@ internal class ProfileViewModel(
           )
         }
       }
-    }
-  }
-
-  private suspend fun loadPersistedSubgroups(account: AccountIdentity) {
-    if (account.role != AccountType.STUDENT) {
-      return
-    }
-    try {
-      settingsRepository.selectedSubgroups()
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (_: Exception) {
-      // Keep last known subgroup map when local storage is temporarily unavailable.
     }
   }
 

@@ -8,10 +8,7 @@ import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.TimeTable
-import ru.schedulekemsu.app.academicWeekOn
-import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
-import ru.schedulekemsu.app.domain.calendar.ScheduleRangeResult
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.matchesTeacher
@@ -63,20 +60,7 @@ internal data class ScheduleUiState(
       personalScheduleError == null
 
   val personalSchedules: List<TimeTable>
-    get() = when (account?.role) {
-      AccountType.TEACHER -> {
-        val personal = saved.firstOrNull { table ->
-          table.snapshot.personal &&
-            table.choice.kind == ScheduleKind.TEACHER &&
-            account.teacherName?.let { name -> table.choice.name.matchesTeacher(name) } == true
-        }
-        listOfNotNull(personal)
-      }
-
-      else -> saved.filter { table ->
-        table.choice.kind == ScheduleKind.GROUP && table.snapshot.personal
-      }
-    }
+    get() = saved.personalSchedulesFor(account)
 
   val visibleSchedule: TimeTable?
     get() = schedule.takeIf { section == ScheduleSection.OWN }
@@ -186,32 +170,25 @@ internal data class ScheduleUiState(
     return copy(selectedDay = day, scheduleVisit = visit.copy(selectedDay = day))
   }
 
-  fun daySchedule(day: Int = selectedDay): DayScheduleResult =
-    ScheduleDateQuery.daySchedule(visibleSchedule, day, academicCalendar)
+  fun isDayCovered(day: Int = selectedDay): Boolean =
+    ScheduleDateQuery.isDayCovered(visibleSchedule, day, academicCalendar)
 
-  fun weekSchedule(day: Int = selectedDay): ScheduleRangeResult =
-    ScheduleDateQuery.weekSchedule(visibleSchedule, day, academicCalendar)
+  private fun missingDay(day: Int): Boolean =
+    academicPeriod?.let { day > it.lastDay } != true && !isDayCovered(day)
 
-  fun isDayCovered(day: Int = selectedDay): Boolean = daySchedule(day) is DayScheduleResult.Covered
-
-  fun academicWeek(day: Int = selectedDay): ObservedAcademicWeek? =
-    visibleSchedule?.academicWeekOn(day, academicCalendar)
-
-  fun isLoadingForDay(day: Int = selectedDay): Boolean {
+  fun isLoadingForDay(day: Int = selectedDay, missing: Boolean = missingDay(day)): Boolean {
     if (initialPersonalLoading) {
       return true
     }
     val key = refreshableSchedule?.key ?: return false
-    val afterSemester = academicPeriod?.let { period -> day > period.lastDay } == true
-    val missingDay = !afterSemester && !isDayCovered(day)
-    if (!missingDay) {
+    if (!missing) {
       return false
     }
     val target = ScheduleDayRequest(key, mondayOf(day))
     return key in openingSchedules || dayLoads[key] == target || manualRefreshes[key] == target
   }
 
-  fun needsEnsureForDay(day: Int = selectedDay): Boolean {
+  fun needsEnsureForDay(day: Int = selectedDay, missing: Boolean = missingDay(day)): Boolean {
     if (!hasSession ||
       section != ScheduleSection.OWN ||
       offline ||
@@ -222,8 +199,7 @@ internal data class ScheduleUiState(
       return false
     }
     val key = refreshableSchedule?.key ?: return false
-    val afterSemester = academicPeriod?.let { period -> day > period.lastDay } == true
-    if (afterSemester || isDayCovered(day)) {
+    if (!missing) {
       return false
     }
     val target = ScheduleDayRequest(key, mondayOf(day))
@@ -323,3 +299,19 @@ internal fun ScheduleUiState.withScheduleFailure(
 
   else -> this
 }
+
+internal fun List<TimeTable>.personalSchedulesFor(account: AccountIdentity?): List<TimeTable> =
+  when (account?.role) {
+    AccountType.TEACHER -> {
+      val personal = firstOrNull { table ->
+        table.snapshot.personal &&
+          table.choice.kind == ScheduleKind.TEACHER &&
+          account.teacherName?.let { name -> table.choice.name.matchesTeacher(name) } == true
+      }
+      listOfNotNull(personal)
+    }
+
+    else -> filter { table ->
+      table.choice.kind == ScheduleKind.GROUP && table.snapshot.personal
+    }
+  }

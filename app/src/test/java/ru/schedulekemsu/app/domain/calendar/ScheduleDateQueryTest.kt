@@ -2,8 +2,12 @@ package ru.schedulekemsu.app.domain.calendar
 
 import java.time.LocalDate
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.hours
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -14,7 +18,6 @@ import ru.schedulekemsu.app.AcademicPeriod
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosApiTestSupport
-import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.Lesson
 import ru.schedulekemsu.app.LocalAcademicCalendar
@@ -28,19 +31,18 @@ import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.WeekRange
 import ru.schedulekemsu.app.academicPeriod
-import ru.schedulekemsu.app.data.auth.AuthRepository
-import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
-import ru.schedulekemsu.app.data.network.ScheduleRequestGate
-import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
-import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
-import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
-import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
-import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
-import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.dayDataOn
 import ru.schedulekemsu.app.lessonsOn
 import ru.schedulekemsu.app.mondayOf
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayActions
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
+import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
 import ru.schedulekemsu.app.reply
+import ru.schedulekemsu.app.scheduleRepositoryTestGraph
 
 internal class ScheduleDateQueryTest : EiosApiTestSupport() {
   private fun json(source: String): JsonObject = Json.decodeFromString(source)
@@ -535,6 +537,58 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
   }
 
   @Test
+  fun projectionSeparatesEmptyMissingAndSavedDataWithRefreshWarning() {
+    val monday = epochDay(2026, 8, 31)
+    val (table, calendar) = semesterSetup(monday, weekCount = 16)
+    val key = table.choice.key
+    val state = ScheduleUiState(
+      hasSession = true,
+      schedule = table,
+      academicPeriod = calendar.period,
+      observedWeeks = calendar.observedWeeks,
+      refreshErrors = setOf(key),
+      refreshMessages = mapOf(key to "Ошибка обновления"),
+    )
+    val saved = ScheduleDayUiState(state, monday)
+    assertEquals("Математика", saved.lessons.first().subject)
+    assertEquals(1, saved.academicWeek?.number)
+    assertEquals("Ошибка обновления", saved.refreshWarning)
+    assertEquals(saved.refreshWarning, saved.status)
+    assertEquals(null, saved.emptyWarning)
+    assertTrue(saved.refreshFailed)
+    assertFalse(saved.loading)
+    val empty = ScheduleDayUiState(state, monday + 1)
+    assertTrue(empty.result is DayScheduleResult.Covered)
+    assertTrue(empty.lessons.isEmpty())
+    assertEquals("В сохранённом расписании занятий нет.", empty.emptyWarning)
+    assertFalse(empty.missing)
+    assertFalse(empty.loading)
+    assertFalse(empty.needsEnsure)
+    val outside = ScheduleDayUiState(state, monday + 16 * 7)
+    assertTrue(outside.afterSemester)
+    assertFalse(outside.canRefresh)
+    assertFalse(outside.needsEnsure)
+    val absent = state.copy(schedule = null, openedSchedule = table.choice)
+    val missing = ScheduleDayUiState(absent, monday)
+    val result = missing.result as DayScheduleResult.Uncovered
+    assertEquals(ScheduleUncoveredReason.NO_SCHEDULE, result.reason)
+    assertTrue(missing.missing)
+    assertTrue(missing.needsEnsure)
+    val request = ScheduleDayRequest(key, monday)
+    val loading = ScheduleDayUiState(absent.copy(dayLoads = mapOf(key to request)), monday)
+    assertTrue(loading.loading)
+    assertFalse(loading.needsEnsure)
+    val failed = ScheduleDayUiState(
+      absent.copy(dayLoadFailures = setOf(request), dayMessages = mapOf(request to "Ошибка")),
+      monday,
+    )
+    assertTrue(failed.canRefresh)
+    assertFalse(failed.needsEnsure)
+    assertFalse(failed.loading)
+    assertEquals("Ошибка", failed.missingMessage)
+  }
+
+  @Test
   fun repositoryBrowsingInsideCoveredMatrixMakesZeroNetworkRequestsWhilePreservingTtl() =
     runBlocking {
       val paths = CopyOnWriteArrayList<String>()
@@ -560,45 +614,9 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
           else -> error("Unexpected path: ${request.url.encodedPath}")
         }
       }
-      val manager = EiosSessionManager(api) {}
-      val authRepository = AuthRepository(manager)
-      val authorizedClient = SessionAuthorizedClient(manager)
-      val requestGate = ScheduleRequestGate(authorizedClient, clock = clock, browser = true)
-      val cacheStore = ScheduleCacheStore(authorizedClient)
-      val calendarRepository = AcademicCalendarRepository(
-        authorizedClient,
-        requestGate,
-        cacheStore,
-        clock,
-      )
-      val studyRepository = StudyRepository(
-        authorizedClient,
-        requestGate,
-        onSemesterChanged = calendarRepository::invalidateSemesterCalendar,
-      )
-      val tableLoader = ScheduleTableLoader(
-        authorizedClient = authorizedClient,
-        requestGate = requestGate,
-        calendarRepository = calendarRepository,
-        studyRepository = studyRepository,
-        isPersonal = cacheStore::isPersonal,
-        clock = clock,
-      )
-      val semesterSynchronizer = SemesterSynchronizer(
-        requestGate = requestGate,
-        cacheStore = cacheStore,
-        calendarRepository = calendarRepository,
-        tableLoader = tableLoader,
-        clock = clock,
-      )
-      val repository = ExternalScheduleRepository(
-        requestGate = requestGate,
-        cacheStore = cacheStore,
-        tableLoader = tableLoader,
-        semesterSynchronizer = semesterSynchronizer,
-        policy = policy,
-        clock = clock,
-      )
+      val graph = scheduleRepositoryTestGraph(api, policy = policy, clock = clock)
+      val authRepository = graph.authRepository
+      val repository = graph.externalScheduleRepository
       authRepository.session = Session(
         login = "student-1",
         access = "a",
@@ -618,6 +636,34 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
         receivedAt = clock.epochMillis(),
       )
       val groupChoice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+      val account = checkNotNull(authRepository.currentAccount())
+      val screen = MutableStateFlow(
+        ScheduleUiState(
+          account = account,
+          hasSession = true,
+          schedule = cachedGroup,
+          academicPeriod = calendar.period,
+          observedWeeks = calendar.observedWeeks,
+        ),
+      )
+      val operations = ScheduleOperations(OwnedJobRegistry(), authRepository::currentAccount) { 0L }
+      operations.admit(account)
+      val actions = ScheduleDayActions(
+        scope = this,
+        loads = ScheduleLoadState(screen, operations),
+        authRepository = authRepository,
+        cacheStore = graph.cacheStore,
+        directoryRepository = graph.directoryRepository,
+        externalScheduleRepository = repository,
+        online = { true },
+        accountStorageContextProvider = { EmptyCoroutineContext },
+        restoreSessionForRefresh = { _, _ -> error("Unexpected recovery") },
+        retryInitialSchedule = { error("Unexpected initial synchronization") },
+        warmOpenedSemester = { _, _ -> error("Unexpected warmup") },
+        refreshCalendar = { _, current -> graph.cacheStore.refreshLocalCalendar(current) },
+        navigate = { _, _ -> error("Unexpected navigation") },
+        diagnosticLog = {},
+      )
 
       // Navigating across 31 days (full month + multiple weeks) inside covered semester: 0 requests.
       val monthRange = ScheduleDateQuery.rangeSchedule(
@@ -629,15 +675,14 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
       assertTrue(monthRange.isFullyCovered)
       for (dayResult in monthRange.days) {
         assertTrue(ScheduleDateQuery.isDayCovered(cachedGroup, dayResult.day, calendar))
-        assertFalse(repository.needsNetworkLoadForDay(cachedGroup, dayResult.day, calendar))
-        val returned = repository.loadDayIfUncovered(
-          choice = groupChoice,
-          cached = cachedGroup,
-          knownPersonal = false,
-          day = dayResult.day,
-          calendar = calendar,
-        )
-        assertEquals(cachedGroup, returned)
+        screen.value = screen.value.withSelectedDay(dayResult.day)
+        val day = ScheduleDayUiState(screen.value, dayResult.day)
+        assertFalse(day.needsEnsure)
+        assertFalse(day.loading)
+        assertEquals(dayResult, day.result)
+        actions.ensureScheduleDay(groupChoice, dayResult.day)
+        assertEquals(cachedGroup, screen.value.visibleSchedule)
+        assertTrue(screen.value.dayLoads.isEmpty())
       }
       assertEquals(0, paths.size)
 
@@ -650,19 +695,16 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
       assertTrue(repository.shouldRefreshOnOpen(cachedGroup, startMonday + 7, calendar))
       assertEquals(0, paths.size)
 
-      // Day outside covered semester triggers network load via loadDayIfUncovered.
+      // Explicit DAY request beyond the cached matrix must reach the production loader.
       val uncoveredDay = startMonday + 16 * 7
       assertFalse(ScheduleDateQuery.isDayCovered(cachedGroup, uncoveredDay, calendar))
-      assertTrue(repository.needsNetworkLoadForDay(cachedGroup, uncoveredDay, calendar))
+      screen.value = screen.value.withSelectedDay(uncoveredDay)
       assertFalse(repository.shouldRefreshOnOpen(cachedGroup, uncoveredDay, calendar))
 
-      repository.loadDayIfUncovered(
-        choice = groupChoice,
-        cached = cachedGroup,
-        knownPersonal = false,
-        day = uncoveredDay,
-        calendar = calendar,
-      )
+      actions.ensureScheduleDay(groupChoice, uncoveredDay)
+      assertTrue(groupChoice.key in screen.value.dayLoads)
+      withTimeout(5_000) { screen.first { it.dayLoads.isEmpty() } }
+      assertEquals(uncoveredDay, screen.value.selectedDay)
       assertEquals(
         listOf(
           "/api/schedule/integration/groupSchedule",

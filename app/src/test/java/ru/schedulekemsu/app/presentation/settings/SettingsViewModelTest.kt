@@ -30,7 +30,6 @@ import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ScheduleConnection
-import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.data.settings.AppearanceStore
@@ -38,6 +37,7 @@ import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
+import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
 internal class SettingsViewModelTest : EiosApiTestSupport() {
@@ -52,11 +52,11 @@ internal class SettingsViewModelTest : EiosApiTestSupport() {
       val settingsModel = ViewModelProvider(store, container.settingsViewModelFactory)[
         SettingsViewModel::class.java,
       ]
-      val scheduleModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-        ScheduleViewModel::class.java,
+      val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+        AppSessionViewModel::class.java,
       ]
       withTimeout(5_000L) {
-        scheduleModel.appState.first { app -> app.ready && app.hasSession }
+        shell.appState.first { app -> app.ready && app.hasSession }
       }
 
       settingsModel.setTheme(AppThemeMode.DARK)
@@ -71,9 +71,9 @@ internal class SettingsViewModelTest : EiosApiTestSupport() {
       assertEquals(AppThemeMode.DARK, saved.themeMode)
 
       // Logout resets session and per-account state while preserving device theme.
-      scheduleModel.logout()
+      shell.logout()
       withTimeout(5_000L) {
-        scheduleModel.appState.first { app -> !app.hasSession && !app.logoutPending }
+        shell.appState.first { app -> !app.hasSession && !app.logoutPending }
       }
       assertEquals(AppThemeMode.DARK, settingsModel.uiState.value.themeMode)
       assertNull(settingsModel.uiState.value.cacheUsage)
@@ -184,11 +184,11 @@ internal class SettingsViewModelTest : EiosApiTestSupport() {
       val searchModel = ViewModelProvider(store, container.searchViewModelFactory)[
         SearchViewModel::class.java,
       ]
-      val scheduleModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-        ScheduleViewModel::class.java,
+      val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+        AppSessionViewModel::class.java,
       ]
       withTimeout(5_000L) {
-        scheduleModel.appState.first { app -> app.ready && app.hasSession }
+        shell.appState.first { app -> app.ready && app.hasSession }
       }
 
       searchModel.openSearch()

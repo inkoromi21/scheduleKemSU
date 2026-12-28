@@ -52,6 +52,7 @@ import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
+import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
 internal class ProfileViewModelTest : EiosApiTestSupport() {
@@ -268,6 +269,9 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
     )
     val store = ViewModelStore()
     try {
+      val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+        AppSessionViewModel::class.java,
+      ]
       val scheduleModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
         ScheduleViewModel::class.java,
       ]
@@ -276,7 +280,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
       ]
 
       withTimeout(5_000L) {
-        scheduleModel.appState.first { app -> app.ready && app.hasSession }
+        shell.appState.first { app -> app.ready && app.hasSession }
       }
       val anchorMonday = mondayOf(kemerovoDay(FIXED_NOW_MILLIS))
       container.cacheStore.seedLocalCache(

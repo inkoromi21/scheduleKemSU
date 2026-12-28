@@ -36,6 +36,7 @@ import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.kemerovoDay
+import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
 internal class SearchViewModelTest : EiosApiTestSupport() {
@@ -411,11 +412,14 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         val searchViewModel = ViewModelProvider(store, container.searchViewModelFactory)[
           SearchViewModel::class.java,
         ]
+        val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+          AppSessionViewModel::class.java,
+        ]
         val scheduleViewModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
           ScheduleViewModel::class.java,
         ]
         withTimeout(5_000L) {
-          scheduleViewModel.appState.first { app -> app.ready && app.hasSession }
+          shell.appState.first { app -> app.ready && app.hasSession }
         }
 
         // Unknown choice is rejected when search is closed or not present in directories.

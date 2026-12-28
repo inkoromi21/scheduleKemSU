@@ -36,6 +36,7 @@ import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
 internal class AuthViewModelTest : EiosApiTestSupport() {
@@ -624,13 +625,16 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
         val authModel = ViewModelProvider(store, container.authViewModelFactory)[
           AuthViewModel::class.java,
         ]
+        val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+          AppSessionViewModel::class.java,
+        ]
         val scheduleModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
           ScheduleViewModel::class.java,
         ]
 
         // Wait for startup restore (empty storage) to finish.
         withTimeout(5_000L) {
-          scheduleModel.appState.first { app -> app.ready && !app.hasSession }
+          shell.appState.first { app -> app.ready && !app.hasSession }
         }
 
         // Sign in strictly via AuthViewModel; ScheduleViewModel observes AuthRepository.state.
@@ -639,13 +643,14 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
         authModel.awaitState { state -> !state.busy && state.hasSession }
 
         val appState = withTimeout(5_000L) {
-          scheduleModel.appState.first { app -> app.hasSession }
+          shell.appState.first { app -> app.hasSession }
         }
         assertTrue(appState.hasSession)
+        withTimeout(5_000) { scheduleModel.scheduleState.first { it.hasSession } }
         assertEquals("student-shared", container.authRepository.currentAccount()?.login)
 
-        // Logout via ScheduleViewModel clears AuthViewModel session state reactively.
-        scheduleModel.logout()
+        // Logout via AppSessionViewModel clears AuthViewModel session state reactively.
+        shell.logout()
         val signedOutAuth = authModel.awaitState { state -> !state.hasSession }
         assertEquals(EiosAuthPhase.SIGNED_OUT, signedOutAuth.authorization.phase)
         store.clear()

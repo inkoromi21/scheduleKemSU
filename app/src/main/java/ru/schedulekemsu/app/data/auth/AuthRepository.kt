@@ -1,5 +1,7 @@
 package ru.schedulekemsu.app.data.auth
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -138,6 +140,8 @@ internal class AuthRepository(
       return existing
     }
     val restored = readStoredSession() ?: return null
+    currentCoroutineContext().ensureActive()
+    if (sessionManager.session != null) return null
     session = restored
     sessionManager.session
   }

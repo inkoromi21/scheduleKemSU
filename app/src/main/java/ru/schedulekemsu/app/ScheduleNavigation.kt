@@ -263,6 +263,7 @@ internal fun ScheduleAppNavigation(
   settingsModel: SettingsViewModel,
   navController: NavHostController,
   account: AccountIdentity,
+  onLogout: () -> Unit,
 ) {
   val state by model.scheduleState.collectAsStateWithLifecycle()
   if (state.account?.matchesScheduleAccount(account) != true) {
@@ -308,11 +309,11 @@ internal fun ScheduleAppNavigation(
   val scheduleActions = remember(model, navController) {
     ScheduleScreenActions(
       onSelectDay = model::selectDay,
-      onRefreshVisibleSchedule = model::refreshVisibleSchedule,
-      onEnsureScheduleDay = model::ensureScheduleDay,
+      onRefreshVisibleSchedule = model.dayActions::refreshVisibleSchedule,
+      onEnsureScheduleDay = model.dayActions::ensureScheduleDay,
       onRetryInitialSchedule = model::retryInitialSchedule,
-      onOpenLessonParticipant = model::openLessonParticipant,
-      onCancelParticipantLookup = model::cancelParticipantLookup,
+      onOpenLessonParticipant = model.dayActions::openLessonParticipant,
+      onCancelParticipantLookup = model.dayActions::cancelParticipantLookup,
       onReturnToOwn = onReturnToOwn,
     )
   }
@@ -427,7 +428,7 @@ internal fun ScheduleAppNavigation(
             onRetryProfile = profileModel::retryProfile,
             onSelectSubgroup = profileModel::selectSubgroup,
             onSelectTheme = settingsModel::setTheme,
-            onLogout = model::logout,
+            onLogout = onLogout,
             modifier = contentModifier,
           )
         }
@@ -442,7 +443,7 @@ internal fun ScheduleAppNavigation(
           onRetryProfile = profileModel::retryProfile,
           onSelectSubgroup = profileModel::selectSubgroup,
           onSelectTheme = settingsModel::setTheme,
-          onLogout = model::logout,
+          onLogout = onLogout,
           modifier = contentModifier,
         )
       },

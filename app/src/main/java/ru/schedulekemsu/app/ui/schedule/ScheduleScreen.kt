@@ -49,14 +49,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthPhase
-import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.profile.ProfileUiState
-import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.settings.SettingsUiState
@@ -382,23 +380,16 @@ private fun ScheduleContent(
   isActive: Boolean,
 ) {
   val opened = state.openedSchedule
-  val schedule = state.visibleSchedule
-  val refreshChoice = state.refreshableSchedule
+  val day = remember(state, selectedDay) { ScheduleDayUiState(state, selectedDay) }
+  val schedule = day.schedule
+  val refreshChoice = day.choice
   val pullState = rememberPullToRefreshState()
   val scheduleKey = refreshChoice?.key
-  val refreshing = scheduleKey in state.manualRefreshes
-  val calendar = state.academicCalendar
-  val afterSemester = state.isAfterSemester(selectedDay)
-  val missingDay = state.isMissingDay(selectedDay, afterSemester)
-  val dayLoadFailed = state.isDayLoadFailed(scheduleKey, selectedDay)
-  val checkingCache = scheduleKey in state.openingSchedules
-  val loadingDay = scheduleKey in state.dayLoads
-  val scheduleLoading = state.isLoadingForDay(selectedDay)
-  val academicWeek = remember(schedule, selectedDay, calendar) {
-    state.academicWeek(selectedDay)
-  }
+  val refreshing = day.refreshing
+  val missingDay = day.missing
+  val scheduleLoading = day.loading
   val loadedContentReveal = rememberLoadingReveal(scheduleLoading)
-  val refreshEnabled = state.canPullRefresh(afterSemester, refreshChoice != null, checkingCache)
+  val refreshEnabled = day.canRefresh
   LaunchedEffect(
     isActive,
     scheduleKey,
@@ -410,17 +401,17 @@ private fun ScheduleContent(
     state.logoutPending,
     state.hasSession,
     state.section,
-    checkingCache,
-    loadingDay,
+    day.checkingCache,
+    day.loadingDay,
     refreshing,
-    dayLoadFailed,
+    day.failed,
     state.dayLoadFailures,
     state.dayLoads,
     schedule,
     state.academicPeriod,
     state.observedWeeks,
   ) {
-    if (isActive && state.needsEnsureForDay(selectedDay)) {
+    if (isActive && day.needsEnsure) {
       refreshChoice?.let { actions.onEnsureScheduleDay(it, selectedDay) }
     }
   }
@@ -458,15 +449,9 @@ private fun ScheduleContent(
         scheduleLoading || missingDay -> item(key = "timetable") {
           ScheduleMissingDayItem(
             state = state,
-            opened = opened,
-            refreshChoice = refreshChoice,
-            scheduleKey = scheduleKey,
+            day = day,
             daysState = daysState,
             firstDay = firstDay,
-            selectedDay = selectedDay,
-            academicWeek = academicWeek,
-            scheduleLoading = scheduleLoading,
-            refreshEnabled = refreshEnabled,
             onDaySelected = onDaySelected,
             actions = actions,
           )
@@ -475,13 +460,9 @@ private fun ScheduleContent(
         schedule != null -> item(key = "timetable") {
           ScheduleLoadedItem(
             state = state,
-            schedule = schedule,
-            opened = opened,
-            scheduleKey = scheduleKey,
+            day = day,
             daysState = daysState,
             firstDay = firstDay,
-            selectedDay = selectedDay,
-            dayLoadFailed = dayLoadFailed,
             timetableMinHeight = timetableMinHeight,
             onDaySelected = onDaySelected,
             actions = actions,
@@ -510,66 +491,27 @@ private fun ScheduleContent(
     }
 }
 
-private fun ScheduleUiState.isAfterSemester(selectedDay: Int): Boolean =
-  academicPeriod?.let { selectedDay > it.lastDay } == true
-
-private fun ScheduleUiState.isMissingDay(selectedDay: Int, afterSemester: Boolean): Boolean =
-  !afterSemester && refreshableSchedule != null && !isDayCovered(selectedDay)
-
-private fun ScheduleUiState.isDayLoadFailed(
-  scheduleKey: Pair<ScheduleKind, Int>?,
-  selectedDay: Int,
-): Boolean = scheduleKey?.let { ScheduleDayRequest(it, mondayOf(selectedDay)) } in dayLoadFailures
-
-private fun ScheduleUiState.canPullRefresh(
-  afterSemester: Boolean,
-  hasRefreshChoice: Boolean,
-  checkingCache: Boolean,
-): Boolean {
-  val ready = !afterSemester && hasSession && !offline && !busy && !cacheClearing && !logoutPending
-  val idle = if (hasRefreshChoice) !checkingCache else !personalSyncActive
-  return ready && idle
-}
-
 @Composable
 private fun ScheduleMissingDayItem(
   state: ScheduleUiState,
-  opened: Choice?,
-  refreshChoice: Choice?,
-  scheduleKey: Pair<ScheduleKind, Int>?,
+  day: ScheduleDayUiState,
   daysState: LazyListState,
   firstDay: Int,
-  selectedDay: Int,
-  academicWeek: ObservedAcademicWeek?,
-  scheduleLoading: Boolean,
-  refreshEnabled: Boolean,
   onDaySelected: (Int) -> Unit,
   actions: ScheduleScreenActions,
 ) {
   Column {
-    opened?.let {
+    state.openedSchedule?.let {
       ScheduleSource(it, actions.onReturnToOwn)
       Spacer(Modifier.height(KemsuDimensions.SourceGap))
     }
-    ScheduleWeekDays(daysState, firstDay, selectedDay, onDaySelected)
-    ScheduleDayHeading(selectedDay, academicWeek, weekLoading = scheduleLoading)
-    if (scheduleLoading) {
-      ScheduleAgendaSkeleton(showGroup = refreshChoice?.kind == ScheduleKind.TEACHER)
+    ScheduleWeekDays(daysState, firstDay, day.day, onDaySelected)
+    ScheduleDayHeading(day.day, day.academicWeek, weekLoading = day.loading)
+    if (day.loading) {
+      ScheduleAgendaSkeleton(showGroup = day.choice?.kind == ScheduleKind.TEACHER)
     } else {
-      val fallback = if (state.offline) {
-        "Нет интернета. Расписание на эту дату не сохранено."
-      } else {
-        "Не удалось загрузить расписание на выбранную дату."
-      }
-      val text = if (state.offline) {
-        state.scheduleVisit?.cacheReadWarning ?: fallback
-      } else {
-        state.message
-          ?: scheduleKey?.let { state.dayMessages[ScheduleDayRequest(it, mondayOf(selectedDay))] }
-          ?: fallback
-      }
       Text(
-        text,
+        day.missingMessage,
         Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         color = if (state.offline) {
           LocalKemsuColors.current.warning
@@ -581,8 +523,8 @@ private fun ScheduleMissingDayItem(
       Spacer(Modifier.height(KemsuDimensions.SourceGap))
       KemsuButton(
         "Повторить загрузку",
-        onClick = { actions.onRefreshVisibleSchedule(selectedDay, true) },
-        enabled = refreshEnabled,
+        onClick = { actions.onRefreshVisibleSchedule(day.day, true) },
+        enabled = day.canRefresh,
         secondary = true,
       )
     }
@@ -592,35 +534,26 @@ private fun ScheduleMissingDayItem(
 @Composable
 private fun ScheduleLoadedItem(
   state: ScheduleUiState,
-  schedule: TimeTable,
-  opened: Choice?,
-  scheduleKey: Pair<ScheduleKind, Int>?,
+  day: ScheduleDayUiState,
   daysState: LazyListState,
   firstDay: Int,
-  selectedDay: Int,
-  dayLoadFailed: Boolean,
   timetableMinHeight: Dp,
   onDaySelected: (Int) -> Unit,
   actions: ScheduleScreenActions,
   modifier: Modifier = Modifier,
 ) {
   Column(modifier) {
-    val selectedSubgroup = state.personalStudentTimetable?.choice?.id
-      ?.let(state.savedSubgroups::get)
+    val owner = checkNotNull(day.schedule).choice
     ScheduleTimetable(
-      schedule = schedule,
-      calendar = state.academicCalendar,
-      selectedDay = selectedDay,
+      selected = day,
+      owner = owner,
       onDaySelected = onDaySelected,
       daysState = daysState,
       firstDay = firstDay,
-      selectedSubgroup = selectedSubgroup,
-      failed = dayLoadFailed,
-      refreshFailed = scheduleKey in state.refreshErrors,
-      onRetry = { actions.onRefreshVisibleSchedule(selectedDay, true) },
+      onRetry = { actions.onRefreshVisibleSchedule(day.day, true) },
       modifier = Modifier.heightIn(min = timetableMinHeight),
       header = {
-        opened?.let {
+        state.openedSchedule?.let {
           ScheduleSource(it, actions.onReturnToOwn)
           Spacer(Modifier.height(KemsuDimensions.SourceGap))
         }
@@ -629,9 +562,9 @@ private fun ScheduleLoadedItem(
           Spacer(Modifier.height(KemsuDimensions.SourceGap))
         }
       },
-      status = { ScheduleStatus(state) },
-      onParticipantClick = { name, day, kind ->
-        actions.onOpenLessonParticipant(schedule.choice, name, day, kind)
+      status = { ScheduleStatus(day) },
+      onParticipantClick = { name, date, kind ->
+        actions.onOpenLessonParticipant(owner, name, date, kind)
       },
     )
   }
@@ -671,48 +604,38 @@ private fun ScheduleEmptyItem(
 }
 
 @Composable
-private fun ScheduleStatus(state: ScheduleUiState) {
-    val auth = state.authorization
-    val key = state.refreshableSchedule?.key
-    val refreshing = key in state.manualRefreshes || (state.personalSyncActive && state.openedSchedule == null && key !in state.refreshErrors)
-    val problem = when {
-        auth.phase.canOpenRecovery -> null
-        auth.phase == EiosAuthPhase.PASSWORD_REQUIRED ->
-            "При обновлении расписания потребуется пароль ЭИОС."
-        refreshing -> null
-        state.offline ->
-            if (state.visibleSchedule == null) "Нет интернета. Сохранённого расписания нет."
-            else "Нет интернета. Показаны сохранённые данные."
-        key != null && key in state.refreshErrors ->
-            state.refreshMessages[key] ?: "Не удалось обновить расписание."
-        state.visibleSchedule == null -> "Расписание ещё не загружено."
-        else -> null
-    }
-    val partialUpdate = state.partialScheduleUpdate && !refreshing &&
-        state.section == ScheduleSection.OWN && state.openedSchedule == null
-    if (problem == null && !partialUpdate) return
+private fun ScheduleStatus(day: ScheduleDayUiState) {
+  val problem = day.status
+  val partialUpdate = day.partialUpdate
+  if (problem == null && !partialUpdate) return
 
-    val colors = LocalKemsuColors.current
-    val statusColor = when {
-        auth.phase == EiosAuthPhase.PASSWORD_REQUIRED || state.offline -> colors.warning
-        key in state.refreshErrors ->
-            MaterialTheme.colorScheme.error
-        else -> colors.ink
-    }
-    KemsuCard(
-        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = KemsuShape.Compact,
-        contentPadding = PaddingValues(horizontal = KemsuDimensions.RowGap, vertical = KemsuDimensions.Gap),
-        verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap)
+  val colors = LocalKemsuColors.current
+  val statusColor = when {
+    day.statusWarning -> colors.warning
+    day.refreshFailed -> MaterialTheme.colorScheme.error
+    else -> colors.ink
+  }
+  KemsuCard(
+    modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    shape = KemsuShape.Compact,
+    contentPadding = PaddingValues(
+      horizontal = KemsuDimensions.RowGap,
+      vertical = KemsuDimensions.Gap
+    ),
+    verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap)
+  ) {
+    if (problem !=
+      null
     ) {
-        if (problem != null) Text(problem, color = statusColor, style = MaterialTheme.typography.bodySmall)
-        if (partialUpdate) {
-            Text(
-                "Обновление выполнено частично. Не все расписания удалось обновить. Сохранены последние успешно полученные данные.",
-                color = colors.warning,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
+      Text(problem, color = statusColor, style = MaterialTheme.typography.bodySmall)
     }
+    if (partialUpdate) {
+      Text(
+        "Обновление выполнено частично. Не все расписания удалось обновить. Сохранены последние успешно полученные данные.",
+        color = colors.warning,
+        style = MaterialTheme.typography.bodySmall
+      )
+    }
+  }
 }

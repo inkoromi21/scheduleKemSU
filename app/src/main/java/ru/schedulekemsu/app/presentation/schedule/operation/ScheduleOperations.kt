@@ -1,14 +1,30 @@
 package ru.schedulekemsu.app.presentation.schedule.operation
 
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.receiveAsFlow
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 
+/** Admission is published only after the account's local data is ready. */
+internal sealed interface ScheduleAdmission {
+  data object Closed : ScheduleAdmission
+  data object SigningOut : ScheduleAdmission
+  data object Clearing : ScheduleAdmission
+  data class Prepared(
+    val account: AccountIdentity,
+    val generation: Long,
+    val synchronize: Boolean,
+  ) : ScheduleAdmission
+}
+
 internal enum class ScheduleTask {
-  STARTUP,
   RECONNECT,
   LOCAL,
   SYNC,
@@ -64,23 +80,29 @@ internal class ScheduleOperations(
   private val currentAccount: () -> AccountIdentity?,
   private val cacheGeneration: () -> Long?,
 ) {
-  private var prepared: AccountIdentity? = null
-  private var admittedCacheGeneration: Long? = null
+  private val access = MutableStateFlow<ScheduleAdmission>(ScheduleAdmission.Closed)
+  val admission = access.asStateFlow()
+  private val requests = Channel<Unit>(Channel.CONFLATED)
+  val recoveryRequests = requests.receiveAsFlow().filter {
+    synchronized(registry) { pending?.let { allowed(it.destination.account) } == true }
+  }
   private var pending: ManualScheduleAction? = null
   private val foreground = mutableSetOf<Pair<ScheduleKind, Int>>()
 
-  fun admit(account: AccountIdentity) = synchronized(registry) {
+  fun admit(account: AccountIdentity, synchronize: Boolean = false) = synchronized(registry) {
     val generation = cacheGeneration() ?: return
-    if (account.matchesScheduleAccount(currentAccount())) {
-      admittedCacheGeneration = generation
-      prepared = account
+    if (access.value != ScheduleAdmission.SigningOut &&
+      account.matchesScheduleAccount(currentAccount())
+    ) {
+      access.value = ScheduleAdmission.Prepared(account, generation, synchronize)
     }
   }
 
-  private fun allowed(account: AccountIdentity?): Boolean =
-    account != null && prepared?.matchesScheduleAccount(account) == true &&
-      account.matchesScheduleAccount(currentAccount()) &&
-      admittedCacheGeneration == cacheGeneration()
+  private fun allowed(account: AccountIdentity?): Boolean {
+    val prepared = access.value as? ScheduleAdmission.Prepared ?: return false
+    return account != null && prepared.account.matchesScheduleAccount(account) &&
+      account.matchesScheduleAccount(currentAccount()) && prepared.generation == cacheGeneration()
+  }
 
   /** Install before cancellation, including when completion runs inline during registration. */
   fun start(
@@ -115,7 +137,6 @@ internal class ScheduleOperations(
   }
 
   private fun canStart(work: ScheduleWork, active: Set<ScheduleWork>): Boolean {
-    if (work.task == ScheduleTask.STARTUP) return true
     if (!allowed(work.account)) return false
     if (work.destination != null &&
       (work.destination.owner !== work.owner || work.destination.account != work.account)
@@ -168,13 +189,13 @@ internal class ScheduleOperations(
     owner: Any?,
     revoke: Boolean = false,
     discardPending: Boolean = false,
+    closed: ScheduleAdmission = ScheduleAdmission.Closed,
     matches: (ScheduleTask) -> Boolean = { true },
     reset: () -> Unit = {},
   ): List<Job> {
     val removed = synchronized(registry) {
       if (revoke) {
-        prepared = null
-        admittedCacheGeneration = null
+        access.value = closed
       }
       if (revoke || (discardPending && pending?.destination?.owner === owner)) {
         pending = null
@@ -188,13 +209,21 @@ internal class ScheduleOperations(
     return removed
   }
 
-  fun revokeAll(): List<Job> = cancel(null, revoke = true)
-
-  fun defer(action: ManualScheduleAction): Boolean = synchronized(registry) {
-    if (!allowed(action.destination.account)) return false
-    pending = action
-    true
+  fun revokeAll(closed: ScheduleAdmission = ScheduleAdmission.Closed): List<Job> {
+    require(closed !is ScheduleAdmission.Prepared)
+    return cancel(null, revoke = true, closed = closed)
   }
+
+  fun defer(action: ManualScheduleAction): Boolean {
+    synchronized(registry) {
+      if (!allowed(action.destination.account)) return false
+      pending = action
+    }
+    requests.trySend(Unit)
+    return true
+  }
+
+  fun discardPending() = synchronized(registry) { pending = null }
 
   fun discard(owner: Any) = synchronized(registry) {
     if (pending?.destination?.owner === owner) pending = null
