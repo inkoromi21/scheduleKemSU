@@ -17,8 +17,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
@@ -700,7 +700,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
         val saved = TimeTable(choice, json(groupResponse), Week.ODD, personal = true)
         val fresh = TimeTable(choice, json(groupResponse.replace("Математика", "Физика")), Week.ODD, personal = true)
     val student = AccountIdentity("student", AccountType.STUDENT)
-    val opening = ScheduleUiState(hasSession = true).withAccount(student)
+    val opening = ScheduleDisplay(hasSession = true).withAccount(student)
         assertEquals(fresh, opening.afterSynchronization(listOf(fresh), screenStarted = true).schedule)
 
         val visible = opening.withSavedSchedules(listOf(saved))
@@ -851,7 +851,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
       .map { table ->
         TimeTable(table.snapshot.copy(semesterWeeks = listOf(3, 4)), table.days)
       }
-    val screen = ScheduleUiState(hasSession = true)
+    val screen = ScheduleDisplay(hasSession = true)
       .withAccount(employee)
       .withSavedSchedules(tables)
 
@@ -874,7 +874,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
         assertNull(personal.lessonsOn(monday + 14))
 
         val cache = decodeScheduleCache(Json.encodeToString(tables.map(TimeTable::snapshot))).values.toList()
-    val reopened = ScheduleUiState(hasSession = true)
+    val reopened = ScheduleDisplay(hasSession = true)
       .withAccount(employee)
       .withSavedSchedules(cache)
         assertEquals(personal.snapshot, reopened.visibleSchedule?.snapshot)
@@ -1023,7 +1023,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
     val student = AccountIdentity("student", AccountType.STUDENT)
     val employee = AccountIdentity("employee", AccountType.TEACHER, "Иванов Иван")
 
-    val ownTab = ScheduleUiState(hasSession = true)
+    val ownTab = ScheduleDisplay(hasSession = true)
       .withAccount(student)
       .withSavedSchedules(cache)
         assertEquals(group, ownTab.schedule)
@@ -1039,7 +1039,8 @@ internal class ScheduleTest : EiosApiTestSupport() {
 
         for (table in listOf(otherTeacher, oldGroup)) {
       assertEquals(teacher, employeeScreen.visibleSchedule)
-      val detail = employeeScreen.copy(openedSchedule = table.choice).withSavedSchedules(cache)
+      val visit = ScheduleVisit(1, null, table.choice)
+      val detail = employeeScreen.copy(scheduleVisit = visit).withSavedSchedules(cache)
             assertEquals(table, detail.visibleSchedule)
             assertEquals(listOf(teacher), detail.personalSchedules)
         }
@@ -1049,10 +1050,9 @@ internal class ScheduleTest : EiosApiTestSupport() {
     fun profileKeepsScheduleVisitAndSearchWhileCachedTablesUpdate() {
         val group = TimeTable(Choice(42, "ПИ-251", ScheduleKind.GROUP), json(groupResponse), Week.ODD, personal = true)
         val teacher = TimeTable(Choice(18, "Петров Пётр", ScheduleKind.TEACHER), json(teacherResponse), Week.ODD)
-        val visit = ScheduleVisit(1, selectedDay = 20_796)
-    val profile = ScheduleUiState(
+    val visit = ScheduleVisit(1, 20_796, teacher.choice)
+    val profile = ScheduleDisplay(
       section = ScheduleSection.PROFILE,
-      openedSchedule = teacher.choice,
       schedule = teacher,
       scheduleVisit = visit,
     ).withSavedSchedules(listOf(group, teacher))
@@ -1061,8 +1061,8 @@ internal class ScheduleTest : EiosApiTestSupport() {
         val returned = profile.copy(section = ScheduleSection.OWN)
         assertEquals(teacher, returned.visibleSchedule)
         assertEquals(visit, returned.scheduleVisit)
-        assertEquals(group, profile.copy(openedSchedule = null, schedule = group)
-            .withSavedSchedules(listOf(group, teacher)).schedule)
+    val own = profile.copy(scheduleVisit = null, schedule = group)
+    assertEquals(group, own.withSavedSchedules(listOf(group, teacher)).schedule)
     }
 
     @Test
@@ -1078,11 +1078,10 @@ internal class ScheduleTest : EiosApiTestSupport() {
             ),
             emptyList()
         )
-        val visit = ScheduleVisit(id = 7, selectedDay = 20_796)
-    val state = ScheduleUiState(
+    val visit = ScheduleVisit(7, 20_796, table.choice)
+    val state = ScheduleDisplay(
       hasSession = true,
       schedule = table,
-      openedSchedule = table.choice,
       scheduleVisit = visit,
     )
 
@@ -1100,9 +1099,9 @@ internal class ScheduleTest : EiosApiTestSupport() {
 
   @Test
   fun selectedDayUpdatesOnlyMatchingVisitIdentity() {
-    val source = ScheduleVisit(id = 3, selectedDay = 20_796)
-    val detail = ScheduleVisit(id = 4, selectedDay = 20_803)
-    val sourceState = ScheduleUiState(scheduleVisit = source)
+    val source = ScheduleVisit(3, 20_796, Choice(42, "A", ScheduleKind.GROUP))
+    val detail = ScheduleVisit(4, 20_803, source.choice)
+    val sourceState = ScheduleDisplay(scheduleVisit = source)
     val selectedSource = sourceState.withScheduleVisitDay(source.id, 20_810)
     val detailState = selectedSource.copy(scheduleVisit = detail)
 
@@ -1144,9 +1143,8 @@ internal class ScheduleTest : EiosApiTestSupport() {
       viewModel.activeRequests().forEach { it.join() }
 
       viewModel.closeSearch()
-      val selected = ScheduleUiState(hasSession = true).copy(
-        openedSchedule = Choice(42, "ПИ-251", ScheduleKind.GROUP),
-        scheduleVisit = ScheduleVisit(7, 20_796),
+      val selected = ScheduleDisplay(hasSession = true).copy(
+        scheduleVisit = ScheduleVisit(7, 20_796, Choice(42, "ПИ-251", ScheduleKind.GROUP)),
       )
       val profile = selected.withNavigationSection(ScheduleSection.PROFILE)
       val returned = profile.withNavigationSection(ScheduleSection.OWN)

@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.schedule.withOpenedSchedule
 
@@ -27,16 +27,15 @@ internal class ScheduleVisitStateTest {
   fun returningToOwnScheduleRestoresPersonalScheduleAndClearsOpenedVisit() {
     val own = table(1, personal = true)
     val other = table(3)
-    val state = ScheduleUiState(
+    val state = ScheduleDisplay(
       hasSession = true,
       saved = listOf(own, other),
       schedule = other,
-      openedSchedule = other.choice,
-      scheduleVisit = ScheduleVisit(3, 20_810),
+      scheduleVisit = ScheduleVisit(3, 20_810, other.choice),
       message = "ошибка",
     )
 
-    val ownState = ScheduleUiState(hasSession = true).withSavedSchedules(state.saved)
+    val ownState = ScheduleDisplay(hasSession = true).withSavedSchedules(state.saved)
     assertEquals(other, state.visibleSchedule)
 
     assertEquals(own, ownState.schedule)
@@ -49,14 +48,13 @@ internal class ScheduleVisitStateTest {
   fun returningToOwnScheduleFallsBackToCachedPersonalSchedule() {
     val own = table(1, personal = true)
     val group = table(2)
-    val state = ScheduleUiState(
+    val state = ScheduleDisplay(
       hasSession = true,
       schedule = group,
-      openedSchedule = group.choice,
-      scheduleVisit = ScheduleVisit(2, 20_803),
+      scheduleVisit = ScheduleVisit(2, 20_803, group.choice),
     )
 
-    val ownState = ScheduleUiState(hasSession = true).withSavedSchedules(listOf(own, group))
+    val ownState = ScheduleDisplay(hasSession = true).withSavedSchedules(listOf(own, group))
     assertEquals(group, state.visibleSchedule)
 
     assertNull(ownState.openedSchedule)
@@ -69,13 +67,12 @@ internal class ScheduleVisitStateTest {
     val own = table(1, personal = true)
     val current = table(2)
     val target = table(3)
-    val currentVisit = ScheduleVisit(7, 20_803)
-    val newVisit = ScheduleVisit(8, 20_810)
-    val state = ScheduleUiState(
+    val currentVisit = ScheduleVisit(7, 20_803, current.choice)
+    val newVisit = ScheduleVisit(8, 20_810, target.choice)
+    val state = ScheduleDisplay(
       hasSession = true,
       saved = listOf(own, current, target),
       schedule = current,
-      openedSchedule = current.choice,
       scheduleVisit = currentVisit,
       message = "ошибка",
       dayLoadFailures = setOf(
@@ -85,7 +82,7 @@ internal class ScheduleVisitStateTest {
       ),
     )
 
-    val opened = state.withOpenedSchedule(target.choice, target, newVisit)
+    val opened = state.withOpenedSchedule(target, newVisit)
 
     assertEquals(target.choice, opened.openedSchedule)
     assertEquals(target, opened.schedule)
@@ -99,18 +96,17 @@ internal class ScheduleVisitStateTest {
   fun openingScheduleWithoutExplicitDayKeepsCurrentSelectedDay() {
     val current = table(2)
     val target = table(3)
-    val state = ScheduleUiState(
+    val state = ScheduleDisplay(
       hasSession = true,
       saved = listOf(current, target),
       schedule = current,
       selectedDay = 20_805,
-      openedSchedule = current.choice,
-      scheduleVisit = ScheduleVisit(7, 20_805),
+      scheduleVisit = ScheduleVisit(7, 20_805, current.choice),
       dayLoadFailures = setOf(ScheduleDayRequest(target.choice.key, 20_805)),
     )
-    val newVisit = ScheduleVisit(8, null)
+    val newVisit = ScheduleVisit(8, null, target.choice)
 
-    val opened = state.withOpenedSchedule(target.choice, target, newVisit)
+    val opened = state.withOpenedSchedule(target, newVisit)
 
     assertEquals(target.choice, opened.openedSchedule)
     assertEquals(target, opened.schedule)

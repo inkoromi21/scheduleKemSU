@@ -70,7 +70,7 @@ internal class ScheduleDayActions(
     return true
   }
 
-  fun canRefreshSchedule(state: ScheduleUiState): Boolean =
+  fun canRefreshSchedule(state: ScheduleDisplay): Boolean =
     state.hasSession && state.section == ScheduleSection.OWN &&
       !state.busy && !state.cacheClearing && !state.logoutPending && online()
 
@@ -257,7 +257,7 @@ internal class ScheduleDayActions(
   }
 
   private fun canStartScheduleRefresh(
-    current: ScheduleUiState,
+    current: ScheduleDisplay,
     key: Pair<ScheduleKind, Int>,
     target: ScheduleDayRequest,
     slot: ScheduleRefreshSlot,

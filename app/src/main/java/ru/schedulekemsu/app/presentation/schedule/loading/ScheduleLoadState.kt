@@ -16,9 +16,9 @@ import ru.schedulekemsu.app.awaitScheduleResult
 import ru.schedulekemsu.app.cacheReadFailure
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlotKey
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleDestination
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
@@ -32,7 +32,7 @@ internal val ScheduleRefreshSlot.task: ScheduleTask
 
 /** Screen-local indicator transitions. No jobs or authorization data are retained here. */
 internal class ScheduleLoadState(
-  val screen: MutableStateFlow<ScheduleUiState>,
+  val screen: MutableStateFlow<ScheduleDisplay>,
   val operations: ScheduleOperations,
 ) {
   val owner = Any()
@@ -60,7 +60,7 @@ internal class ScheduleLoadState(
     operations.start(work, token, job)
   }
 
-  fun destination(state: ScheduleUiState = screen.value): ScheduleDestination? {
+  fun destination(state: ScheduleDisplay = screen.value): ScheduleDestination? {
     if (!state.hasSession || state.logoutPending || state.cacheClearing) return null
     return ScheduleDestination(
       owner,
@@ -105,7 +105,7 @@ internal class ScheduleLoadState(
     val work = ScheduleWork(owner, ScheduleTask.SYNC, account)
     operations.start(work, token, job, onStart = {
       screen.update {
-        it.copy(personalSyncActive = true, personalSyncOwner = token, personalScheduleError = null)
+        it.copy(sync = it.sync.copy(owner = token, error = null))
       }
     }) {
       screen.update { it.withPersonalSyncFinished(token) }
@@ -125,12 +125,12 @@ internal class ScheduleLoadState(
     discardPending = true,
     reset = {
       screen.update {
-        it.withoutVisibleLoads().copy(personalSyncActive = false, personalSyncOwner = null)
+        it.withoutVisibleLoads().copy(sync = it.sync.copy(owner = null))
       }
     },
   )
 
-  private fun ScheduleUiState.withoutVisibleLoads() = copy(
+  private fun ScheduleDisplay.withoutVisibleLoads() = copy(
     openingSchedules = emptySet(),
     manualRefreshes = emptyMap(),
     dayLoads = emptyMap(),
@@ -138,8 +138,8 @@ internal class ScheduleLoadState(
 }
 
 /** A local failure belongs only to the visit that initiated the read. */
-internal suspend fun MutableStateFlow<ScheduleUiState>.readOpeningCache(
-  isCurrent: (ScheduleUiState) -> Boolean,
+internal suspend fun MutableStateFlow<ScheduleDisplay>.readOpeningCache(
+  isCurrent: (ScheduleDisplay) -> Boolean,
   read: suspend () -> Unit,
 ) {
   try {

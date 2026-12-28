@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelStore
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -25,7 +26,6 @@ import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleNavigationRequest
 import ru.schedulekemsu.app.ScheduleNavigationTarget
-import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.ScheduleVisitIds
 import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.academicPeriod
@@ -35,20 +35,21 @@ import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.CURRENT_DAY_INFO
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.FIXED_NOW_MILLIS
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.GROUP_CHOICE
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.GROUP_RESPONSE
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.OWN_GROUPS
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.STUDENT_PROFILE
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.STUDENT_TOKENS
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.WEEK_LIST
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.coveredSemesterMatrix
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.createContainer
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.studentSession
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.testCoordinator
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.CURRENT_DAY_INFO
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.FIXED_NOW_MILLIS
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.GROUP_CHOICE
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.GROUP_RESPONSE
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.OWN_GROUPS
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.STUDENT_PROFILE
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.STUDENT_TOKENS
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.WEEK_LIST
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.coveredSemesterMatrix
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.createContainer
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.studentSession
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.testCoordinator
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
@@ -89,11 +90,11 @@ internal class ExternalScheduleViewModelTest : EiosApiTestSupport() {
         ViewModelProvider(store, container.appSessionViewModelFactory)[
           AppSessionViewModel::class.java,
         ]
-        val model = ViewModelProvider(store, container.scheduleViewModelFactory)[
-          ScheduleViewModel::class.java,
+        val model = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+          OwnScheduleViewModel::class.java,
         ]
         model.onScreenStarted()
-        model.awaitSchedule { it.hasSession && it.visibleSchedule != null && !it.preparingSchedule }
+        model.awaitSchedule { it.hasSession && it.visibleSchedule != null && !it.sync.preparing }
         val initialRequests = groupRequests.get()
 
         // Returning to OwnRoute when already on own schedule must be a no-op.
@@ -103,7 +104,8 @@ internal class ExternalScheduleViewModelTest : EiosApiTestSupport() {
         // Opening an already cached schedule via NavHost destination sync and returning from Profile
         // with the same visitId must not trigger extra network loads.
         val visitId = 42L
-        val day = model.scheduleState.value.selectedDay
+        val day = model.uiState.value.schedule.selectedDay
+        model.setExternalVisible(true)
         val ids = ScheduleVisitIds()
         val external = container.open(store, ids.resolve(visitId), day)
         val opened = external.awaitVisit {
@@ -136,16 +138,24 @@ internal class ExternalScheduleViewModelTest : EiosApiTestSupport() {
         assertEquals(77, openRequest.choice.id)
         assertEquals(ScheduleKind.TEACHER, openRequest.choice.kind)
         assertEquals(day, openRequest.day)
+        external.selectDay(day + 1)
+        external.awaitVisit { it.selectedDay == day + 1 }
+        model.setExternalVisible(false)
+        model.syncSectionFromNavigation(ScheduleSection.OWN)
+        val personal = model.awaitSchedule { it.section == ScheduleSection.OWN }
+        assertEquals(day, personal.selectedDay)
+        assertEquals(GROUP_CHOICE.key, personal.visibleSchedule?.choice?.key)
+        assertTrue(personal.manualRefreshes.isEmpty())
       } finally {
         store.clear()
         container.close()
       }
     }
 
-  private suspend fun ScheduleViewModel.awaitSchedule(
-    predicate: (ScheduleUiState) -> Boolean,
-  ): ScheduleUiState = withTimeout(5_000L) {
-    scheduleState.first(predicate)
+  private suspend fun OwnScheduleViewModel.awaitSchedule(
+    predicate: (ScheduleDisplay) -> Boolean,
+  ): ScheduleDisplay = withTimeout(5_000L) {
+    uiState.map { it.schedule }.first(predicate)
   }
 
   private fun AppContainer.open(
@@ -165,7 +175,7 @@ internal class ExternalScheduleViewModelTest : EiosApiTestSupport() {
   }
 
   private suspend fun ExternalScheduleViewModel.awaitVisit(
-    predicate: (ScheduleUiState) -> Boolean
+    predicate: (ScheduleDisplay) -> Boolean
   ) = withTimeout(5_000L) { uiState.first { it.active && predicate(it.schedule) }.schedule }
 
   @Test

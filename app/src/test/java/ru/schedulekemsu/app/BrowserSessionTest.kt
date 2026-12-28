@@ -13,7 +13,7 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Test
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.schedule.loading.readOpeningCache
 import ru.schedulekemsu.app.presentation.schedule.withDayResult
@@ -239,8 +239,8 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
     val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
     val day = mondayOf(today) + 21
     val screen = MutableStateFlow(
-      ScheduleUiState(hasSession = true).withAccount(graph.authRepository.currentAccount())
-        .withOpenedSchedule(choice, null, ScheduleVisit(1, day)),
+      ScheduleDisplay(hasSession = true).withAccount(graph.authRepository.currentAccount())
+        .withOpenedSchedule(null, ScheduleVisit(1, day, choice)),
     )
     screen.readOpeningCache({ true }) { throw java.io.IOException() }
     assertNotNull(screen.value.scheduleVisit?.cacheReadWarning)

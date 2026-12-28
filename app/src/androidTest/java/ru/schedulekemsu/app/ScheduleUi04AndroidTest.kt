@@ -25,8 +25,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import ru.schedulekemsu.app.domain.model.AppThemeMode
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.ui.design.ScheduleAppTheme
 import ru.schedulekemsu.app.ui.schedule.SCHEDULE_DAYS_BEFORE_ANCHOR
 import ru.schedulekemsu.app.ui.schedule.ScheduleDestinationScreen
@@ -42,7 +42,7 @@ internal class ScheduleUi04AndroidTest {
     val today = kemerovoDay()
     val targetDay = if (today == mondayOf(today)) today + 2 else mondayOf(today)
     val refreshedDays = mutableListOf<Int>()
-    lateinit var stateHolder: () -> ScheduleUiState
+    lateinit var stateHolder: () -> ScheduleDisplay
     lateinit var capturedDaysState: LazyListState
     lateinit var capturedListState: LazyListState
 
@@ -84,7 +84,7 @@ internal class ScheduleUi04AndroidTest {
     compose.setContent {
       var uiState by remember {
         mutableStateOf(
-          ScheduleUiState(
+          ScheduleDisplay(
             hasSession = true,
             selectedDay = targetDay,
             schedule = table,

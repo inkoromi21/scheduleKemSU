@@ -15,10 +15,10 @@ import ru.schedulekemsu.app.matchesTeacher
 import ru.schedulekemsu.app.mondayOf
 
 /**
- * Independent immutable UI state for schedule display, date/week selection, loading indicators,
+ * Immutable display inputs for a single owner, including its selected day, loading indicators,
  * and refresh errors. Calendar coverage queries delegate exclusively to [ScheduleDateQuery].
  */
-internal data class ScheduleUiState(
+internal data class ScheduleDisplay(
   val hasSession: Boolean = false,
   val busy: Boolean = false,
   val logoutPending: Boolean = false,
@@ -30,11 +30,7 @@ internal data class ScheduleUiState(
   val schedule: TimeTable? = null,
   val saved: List<TimeTable> = emptyList(),
   val authorization: EiosAuthState = EiosAuthState(),
-  val preparingSchedule: Boolean = false,
-  val personalSyncActive: Boolean = false,
-  val personalSyncOwner: Any? = null,
-  val personalScheduleError: String? = null,
-  val openedSchedule: Choice? = null,
+  val sync: PersonalSyncState = PersonalSyncState(),
   val scheduleVisit: ScheduleVisit? = null,
   val academicPeriod: AcademicPeriod? = null,
   val observedWeeks: Map<Int, ObservedAcademicWeek> = emptyMap(),
@@ -46,9 +42,11 @@ internal data class ScheduleUiState(
   val dayLoadFailures: Set<ScheduleDayRequest> = emptySet(),
   val dayLoads: Map<Pair<ScheduleKind, Int>, ScheduleDayRequest> = emptyMap(),
   val offline: Boolean = false,
-  val partialScheduleUpdate: Boolean = false,
   val savedSubgroups: Map<Int, Int> = emptyMap(),
 ) {
+  val openedSchedule get() = scheduleVisit?.choice
+  val personalSyncActive get() = sync.owner != null
+
   val initialPersonalLoading: Boolean
     get() = hasSession &&
       section == ScheduleSection.OWN &&
@@ -57,7 +55,7 @@ internal data class ScheduleUiState(
       visibleSchedule == null &&
       !authorization.phase.waitsForUser &&
       !offline &&
-      personalScheduleError == null
+      sync.error == null
 
   val personalSchedules: List<TimeTable>
     get() = saved.personalSchedulesFor(account)
@@ -87,7 +85,7 @@ internal data class ScheduleUiState(
     account?.role == null && owner?.role == AccountType.STUDENT &&
       account?.matchesScheduleAccount(owner) == true
 
-  fun withAccount(owner: AccountIdentity?): ScheduleUiState {
+  fun withAccount(owner: AccountIdentity?): ScheduleDisplay {
     if (hasSameAccount(owner)) {
       return this
     }
@@ -100,12 +98,11 @@ internal data class ScheduleUiState(
       section = ScheduleSection.OWN,
       savedSubgroups = emptyMap(),
       saved = emptyList(),
-      partialScheduleUpdate = false,
       academicPeriod = null,
       observedWeeks = emptyMap(),
       schedule = null,
-      openedSchedule = null,
       scheduleVisit = null,
+      sync = PersonalSyncState(),
       refreshMessages = emptyMap(),
       dayMessages = emptyMap(),
       message = null,
@@ -114,13 +111,10 @@ internal data class ScheduleUiState(
       manualRefreshes = emptyMap(),
       dayLoads = emptyMap(),
       openingSchedules = emptySet(),
-      personalSyncActive = false,
-      personalSyncOwner = null,
-      personalScheduleError = null,
     )
   }
 
-  fun withSavedSchedules(tables: List<TimeTable>): ScheduleUiState {
+  fun withSavedSchedules(tables: List<TimeTable>): ScheduleDisplay {
     openedSchedule?.let { opened ->
       val selected = tables.firstOrNull { it.choice.key == opened.key } ?: schedule
       val available = if (selected != null && tables.none { it.choice.key == opened.key }) {
@@ -131,16 +125,16 @@ internal data class ScheduleUiState(
       return copy(saved = available, schedule = selected)
     }
     val currentKey = schedule?.choice?.key
-    val available = copy(saved = tables).personalSchedules
+    val available = tables.personalSchedulesFor(account)
     val selected = available.firstOrNull { it.choice.key == currentKey } ?: available.firstOrNull()
-    return copy(saved = tables, schedule = selected)
+    return copy(saved = available, schedule = selected)
   }
 
   fun afterSynchronization(
     tables: List<TimeTable>,
     screenStarted: Boolean,
     owner: AccountIdentity? = null,
-  ): ScheduleUiState {
+  ): ScheduleDisplay {
     val updated = owner?.let { withAccount(it) } ?: this
     if (screenStarted && updated.visibleSchedule != null) {
       return updated
@@ -148,10 +142,10 @@ internal data class ScheduleUiState(
     return updated.withSavedSchedules(tables)
   }
 
-  fun withNavigationSection(section: ScheduleSection): ScheduleUiState =
+  fun withNavigationSection(section: ScheduleSection): ScheduleDisplay =
     if (this.section == section) this else copy(section = section)
 
-  fun withSelectedDay(day: Int): ScheduleUiState {
+  fun withSelectedDay(day: Int): ScheduleDisplay {
     val updatedVisit = scheduleVisit?.let { visit ->
       if (visit.selectedDay == day) visit else visit.copy(selectedDay = day)
     }
@@ -162,7 +156,7 @@ internal data class ScheduleUiState(
     }
   }
 
-  fun withScheduleVisitDay(visitId: Long, day: Int): ScheduleUiState {
+  fun withScheduleVisitDay(visitId: Long, day: Int): ScheduleDisplay {
     val visit = scheduleVisit ?: return this
     if (visit.id != visitId || (visit.selectedDay == day && selectedDay == day)) {
       return this
@@ -210,12 +204,12 @@ internal data class ScheduleUiState(
   }
 }
 
-internal fun ScheduleUiState.withScheduleRefreshSlotStarted(
+internal fun ScheduleDisplay.withScheduleRefreshSlotStarted(
   key: Pair<ScheduleKind, Int>,
   target: ScheduleDayRequest,
   slot: ScheduleRefreshSlot,
   userRequested: Boolean,
-): ScheduleUiState = when (slot) {
+): ScheduleDisplay = when (slot) {
   ScheduleRefreshSlot.MANUAL -> copy(
     manualRefreshes = if (userRequested) {
       manualRefreshes + (key to target)
@@ -230,11 +224,11 @@ internal fun ScheduleUiState.withScheduleRefreshSlotStarted(
   )
 }
 
-internal fun ScheduleUiState.withScheduleRefreshFinished(
+internal fun ScheduleDisplay.withScheduleRefreshFinished(
   key: Pair<ScheduleKind, Int>,
   target: ScheduleDayRequest,
   slot: ScheduleRefreshSlot,
-): ScheduleUiState = when (slot) {
+): ScheduleDisplay = when (slot) {
   ScheduleRefreshSlot.MANUAL -> if (manualRefreshes[key] == target) {
     copy(manualRefreshes = manualRefreshes - key)
   } else {
@@ -248,26 +242,26 @@ internal fun ScheduleUiState.withScheduleRefreshFinished(
   }
 }
 
-internal fun ScheduleUiState.withPersonalSyncFinished(owner: Any): ScheduleUiState =
-  if (personalSyncOwner !== owner) {
+internal fun ScheduleDisplay.withPersonalSyncFinished(owner: Any): ScheduleDisplay =
+  if (sync.owner !== owner) {
     this
   } else {
-    copy(personalSyncActive = false, personalSyncOwner = null)
+    copy(sync = sync.copy(owner = null))
   }
 
-internal fun ScheduleUiState.withRefreshWarning(
+internal fun ScheduleDisplay.withRefreshWarning(
   key: Pair<ScheduleKind, Int>,
   warning: String?,
-): ScheduleUiState = if (warning == null) {
+): ScheduleDisplay = if (warning == null) {
   copy(refreshErrors = refreshErrors - key, refreshMessages = refreshMessages - key)
 } else {
   copy(refreshErrors = refreshErrors + key, refreshMessages = refreshMessages + (key to warning))
 }
 
-internal fun ScheduleUiState.withDayResult(
+internal fun ScheduleDisplay.withDayResult(
   target: ScheduleDayRequest,
   warning: String?,
-): ScheduleUiState = if (warning == null) {
+): ScheduleDisplay = if (warning == null) {
   copy(
     dayLoadFailures = dayLoadFailures - target,
     dayMessages = dayMessages - target,
@@ -284,12 +278,12 @@ internal fun ScheduleUiState.withDayResult(
   )
 }
 
-internal fun ScheduleUiState.withScheduleFailure(
+internal fun ScheduleDisplay.withScheduleFailure(
   target: ScheduleDayRequest,
   selectedDay: Int,
   slot: ScheduleRefreshSlot,
   warning: String,
-): ScheduleUiState = when {
+): ScheduleDisplay = when {
   refreshableSchedule?.key != target.key -> this
 
   !ScheduleDateQuery.isDayCovered(visibleSchedule, selectedDay, academicCalendar) ->

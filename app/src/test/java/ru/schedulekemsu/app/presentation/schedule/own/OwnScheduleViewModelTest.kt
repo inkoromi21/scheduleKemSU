@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app.presentation.schedule
+package ru.schedulekemsu.app.presentation.schedule.own
 
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -15,6 +15,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -41,7 +42,6 @@ import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleSnapshot
-import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.Week
@@ -56,26 +56,28 @@ import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.CURRENT_DAY_INFO
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.FIXED_NOW_MILLIS
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.GROUP_CHOICE
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.GROUP_RESPONSE
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.OWN_GROUPS
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.STUDENT_PROFILE
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.STUDENT_TOKENS
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.WEEK_LIST
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.coveredSemesterMatrix
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.createContainer
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.studentSession
-import ru.schedulekemsu.app.presentation.schedule.ScheduleFixtures.testCoordinator
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleWork
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.CURRENT_DAY_INFO
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.FIXED_NOW_MILLIS
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.GROUP_CHOICE
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.GROUP_RESPONSE
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.OWN_GROUPS
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.STUDENT_PROFILE
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.STUDENT_TOKENS
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.WEEK_LIST
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.coveredSemesterMatrix
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.createContainer
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.studentSession
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.testCoordinator
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
-internal class ScheduleViewModelTest : EiosApiTestSupport() {
+internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
   @Test
   fun startupRestoreLoadsStoredSessionAndInitialSyncLoadsPersonalSchedule() = runBlocking {
     val requests = CopyOnWriteArrayList<String>()
@@ -107,8 +109,8 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
         AppSessionViewModel::class.java,
       ]
-      val viewModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-        ScheduleViewModel::class.java,
+      val viewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
       ]
       val ready = withTimeout(5_000L) {
         shell.appState.first { app -> app.ready && app.hasSession }
@@ -119,7 +121,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
 
       viewModel.onScreenStarted()
       val loaded = viewModel.awaitSchedule { state ->
-        state.visibleSchedule != null && !state.preparingSchedule
+        state.visibleSchedule != null && !state.sync.preparing
       }
       assertEquals(42, loaded.visibleSchedule?.choice?.id)
       assertEquals("ПИ-251", loaded.visibleSchedule?.choice?.name)
@@ -127,6 +129,11 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       assertNotNull(container.cacheStore.localCache.value.scheduleFor(GROUP_CHOICE.key))
       viewModel.awaitSchedule { !it.personalSyncActive && it.visibleSchedule != null }
       assertEquals(1, requests.count { it.endsWith("/currentGroupList") })
+      assertTrue(requests.all { it.substringAfterLast("/") in scheduleEndpoints })
+      val completed = requests.toList()
+      viewModel.onScreenStopped()
+      assertEquals(completed, requests)
+      assertEquals(GROUP_CHOICE.key, viewModel.uiState.value.personalKey)
     } finally {
       store.clear()
       container.close()
@@ -158,8 +165,8 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
         val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
           AppSessionViewModel::class.java,
         ]
-        val viewModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-          ScheduleViewModel::class.java,
+        val viewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+          OwnScheduleViewModel::class.java,
         ]
         withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
 
@@ -218,13 +225,16 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
         assertEquals(0, networkCalls.get())
 
         // Date outside semester bounds must be classified as Uncovered (OUTSIDE_COVERAGE).
-        val outsideResult = ScheduleDayUiState(viewModel.scheduleState.value, uncoveredDay).result
+        val outsideResult = ScheduleDayUiState(
+          viewModel.uiState.value.schedule,
+          uncoveredDay
+        ).result
         assertTrue(outsideResult is DayScheduleResult.Uncovered)
         assertEquals(
           ScheduleUncoveredReason.OUTSIDE_COVERAGE,
           (outsideResult as DayScheduleResult.Uncovered).reason,
         )
-        assertFalse(viewModel.scheduleState.value.isDayCovered(uncoveredDay))
+        assertFalse(viewModel.uiState.value.schedule.isDayCovered(uncoveredDay))
       } finally {
         store.clear()
         container.close()
@@ -264,8 +274,8 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
         AppSessionViewModel::class.java,
       ]
-      val viewModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-        ScheduleViewModel::class.java,
+      val viewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
       ]
       withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
 
@@ -342,8 +352,8 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
         val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
           AppSessionViewModel::class.java,
         ]
-        val viewModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-          ScheduleViewModel::class.java,
+        val viewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+          OwnScheduleViewModel::class.java,
         ]
         withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
 
@@ -411,8 +421,8 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
         AppSessionViewModel::class.java,
       ]
-      val viewModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-        ScheduleViewModel::class.java,
+      val viewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
       ]
       withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
 
@@ -472,8 +482,8 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
         AppSessionViewModel::class.java,
       ]
-      val viewModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-        ScheduleViewModel::class.java,
+      val viewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
       ]
       withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
 
@@ -491,7 +501,10 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       // Logout while offline must preserve offline=true (CONC-04) and wipe cached schedules.
       shell.logout()
       val afterLogout = withTimeout(5_000L) {
-        viewModel.scheduleState.first { state -> !state.hasSession && !state.logoutPending }
+        viewModel.uiState.map { it.schedule }.first { state ->
+          !state.hasSession &&
+            !state.logoutPending
+        }
       }
       assertTrue(afterLogout.offline)
       assertNull(afterLogout.visibleSchedule)
@@ -503,7 +516,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       val accountBState = viewModel.awaitSchedule { state -> state.hasSession }
       assertNull(accountBState.visibleSchedule)
       assertTrue(accountBState.saved.isEmpty())
-      assertTrue(accountBState.preparingSchedule)
+      assertTrue(accountBState.sync.preparing)
 
       viewModel.selectDay(kemerovoDay() + 7)
       container.authRepository.session = studentSession("account-c")
@@ -517,11 +530,13 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun coordinatesLoginRecoveryAndLogoutAcrossAuthViewModelAndScheduleViewModelWithoutCoupling() =
+  fun coordinatesLoginRecoveryAndLogoutAcrossAuthViewModelAndOwnScheduleViewModelWithoutCoupling() =
     runBlocking {
+      val observed = CopyOnWriteArrayList<String>()
       val scheduleLoads = AtomicInteger()
       val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
       val api = testApi(coordinator = testCoordinator(clock)) { req ->
+        observed += req.url.encodedPath
         when (req.url.encodedPath) {
           EiosApi.loginPath -> req.reply(200, STUDENT_TOKENS)
 
@@ -551,8 +566,8 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
         val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
           AppSessionViewModel::class.java,
         ]
-        val scheduleModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-          ScheduleViewModel::class.java,
+        val scheduleModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+          OwnScheduleViewModel::class.java,
         ]
 
         // Bridge exactly as MainActivity does without ViewModel-to-ViewModel references.
@@ -570,21 +585,28 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
           shell.appState.first { app -> app.ready && !app.hasSession }
         }
 
-        // 1. Login via AuthViewModel -> ScheduleViewModel loads personal schedule reactively.
+        // 1. Login via AuthViewModel -> OwnScheduleViewModel loads personal schedule reactively.
         authModel.setLogin("student-flow")
         authModel.login("initial-password")
         withTimeout(5_000L) { authModel.uiState.first { state -> !state.busy && state.hasSession } }
 
         val afterLogin = scheduleModel.awaitSchedule { state ->
-          state.hasSession && state.visibleSchedule != null && !state.preparingSchedule
+          state.hasSession && state.visibleSchedule != null && !state.sync.preparing
         }
         assertEquals(42, afterLogin.visibleSchedule?.choice?.id)
         scheduleModel.awaitSchedule { !it.personalSyncActive && it.visibleSchedule != null }
         val loadsAfterLogin = scheduleLoads.get()
-        assertTrue(loadsAfterLogin >= 1)
+        assertEquals(1, loadsAfterLogin)
+        assertEquals(1, observed.count { it == EiosSessionManager.PROFILE })
+        assertTrue(
+          observed.all { path ->
+            path == EiosApi.loginPath || path == EiosSessionManager.PROFILE ||
+              path.substringAfterLast("/") in scheduleEndpoints
+          }
+        )
 
         // 2. Session requires new password -> user triggers schedule refresh -> dialog opens via
-        // recoveryRequests -> AuthViewModel submits password -> ScheduleViewModel resumes refresh!
+        // recoveryRequests -> AuthViewModel submits password -> OwnScheduleViewModel resumes refresh!
         val existing = checkNotNull(container.authRepository.session)
         container.authRepository.session = existing.withPasswordRejected()
         withTimeout(5_000L) {
@@ -614,7 +636,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
           }
         }
         val resumedLoads = withTimeout(5_000L) {
-          scheduleModel.scheduleState.first { state ->
+          scheduleModel.uiState.map { it.schedule }.first { state ->
             scheduleLoads.get() > loadsAfterLogin && GROUP_CHOICE.key !in state.manualRefreshes
           }
         }
@@ -660,8 +682,8 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
         AppSessionViewModel::class.java,
       ]
-      val scheduleModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-        ScheduleViewModel::class.java,
+      val scheduleModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
       ]
 
       // Call onScreenStarted BEFORE startup restoration finishes (CONC-05 race test).
@@ -687,7 +709,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
 
       // Calling onScreenStopped must remain safe and not crash or corrupt state.
       scheduleModel.onScreenStopped()
-      assertTrue(scheduleModel.scheduleState.value.hasSession)
+      assertTrue(scheduleModel.uiState.value.schedule.hasSession)
     } finally {
       restoreGate.complete(Unit)
       store.clear()
@@ -731,11 +753,11 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
         AppSessionViewModel::class.java,
       ]
-      val model = ViewModelProvider(store, container.scheduleViewModelFactory)[
-        ScheduleViewModel::class.java,
+      val model = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
       ]
       model.onScreenStarted()
-      model.awaitSchedule { it.hasSession && it.visibleSchedule != null && !it.preparingSchedule }
+      model.awaitSchedule { it.hasSession && it.visibleSchedule != null && !it.sync.preparing }
 
       val beforeSelect = withTimeout(5_000) {
         shell.appState.first {
@@ -749,7 +771,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       assertFalse(beforeSelect.logoutPending)
       assertFalse(beforeSelect.authStorageUnavailable)
 
-      val nextDay = model.scheduleState.value.selectedDay + 1
+      val nextDay = model.uiState.value.schedule.selectedDay + 1
       model.selectDay(nextDay)
       val afterSelect = model.awaitSchedule { it.selectedDay == nextDay }
       assertEquals(nextDay, afterSelect.selectedDay)
@@ -775,9 +797,11 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
 
   @Test
   fun manualRefreshKeepsSelectedDayAndReturnToTodayMakesNoExtraRequestsWhenCovered() = runBlocking {
+    val paths = CopyOnWriteArrayList<String>()
     val groupRequests = AtomicInteger(0)
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
     val api = testApi(coordinator = testCoordinator(clock)) { req ->
+      paths += req.url.encodedPath
       when (req.url.encodedPath) {
         "/api/schedule/integration/currentGroupList" -> req.reply(200, OWN_GROUPS)
 
@@ -803,11 +827,11 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
         AppSessionViewModel::class.java,
       ]
-      val model = ViewModelProvider(store, container.scheduleViewModelFactory)[
-        ScheduleViewModel::class.java,
+      val model = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
       ]
       model.onScreenStarted()
-      model.awaitSchedule { it.hasSession && it.visibleSchedule != null && !it.preparingSchedule }
+      model.awaitSchedule { it.hasSession && it.visibleSchedule != null && !it.sync.preparing }
 
       val today = kemerovoDay(FIXED_NOW_MILLIS)
       val nonToday = today + 2
@@ -822,7 +846,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       model.awaitSchedule {
         groupRequests.get() > beforeRefresh && it.manualRefreshes.isEmpty()
       }
-      assertEquals(nonToday, model.scheduleState.value.selectedDay)
+      assertEquals(nonToday, model.uiState.value.schedule.selectedDay)
 
       // Returning to today when today is covered in the loaded schedule makes 0 extra requests.
       val afterRefresh = groupRequests.get()
@@ -830,16 +854,17 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
       val returnedToToday = model.awaitSchedule { it.selectedDay == today }
       assertEquals(today, returnedToToday.selectedDay)
       assertEquals(afterRefresh, groupRequests.get())
+      assertTrue(paths.all { it.substringAfterLast("/") in scheduleEndpoints })
     } finally {
       store.clear()
       container.close()
     }
   }
 
-  private suspend fun ScheduleViewModel.awaitSchedule(
-    predicate: (ScheduleUiState) -> Boolean,
-  ): ScheduleUiState = withTimeout(5_000L) {
-    scheduleState.first(predicate)
+  private suspend fun OwnScheduleViewModel.awaitSchedule(
+    predicate: (ScheduleDisplay) -> Boolean,
+  ): ScheduleDisplay = withTimeout(5_000L) {
+    uiState.map { it.schedule }.first(predicate)
   }
 
   private class MutableNetworkStatusProvider(initial: ScheduleConnection) : NetworkStatusProvider {
@@ -852,6 +877,13 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
     }
   }
 }
+
+private val scheduleEndpoints = setOf(
+  "currentGroupList",
+  "currentDayInfo",
+  "weekList",
+  "getGroupSheduleTable",
+)
 
 internal object ScheduleFixtures {
   fun studentSession(login: String): Session = Session(

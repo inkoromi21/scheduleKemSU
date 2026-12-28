@@ -46,10 +46,11 @@ import kotlinx.serialization.SerializationException
 import okio.ByteString.Companion.encodeUtf8
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleViewModel
+import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
 import ru.schedulekemsu.app.ui.schedule.DirectoryState
@@ -280,7 +281,7 @@ private fun rememberExternalOwner(
   source: NavBackStackEntry?,
   account: AccountIdentity,
   ids: ScheduleVisitIds,
-  model: ScheduleViewModel,
+  model: OwnScheduleViewModel,
   navController: NavHostController,
   externalFactory: (
     ScheduleNavigationTarget,
@@ -311,7 +312,7 @@ private fun rememberExternalOwner(
   }
   LaunchedEffect(external, notices) {
     notices.collect { notice ->
-      if (model.scheduleState.value.section == ScheduleSection.OWN) {
+      if (model.uiState.value.schedule.section == ScheduleSection.OWN) {
         onNotice(notice)
         if (external == null) {
           model.showRecoveryNotice(notice)
@@ -326,7 +327,7 @@ private fun rememberExternalOwner(
 
 @Composable
 internal fun ScheduleAppNavigation(
-  model: ScheduleViewModel,
+  model: OwnScheduleViewModel,
   profileModel: ProfileViewModel,
   searchModel: SearchViewModel,
   settingsModel: SettingsViewModel,
@@ -341,7 +342,8 @@ internal fun ScheduleAppNavigation(
   onNotice: (String) -> Unit,
   onLogout: () -> Unit,
 ) {
-  val state by model.scheduleState.collectAsStateWithLifecycle()
+  val own by model.uiState.collectAsStateWithLifecycle()
+  val state = own.schedule
   if (state.account?.matchesScheduleAccount(account) != true) {
     return
   }
@@ -488,7 +490,9 @@ internal fun ScheduleAppNavigation(
       profile = {
         if (entry?.destination?.hasRoute<ProfileRoute>() == true) {
           ProfilePage(
-            scheduleState = state,
+            sessionBusy = state.busy,
+            logoutPending = state.logoutPending,
+            personalSyncActive = own.syncActive,
             profileState = profile,
             settingsState = settings,
             groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
@@ -503,7 +507,9 @@ internal fun ScheduleAppNavigation(
       },
       settings = {
         ProfilePage(
-          scheduleState = state,
+          sessionBusy = state.busy,
+          logoutPending = state.logoutPending,
+          personalSyncActive = own.syncActive,
           profileState = profile,
           settingsState = settings,
           groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
@@ -551,8 +557,8 @@ private fun ScheduleNavigationEffects(
   external: ExternalScheduleViewModel?,
   ids: ScheduleVisitIds,
   entry: NavBackStackEntry?,
-  state: ScheduleUiState,
-  model: ScheduleViewModel,
+  state: ScheduleDisplay,
+  model: OwnScheduleViewModel,
   profileModel: ProfileViewModel,
   searchModel: SearchViewModel,
   navController: NavHostController,

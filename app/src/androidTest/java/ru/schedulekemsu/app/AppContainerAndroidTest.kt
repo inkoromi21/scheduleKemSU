@@ -42,7 +42,7 @@ internal class AppContainerAndroidTest {
   }
 
   @Test
-  fun factoryCreatesScheduleViewModelAndPreservesThemeAcrossSimulatedActivityRecreation() =
+  fun factoryCreatesSettingsViewModelAndPreservesThemeAcrossSimulatedActivityRecreation() =
     runBlocking {
       val container = AppContainer.create(context)
       try {

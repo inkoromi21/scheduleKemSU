@@ -17,10 +17,11 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.presentation.schedule.PersonalSyncState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlotKey
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
 import ru.schedulekemsu.app.presentation.schedule.loading.readOpeningCache
@@ -39,12 +40,12 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
   private val account = AccountIdentity("student-a", AccountType.STUDENT, sessionGeneration = 1L)
 
     private fun startedState(slot: ScheduleRefreshSlot = ScheduleRefreshSlot.MANUAL) =
-    ScheduleUiState(hasSession = true).withAccount(account)
+    ScheduleDisplay(hasSession = true).withAccount(account)
             .withScheduleRefreshSlotStarted(schedule, target, slot, userRequested = true)
 
   private fun registryFor(
-    state: () -> ScheduleUiState,
-    update: (ScheduleUiState) -> Unit,
+    state: () -> ScheduleDisplay,
+    update: (ScheduleDisplay) -> Unit,
         slot: ScheduleRefreshSlot = ScheduleRefreshSlot.MANUAL,
         key: Pair<ScheduleKind, Int> = schedule,
     ownerAccount: AccountIdentity? = account,
@@ -221,12 +222,12 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     fun personalSyncCompletionOnlyClearsItsOwner() {
         val oldOwner = Any()
         val newOwner = Any()
-    val oldState = ScheduleUiState(personalSyncActive = true, personalSyncOwner = oldOwner)
-        val newer = oldState.copy(personalSyncOwner = newOwner)
+    val oldState = ScheduleDisplay(sync = PersonalSyncState(owner = oldOwner))
+    val newer = oldState.copy(sync = PersonalSyncState(owner = newOwner))
         assertSame(newer, newer.withPersonalSyncFinished(oldOwner))
         val finished = newer.withPersonalSyncFinished(newOwner)
         assertFalse(finished.personalSyncActive)
-        assertNull(finished.personalSyncOwner)
+    assertNull(finished.sync.owner)
     }
 
     @Test
@@ -268,10 +269,9 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     private val dayKey = ScheduleRefreshSlotKey(schedule, ScheduleRefreshSlot.DAY)
 
     private fun opened() = MutableStateFlow(
-    ScheduleUiState(hasSession = true).withAccount(account).withOpenedSchedule(
-      Choice(41, "A", ScheduleKind.GROUP),
+    ScheduleDisplay(hasSession = true).withAccount(account).withOpenedSchedule(
       null,
-      ScheduleVisit(1, 700),
+      ScheduleVisit(1, 700, Choice(41, "A", ScheduleKind.GROUP)),
     ),
     )
 
@@ -381,15 +381,13 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
         assertTrue(first.isCancelled && refresh.isCancelled)
         assertTrue(screen.value.manualRefreshes.isEmpty() && screen.value.openingSchedules.isEmpty())
         screen.value = screen.value.withOpenedSchedule(
-      Choice(91, "B", ScheduleKind.TEACHER),
       null,
-      ScheduleVisit(2, 700),
+      ScheduleVisit(2, 700, Choice(91, "B", ScheduleKind.TEACHER)),
         )
     assertFalse(operations.owns(loads.owner, ScheduleTask.MANUAL, owner, loads.destination()))
         screen.value = screen.value.withOpenedSchedule(
-      Choice(41, "A", ScheduleKind.GROUP),
       null,
-      ScheduleVisit(3, 700),
+      ScheduleVisit(3, 700, Choice(41, "A", ScheduleKind.GROUP)),
         )
         val next = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         loads.startOpening(schedule, Any(), next)
@@ -437,9 +435,8 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     assertTrue(operations.syncCanPublish(schedule))
     assertTrue(screen.value.manualRefreshes.isEmpty())
         screen.value = screen.value.withAccount(next).withOpenedSchedule(
-      Choice(41, "A", ScheduleKind.GROUP),
       null,
-      ScheduleVisit(4, 700),
+      ScheduleVisit(4, 700, Choice(41, "A", ScheduleKind.GROUP)),
         )
     operations.admit(next)
         val newSync = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
@@ -450,7 +447,7 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
         oldSync.join()
         replacement.join()
         assertTrue(oldSync.isCancelled && replacement.isCancelled)
-        assertSame(newOwner, screen.value.personalSyncOwner)
+    assertSame(newOwner, screen.value.sync.owner)
         assertEquals(target, screen.value.manualRefreshes[schedule])
         newSync.cancelAndJoin()
         newManual.cancelAndJoin()
@@ -480,7 +477,7 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
         }
     }
 
-  private fun coordinator(screen: MutableStateFlow<ScheduleUiState>): ScheduleOperations =
+  private fun coordinator(screen: MutableStateFlow<ScheduleDisplay>): ScheduleOperations =
     ScheduleOperations(OwnedJobRegistry(), { screen.value.account }, { 0L }).also {
       it.admit(checkNotNull(screen.value.account))
     }

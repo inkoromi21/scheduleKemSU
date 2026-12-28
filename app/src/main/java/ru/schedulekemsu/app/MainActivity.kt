@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.presentation.session.AppUiState
@@ -46,7 +47,10 @@ class MainActivity : ComponentActivity() {
     ViewModelProvider(this, appContainer.settingsViewModelFactory)[SettingsViewModel::class.java]
   }
   private val model by lazy {
-    ViewModelProvider(this, appContainer.scheduleViewModelFactory)[ScheduleViewModel::class.java]
+    ViewModelProvider(
+      this,
+      appContainer.ownScheduleViewModelFactory
+    )[OwnScheduleViewModel::class.java]
   }
   private var resumed by mutableStateOf(false)
 

@@ -8,10 +8,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.schedulekemsu.app.presentation.schedule.PersonalSyncState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
 import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshFinished
@@ -46,11 +47,11 @@ internal class ScheduleLoadingStateTest {
         academicPeriod: AcademicPeriod? = null,
         observedWeeks: Map<Int, ObservedAcademicWeek> = emptyMap(),
         personalSyncActive: Boolean = false
-  ) = ScheduleUiState(
+  ) = ScheduleDisplay(
         hasSession = hasSession,
         section = section,
         schedule = table,
-        scheduleVisit = ScheduleVisit(1, day),
+    scheduleVisit = table?.let { ScheduleVisit(1, day, it.choice) },
         manualRefreshes = manualRefreshes,
         dayLoads = dayLoads,
         openingSchedules = openingSchedules,
@@ -62,7 +63,7 @@ internal class ScheduleLoadingStateTest {
         logoutPending = logoutPending,
         academicPeriod = academicPeriod,
         observedWeeks = observedWeeks,
-        personalSyncActive = personalSyncActive
+    sync = PersonalSyncState(owner = if (personalSyncActive) Any() else null)
   )
 
     @Test
@@ -71,9 +72,9 @@ internal class ScheduleLoadingStateTest {
         val week = ScheduleDayRequest(key, mondayOf(20_810))
         val otherWeek = ScheduleDayRequest(key, mondayOf(20_810) + 7)
         val otherSchedule = table(2).choice.key
-    val state = ScheduleUiState(
+    val state = ScheduleDisplay(
             hasSession = true,
-            scheduleVisit = ScheduleVisit(1, 20_810),
+      scheduleVisit = ScheduleVisit(1, 20_810, table(1).choice),
             manualRefreshes = mapOf(key to week, otherSchedule to otherWeek),
             dayLoads = mapOf(key to week, otherSchedule to otherWeek)
         )
@@ -92,7 +93,7 @@ internal class ScheduleLoadingStateTest {
     fun finishingManualRefreshWithoutDayRequestClearsOnlyManualRefresh() {
         val key = table(1).choice.key
         val week = ScheduleDayRequest(key, mondayOf(20_810))
-    val state = ScheduleUiState(
+    val state = ScheduleDisplay(
             manualRefreshes = mapOf(key to week),
             dayLoads = mapOf(key to week)
         )
@@ -112,7 +113,7 @@ internal class ScheduleLoadingStateTest {
     val newJob = Job()
     val registry = OwnedJobRegistry<Pair<ScheduleKind, Int>>()
     val target = ScheduleDayRequest(key, mondayOf(20_810))
-    var state = ScheduleUiState(
+    var state = ScheduleDisplay(
       hasSession = true,
       manualRefreshes = mapOf(key to target),
       dayLoads = mapOf(key to target),
@@ -212,7 +213,7 @@ internal class ScheduleLoadingStateTest {
 
     @Test
     fun initialPersonalLoadingRemainsSupported() {
-    val state = ScheduleUiState(hasSession = true, personalSyncActive = true)
+    val state = ScheduleDisplay(hasSession = true, sync = PersonalSyncState(owner = Any()))
 
     assertTrue(state.isLoadingForDay(20_810))
     }

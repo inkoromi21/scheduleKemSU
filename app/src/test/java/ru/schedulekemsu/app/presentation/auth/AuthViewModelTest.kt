@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -31,11 +32,11 @@ import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ScheduleConnection
-import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
@@ -609,7 +610,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun coordinatesWithScheduleViewModelThroughAuthRepositoryWithoutViewModelCoupling() =
+  fun coordinatesWithOwnScheduleViewModelThroughAuthRepositoryWithoutViewModelCoupling() =
     runBlocking {
       val api = testApi { request ->
         when (request.url.encodedPath) {
@@ -628,8 +629,8 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
         val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
           AppSessionViewModel::class.java,
         ]
-        val scheduleModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-          ScheduleViewModel::class.java,
+        val scheduleModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+          OwnScheduleViewModel::class.java,
         ]
 
         // Wait for startup restore (empty storage) to finish.
@@ -637,7 +638,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
           shell.appState.first { app -> app.ready && !app.hasSession }
         }
 
-        // Sign in strictly via AuthViewModel; ScheduleViewModel observes AuthRepository.state.
+        // Sign in strictly via AuthViewModel; OwnScheduleViewModel observes AuthRepository.state.
         authModel.setLogin("student-shared")
         authModel.login("secret-pass")
         authModel.awaitState { state -> !state.busy && state.hasSession }
@@ -646,7 +647,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
           shell.appState.first { app -> app.hasSession }
         }
         assertTrue(appState.hasSession)
-        withTimeout(5_000) { scheduleModel.scheduleState.first { it.hasSession } }
+        withTimeout(5_000) { scheduleModel.uiState.map { it.schedule }.first { it.hasSession } }
         assertEquals("student-shared", container.authRepository.currentAccount()?.login)
 
         // Logout via AppSessionViewModel clears AuthViewModel session state reactively.

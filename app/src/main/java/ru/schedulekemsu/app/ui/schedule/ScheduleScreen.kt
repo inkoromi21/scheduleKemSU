@@ -55,8 +55,8 @@ import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.profile.ProfileUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.settings.SettingsUiState
 import ru.schedulekemsu.app.ui.design.KemsuBottomBar
 import ru.schedulekemsu.app.ui.design.KemsuBottomTab
@@ -88,7 +88,7 @@ internal data class ScheduleScreenActions(
 
 @Composable
 internal fun ScheduleScreenTopBar(
-  state: ScheduleUiState,
+  state: ScheduleDisplay,
   isSettings: Boolean,
   isProfile: Boolean,
   isSearch: Boolean,
@@ -134,7 +134,7 @@ internal fun ScheduleScreenTopBar(
 
 @Composable
 internal fun ScheduleDestinationScreen(
-  state: ScheduleUiState,
+  state: ScheduleDisplay,
   initialDay: Int,
   isActive: Boolean,
   actions: ScheduleScreenActions,
@@ -197,7 +197,9 @@ internal fun ScheduleDestinationScreen(
 
 @Composable
 internal fun ProfilePage(
-  scheduleState: ScheduleUiState,
+  sessionBusy: Boolean,
+  logoutPending: Boolean,
+  personalSyncActive: Boolean,
   profileState: ProfileUiState,
   settingsState: SettingsUiState,
   groupsDirectoryLoading: Boolean,
@@ -224,8 +226,8 @@ internal fun ProfilePage(
           state = settingsState,
           onSelectTheme = onSelectTheme,
           onLogout = onLogout,
-          sessionBusy = scheduleState.busy,
-          logoutPending = scheduleState.logoutPending,
+          sessionBusy = sessionBusy,
+          logoutPending = logoutPending,
         )
       } else {
         ProfileContent(
@@ -233,8 +235,8 @@ internal fun ProfilePage(
           onRetry = onRetryProfile,
           onSelectSubgroup = onSelectSubgroup,
           cacheClearing = settingsState.cacheClearing,
-          logoutPending = scheduleState.logoutPending,
-          personalSyncActive = scheduleState.personalSyncActive,
+          logoutPending = logoutPending,
+          personalSyncActive = personalSyncActive,
           groupsDirectoryLoading = groupsDirectoryLoading,
         )
       }
@@ -244,7 +246,7 @@ internal fun ProfilePage(
 
 @Composable
 private fun ScheduleTopBar(
-  state: ScheduleUiState,
+  state: ScheduleDisplay,
   canNavigateBack: Boolean,
   onNavigateBack: () -> Unit,
   openProfileSettings: () -> Unit,
@@ -371,7 +373,7 @@ internal fun ScheduleTabs(
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun ScheduleContent(
-  state: ScheduleUiState,
+  state: ScheduleDisplay,
   actions: ScheduleScreenActions,
   modifier: Modifier,
   selectedDay: Int,
@@ -496,7 +498,7 @@ private fun ScheduleContent(
 
 @Composable
 private fun ScheduleMissingDayItem(
-  state: ScheduleUiState,
+  state: ScheduleDisplay,
   day: ScheduleDayUiState,
   daysState: LazyListState,
   firstDay: Int,
@@ -536,7 +538,7 @@ private fun ScheduleMissingDayItem(
 
 @Composable
 private fun ScheduleLoadedItem(
-  state: ScheduleUiState,
+  state: ScheduleDisplay,
   day: ScheduleDayUiState,
   daysState: LazyListState,
   firstDay: Int,
@@ -575,7 +577,7 @@ private fun ScheduleLoadedItem(
 
 @Composable
 private fun ScheduleEmptyItem(
-  state: ScheduleUiState,
+  state: ScheduleDisplay,
   refreshEnabled: Boolean,
   onRetry: () -> Unit,
 ) {
@@ -583,14 +585,14 @@ private fun ScheduleEmptyItem(
     Text(
       when {
         state.offline -> "Нет интернета. Сохранённого личного расписания нет."
-        state.personalScheduleError != null -> state.personalScheduleError
+        state.sync.error != null -> state.sync.error
         state.account?.role == null -> "ЭИОС пока не сообщила тип аккаунта."
         else -> "Расписание пока недоступно."
       },
       Modifier.semantics { liveRegion = LiveRegionMode.Polite },
       color = when {
         state.offline -> LocalKemsuColors.current.warning
-        state.personalScheduleError != null -> MaterialTheme.colorScheme.error
+        state.sync.error != null -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
       },
       style = KemsuText.Body,

@@ -10,9 +10,9 @@ import org.junit.Assert.*
 import org.junit.Test
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.schedule.withDayResult
 import ru.schedulekemsu.app.presentation.schedule.withOpenedSchedule
@@ -94,11 +94,15 @@ internal class OperationFailureTest {
         val key = table.choice.key
         val target = ScheduleDayRequest(key, mondayOf(day))
         val other = ScheduleKind.GROUP to 12
-    val screen = ScheduleUiState(
+    val screen = ScheduleDisplay(
       hasSession = true,
       section = ScheduleSection.OWN,
     ).withAccount(account)
-            .copy(schedule = table, saved = listOf(table), openedSchedule = table.choice.takeUnless { personal })
+      .copy(
+        schedule = table,
+        saved = listOf(table),
+        scheduleVisit = if (personal) null else ScheduleVisit(1, day, table.choice),
+      )
             .withRefreshWarning(other, "other")
             .withScheduleRefreshSlotStarted(key, target, ScheduleRefreshSlot.MANUAL, true)
         val failed = screen.withScheduleFailure(target, day, ScheduleRefreshSlot.MANUAL, "failed")
@@ -125,11 +129,11 @@ internal class OperationFailureTest {
         val choice = Choice(1, "Group", ScheduleKind.GROUP)
         val target = ScheduleDayRequest(choice.key, mondayOf(day))
         val next = target.copy(weekStart = target.weekStart + 7)
-    val state = ScheduleUiState(
+    val state = ScheduleDisplay(
       hasSession = true,
       section = ScheduleSection.OWN,
     ).withAccount(account)
-      .withOpenedSchedule(choice, null, ScheduleVisit(1, day))
+      .withOpenedSchedule(null, ScheduleVisit(1, day, choice))
       .withScheduleFailure(target, day, ScheduleRefreshSlot.DAY, "missing")
     assertFalse(state.needsEnsureForDay(day))
     assertTrue(state.needsEnsureForDay(day + 7))

@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -40,7 +41,6 @@ import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleDay
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleSnapshot
-import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UserProfile
@@ -52,6 +52,7 @@ import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
+import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
@@ -159,11 +160,13 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
 
   @Test
   fun preservesOfflineCachedProfileAndRefreshesAutomaticallyOnReconnect() = runBlocking {
+    val profileCalls = AtomicInteger()
     val networkCalls = AtomicInteger()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
     val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = false))
     val api = testApi(coordinator = testCoordinator(clock)) { request ->
       networkCalls.incrementAndGet()
+      if (request.url.encodedPath == EiosSessionManager.PROFILE) profileCalls.incrementAndGet()
       when (request.url.encodedPath) {
         EiosSessionManager.PROFILE -> request.reply(200, STUDENT_IDENTITY_FULL)
         "/api/schedule/integration/currentGroupList" -> request.reply(200, OWN_GROUPS)
@@ -198,6 +201,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
           state.profileMessage == null
       }
       assertTrue(networkCalls.get() > 0)
+      assertEquals(1, profileCalls.get())
       assertEquals("Петров Пётр Петрович", refreshed.profile?.name)
     } finally {
       store.clear()
@@ -255,7 +259,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun selectingSubgroupPropagatesToScheduleViewModelWithoutViewModelCoupling() = runBlocking {
+  fun selectingSubgroupPropagatesToOwnScheduleViewModelWithoutViewModelCoupling() = runBlocking {
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
     val storage = InMemorySettingsStorage()
     val api = testApi(coordinator = testCoordinator(clock)) { request ->
@@ -272,8 +276,8 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
       val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
         AppSessionViewModel::class.java,
       ]
-      val scheduleModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-        ScheduleViewModel::class.java,
+      val scheduleModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
       ]
       val profileModel = ViewModelProvider(store, container.profileViewModelFactory)[
         ProfileViewModel::class.java,
@@ -297,7 +301,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
         readyProfile.personalSchedules.single().subgroupNamesById,
       )
 
-      // Selecting subgroup 102 via ProfileViewModel updates BOTH ProfileUiState AND ScheduleUiState!
+      // Selecting subgroup 102 via ProfileViewModel updates BOTH ProfileUiState AND ScheduleDisplay!
       profileModel.selectSubgroup(GROUP_ID, 102)
       val savedProfile = profileModel.awaitState { state ->
         state.savedSubgroups[GROUP_ID] == 102 && state.subgroupWrites.isEmpty()
@@ -305,7 +309,10 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
       assertEquals("Выбор подгруппы сохранён.", savedProfile.subgroupMessage)
 
       val reflectedSchedule = withTimeout(5_000L) {
-        scheduleModel.scheduleState.first { state -> state.savedSubgroups[GROUP_ID] == 102 }
+        scheduleModel.uiState.map { it.schedule }.first { state ->
+          state.savedSubgroups[GROUP_ID] ==
+            102
+        }
       }
       assertEquals(102, reflectedSchedule.savedSubgroups[GROUP_ID])
       assertEquals(mapOf(GROUP_ID to 102), storage.byLogin["student-subgroup"])
@@ -313,7 +320,9 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
       // Resetting back to all lessons (null) clears subgroup across both ViewModels.
       profileModel.selectSubgroup(GROUP_ID, null)
       val clearedSchedule = withTimeout(5_000L) {
-        scheduleModel.scheduleState.first { state -> GROUP_ID !in state.savedSubgroups }
+        scheduleModel.uiState.map {
+          it.schedule
+        }.first { state -> GROUP_ID !in state.savedSubgroups }
       }
       assertNull(clearedSchedule.savedSubgroups[GROUP_ID])
       assertNull(profileModel.uiState.value.savedSubgroups[GROUP_ID])

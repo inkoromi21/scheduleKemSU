@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app
+package ru.schedulekemsu.app.presentation.schedule.own
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -21,6 +21,17 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import ru.schedulekemsu.app.Choice
+import ru.schedulekemsu.app.EiosAuthPhase
+import ru.schedulekemsu.app.FailedOperation
+import ru.schedulekemsu.app.NetworkOperation
+import ru.schedulekemsu.app.NetworkPriority
+import ru.schedulekemsu.app.NetworkWork
+import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.ScheduleNavigationRequest
+import ru.schedulekemsu.app.ScheduleSynchronization
+import ru.schedulekemsu.app.TimeTable
+import ru.schedulekemsu.app.awaitScheduleResult
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
@@ -29,17 +40,31 @@ import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.failureFor
+import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayActions
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleAdmission
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
 import ru.schedulekemsu.app.presentation.schedule.withRefreshWarning
 
-internal class ScheduleViewModel(
+/** The personal display and sync target are derived from the same immutable snapshot. */
+internal data class OwnScheduleUiState(val schedule: ScheduleDisplay) {
+  val personalKey get() = schedule.schedule?.takeIf { it.snapshot.personal }?.choice?.key
+    ?: schedule.personalSchedules.firstOrNull()?.choice?.key
+  val syncActive = schedule.hasSession && schedule.personalSyncActive && !schedule.logoutPending
+
+  init {
+    require(schedule.scheduleVisit == null)
+  }
+}
+
+/** Activity owner. Visible work can stop independently of the account's semester sync. */
+internal class OwnScheduleViewModel(
   private val scheduleOperations: ScheduleOperations,
   private val authRepository: AuthRepository,
   private val ownScheduleRepository: OwnScheduleRepository,
@@ -47,30 +72,32 @@ internal class ScheduleViewModel(
   private val cacheStore: ScheduleCacheStore,
   directoryRepository: DirectoryRepository,
   private val settingsRepository: SettingsRepository,
-  private val networkStatus: NetworkStatusProvider,
+  networkStatus: NetworkStatusProvider,
   private val accountStorageContextProvider: () -> CoroutineContext = { EmptyCoroutineContext },
   private val diagnosticLog: (String) -> Unit = {},
-  coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-) : ViewModel(coroutineScope) {
-  private val screen = MutableStateFlow(ScheduleUiState())
+  coroutineScope: CoroutineScope?,
+) : ViewModel(coroutineScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) {
+  private val screen = MutableStateFlow(ScheduleDisplay())
   private val navigationRequestChannel =
     Channel<Pair<Long, ScheduleNavigationRequest>>(Channel.BUFFERED)
   val navigationRequests: Flow<ScheduleNavigationRequest> = navigationRequestChannel.receiveAsFlow()
     .mapNotNull { (generation, request) ->
       request.takeIf { authRepository.currentAccount()?.sessionGeneration == generation }
     }
-  val scheduleState: StateFlow<ScheduleUiState> = combine(
+  val uiState: StateFlow<OwnScheduleUiState> = combine(
     screen,
     authRepository.authorization,
     settingsRepository.cacheClearState,
     settingsRepository.selectedSubgroups,
   ) { current, authorization, clearState, selectedSubgroups ->
-    current.copy(
-      authorization = authorization,
-      cacheClearing = clearState.clearing,
-      savedSubgroups = if (current.hasSession) selectedSubgroups else emptyMap(),
+    OwnScheduleUiState(
+      current.copy(
+        authorization = authorization,
+        cacheClearing = clearState.clearing,
+        savedSubgroups = if (current.hasSession) selectedSubgroups else emptyMap(),
+      )
     )
-  }.stateIn(viewModelScope, SharingStarted.Eagerly, screen.value)
+  }.stateIn(viewModelScope, SharingStarted.Eagerly, OwnScheduleUiState(screen.value))
 
   private val loads = ScheduleLoadState(screen, scheduleOperations)
   private var externalVisible = false
@@ -78,10 +105,6 @@ internal class ScheduleViewModel(
   private val screenStarted get() = started.value
   private val connections = networkStatus.connections
     .stateIn(viewModelScope, SharingStarted.Eagerly, networkStatus.current())
-
-  private val networkTriggers = ScheduleNetworkTriggers(
-    synchronizeSchedule = { synchronizeInBackground() },
-  )
 
   val dayActions = ScheduleDayActions(
     scope = viewModelScope,
@@ -162,9 +185,9 @@ internal class ScheduleViewModel(
           // Initial disk data came from LocalSessionRestorer. Reconcile only on a later start.
           if (startedFor == access) applyLocalSchedules()
           startedFor = access
-          networkTriggers.onScreenStarted()
+          synchronizeInBackground()
         } else if (changed && access.synchronize) {
-          networkTriggers.onLogin()
+          synchronizeInBackground()
         }
       }
   }
@@ -180,7 +203,7 @@ internal class ScheduleViewModel(
   private fun resetScreen(access: ScheduleAdmission) {
     val current = screen.value
     val clearing = access == ScheduleAdmission.Clearing
-    screen.value = ScheduleUiState(
+    screen.value = ScheduleDisplay(
       offline = !connections.value.online,
       logoutPending = access == ScheduleAdmission.SigningOut,
       cacheClearing = clearing,
@@ -195,7 +218,7 @@ internal class ScheduleViewModel(
     val snapshot = cacheStore.localCache.value
     val cache = snapshot.takeIf { it.owner?.matchesScheduleAccount(account) == true }
     screen.update { current ->
-      val restored = ScheduleUiState(
+      val restored = ScheduleDisplay(
         hasSession = true,
         account = account,
         offline = !connections.value.online,
@@ -204,7 +227,7 @@ internal class ScheduleViewModel(
         selectedDay = if (current.account == account) current.selectedDay else kemerovoDay(),
         section = if (current.account == account) current.section else ScheduleSection.OWN,
       ).withSavedSchedules(cache?.schedules.orEmpty())
-      restored.copy(preparingSchedule = restored.personalSchedules.isEmpty())
+      restored.copy(sync = restored.sync.copy(preparing = restored.personalSchedules.isEmpty()))
     }
   }
 
@@ -212,12 +235,8 @@ internal class ScheduleViewModel(
     loads.launchTracked(viewModelScope, ScheduleTask.RECONNECT) { current ->
       scheduleOperations.syncJob()?.join()
       coroutineContext.ensureActive()
-      if (current()) {
-        networkTriggers.onReconnect(
-          online = connections.value.online,
-          hasSession = screen.value.hasSession,
-          section = screen.value.section,
-        )
+      if (current() && connections.value.online && screen.value.hasSession) {
+        synchronizeInBackground()
       }
     }
   }
@@ -239,7 +258,7 @@ internal class ScheduleViewModel(
 
   fun selectDay(day: Int) {
     if (screen.value.selectedDay == day) return
-    cancelScheduleLoadingOperations()
+    loads.cancelVisible()
     screen.update { current -> current.withSelectedDay(day) }
   }
 
@@ -251,7 +270,6 @@ internal class ScheduleViewModel(
     started.value = false
     loads.cancelTask(ScheduleTask.LOCAL)
     applySavedSchedules()
-    networkTriggers.onScreenStopped()
   }
 
   private fun applyLocalSchedules() {
@@ -332,10 +350,6 @@ internal class ScheduleViewModel(
   private fun hasActiveScheduleRefresh(key: Pair<ScheduleKind, Int>): Boolean =
     scheduleOperations.active(loads.owner).any { it.target?.key == key }
 
-  private fun cancelScheduleLoadingOperations() {
-    loads.cancelVisible()
-  }
-
   private fun isCurrentPersonalSync(token: Any): Boolean =
     scheduleOperations.owns(loads.owner, ScheduleTask.SYNC, token, null) &&
       !screen.value.logoutPending && !screen.value.cacheClearing
@@ -382,15 +396,14 @@ internal class ScheduleViewModel(
 
   private suspend fun runPersonalSynchronization(
     account: AccountIdentity,
-    current: ScheduleUiState,
+    current: ScheduleDisplay,
     syncToken: Any,
     userRequested: Boolean,
   ) {
     if (!canRunPersonalSync(account, syncToken, userRequested)) {
       return
     }
-    val personalKey = current.schedule?.takeIf { it.snapshot.personal }?.choice?.key
-      ?: current.personalSchedules.firstOrNull()?.choice?.key
+    val personalKey = OwnScheduleUiState(current).personalKey
     val context = PersonalSyncContext(
       account = account,
       syncToken = syncToken,
@@ -493,7 +506,7 @@ internal class ScheduleViewModel(
       ) {
         return@update it
       }
-      val status = it.copy(preparingSchedule = false, personalScheduleError = null)
+      val status = it.copy(sync = it.sync.copy(preparing = false, error = null))
       if (screenStarted && it.visibleSchedule != null) {
         status
       } else {
@@ -508,8 +521,8 @@ internal class ScheduleViewModel(
     screen.update {
       if (!context.stillCurrent() || !it.hasSameAccount(context.syncAccount())) {
         it
-      } else if (it.preparingSchedule && context.unavailable.isEmpty()) {
-        it.copy(personalScheduleError = "ЭИОС пока не вернула личное расписание.")
+      } else if (it.sync.preparing && context.unavailable.isEmpty()) {
+        it.copy(sync = it.sync.copy(error = "ЭИОС пока не вернула личное расписание."))
       } else {
         it.afterSynchronization(finalCache.schedules, screenStarted, context.syncAccount())
       }
@@ -553,8 +566,10 @@ internal class ScheduleViewModel(
         it
       } else {
         it.copy(
-          partialScheduleUpdate = context.received.isNotEmpty() &&
-            (context.unavailable.isNotEmpty() || !completed),
+          sync = it.sync.copy(
+            partial = context.received.isNotEmpty() &&
+              (context.unavailable.isNotEmpty() || !completed),
+          )
         )
       }
     }
@@ -581,16 +596,12 @@ internal class ScheduleViewModel(
     if (!context.stillCurrent()) {
       return
     }
-    if (context.userRequested &&
-      recoveryRequired &&
+    if (context.userRequested && recoveryRequired) {
       dayActions.restoreSessionForRefresh(null, screen.value.selectedDay)
-    ) {
-      return
     }
-    networkTriggers.onScheduleSynchronized()
   }
 
-  private fun publishSemesterCoverage(choice: Choice, token: Any, account: AccountIdentity,) {
+  private fun publishSemesterCoverage(choice: Choice, token: Any, account: AccountIdentity) {
     if (!isCurrentPersonalSync(token) || !scheduleOperations.syncCanPublish(choice.key)) {
       return
     }
@@ -696,7 +707,7 @@ internal class ScheduleViewModel(
 
   private fun initialScheduleFailed(message: String?, account: AccountIdentity? = null) {
     screen.update {
-      val needsInitialError = it.preparingSchedule ||
+      val needsInitialError = it.sync.preparing ||
         (it.personalSchedules.isEmpty() && it.refreshableSchedule == null)
       val matchesAccount = account == null ||
         (
@@ -704,7 +715,7 @@ internal class ScheduleViewModel(
             account.matchesScheduleAccount(authRepository.currentAccount())
           )
       if (needsInitialError && matchesAccount) {
-        it.copy(personalScheduleError = message ?: "Не удалось загрузить личное расписание.")
+        it.copy(sync = it.sync.copy(error = message ?: "Не удалось загрузить личное расписание."))
       } else {
         it
       }
@@ -762,18 +773,15 @@ internal class ScheduleViewModel(
     if (!current.hasSession || current.logoutPending || current.section == section) {
       return
     }
-    updateSection(section)
-  }
 
-  private fun updateSection(section: ScheduleSection) {
     if (section != ScheduleSection.OWN) {
-      cancelScheduleLoadingOperations()
+      loads.cancelVisible()
     }
     screen.update { it.withNavigationSection(section) }
   }
 
   fun setExternalVisible(visible: Boolean) {
     externalVisible = visible
-    if (visible) cancelScheduleLoadingOperations()
+    if (visible) loads.cancelVisible()
   }
 }

@@ -10,7 +10,7 @@ import ru.schedulekemsu.app.mergeTeacherDayLessons
 import ru.schedulekemsu.app.mondayOf
 
 /** One immutable rendering of the selected date, including an explicitly covered empty day. */
-internal class ScheduleDayUiState(state: ScheduleUiState, val day: Int) {
+internal class ScheduleDayUiState(state: ScheduleDisplay, val day: Int) {
   val schedule = state.visibleSchedule
   val choice = state.refreshableSchedule
   private val key = choice?.key
@@ -67,7 +67,7 @@ internal class ScheduleDayUiState(state: ScheduleUiState, val day: Int) {
     schedule == null -> "Расписание ещё не загружено."
     else -> null
   }
-  val partialUpdate = state.partialScheduleUpdate && !updating &&
+  val partialUpdate = state.sync.partial && !updating &&
     state.section == ScheduleSection.OWN && state.openedSchedule == null
   val missingMessage = if (state.offline) {
     state.scheduleVisit?.cacheReadWarning ?: "Нет интернета. Расписание на эту дату не сохранено."

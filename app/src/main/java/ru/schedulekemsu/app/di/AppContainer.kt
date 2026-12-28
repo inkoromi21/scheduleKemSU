@@ -23,7 +23,6 @@ import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.PreferencesLimitStore
 import ru.schedulekemsu.app.ScheduleNavigationTarget
-import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.SystemNetworkClock
 import ru.schedulekemsu.app.data.auth.AuthRepository
@@ -57,6 +56,7 @@ import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleViewModel
 import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
+import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
@@ -377,42 +377,25 @@ internal class AppContainer internal constructor(
     }
   }
 
-  val scheduleViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+  val ownScheduleViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-      require(modelClass.isAssignableFrom(ScheduleViewModel::class.java)) {
+      require(modelClass.isAssignableFrom(OwnScheduleViewModel::class.java)) {
         "Unsupported ViewModel class: ${modelClass.name}"
       }
-      val injectedScope = viewModelScopeFactory?.invoke()
-      val viewModel = if (injectedScope != null) {
-        ScheduleViewModel(
-          scheduleOperations = scheduleOperations,
-          cacheStore = cacheStore,
-          authRepository = authRepository,
-          ownScheduleRepository = ownScheduleRepository,
-          externalScheduleRepository = externalScheduleRepository,
-          directoryRepository = directoryRepository,
-          settingsRepository = settingsRepository,
-          networkStatus = networkStatus,
-          accountStorageContextProvider = { accountStorageContext },
-          diagnosticLog = diagnosticLog,
-          coroutineScope = injectedScope,
-        )
-      } else {
-        ScheduleViewModel(
-          scheduleOperations = scheduleOperations,
-          cacheStore = cacheStore,
-          authRepository = authRepository,
-          ownScheduleRepository = ownScheduleRepository,
-          externalScheduleRepository = externalScheduleRepository,
-          directoryRepository = directoryRepository,
-          settingsRepository = settingsRepository,
-          networkStatus = networkStatus,
-          accountStorageContextProvider = { accountStorageContext },
-          diagnosticLog = diagnosticLog,
-        )
-      }
-      return viewModel as T
+      return OwnScheduleViewModel(
+        scheduleOperations = scheduleOperations,
+        cacheStore = cacheStore,
+        authRepository = authRepository,
+        ownScheduleRepository = ownScheduleRepository,
+        externalScheduleRepository = externalScheduleRepository,
+        directoryRepository = directoryRepository,
+        settingsRepository = settingsRepository,
+        networkStatus = networkStatus,
+        accountStorageContextProvider = { accountStorageContext },
+        diagnosticLog = diagnosticLog,
+        coroutineScope = viewModelScopeFactory?.invoke(),
+      ) as T
     }
   }
 

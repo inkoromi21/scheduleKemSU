@@ -37,7 +37,8 @@ import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
+import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
 import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
@@ -541,7 +542,7 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
     val monday = epochDay(2026, 8, 31)
     val (table, calendar) = semesterSetup(monday, weekCount = 16)
     val key = table.choice.key
-    val state = ScheduleUiState(
+    val state = ScheduleDisplay(
       hasSession = true,
       schedule = table,
       academicPeriod = calendar.period,
@@ -568,7 +569,7 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
     assertTrue(outside.afterSemester)
     assertFalse(outside.canRefresh)
     assertFalse(outside.needsEnsure)
-    val absent = state.copy(schedule = null, openedSchedule = table.choice)
+    val absent = state.copy(schedule = null, scheduleVisit = ScheduleVisit(1, monday, table.choice))
     val missing = ScheduleDayUiState(absent, monday)
     val result = missing.result as DayScheduleResult.Uncovered
     assertEquals(ScheduleUncoveredReason.NO_SCHEDULE, result.reason)
@@ -638,7 +639,7 @@ internal class ScheduleDateQueryTest : EiosApiTestSupport() {
       val groupChoice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
       val account = checkNotNull(authRepository.currentAccount())
       val screen = MutableStateFlow(
-        ScheduleUiState(
+        ScheduleDisplay(
           account = account,
           hasSession = true,
           schedule = cachedGroup,

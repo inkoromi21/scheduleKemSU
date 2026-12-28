@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -29,7 +30,6 @@ import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleSnapshot
-import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
@@ -39,6 +39,7 @@ import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.operation.ManualScheduleAction
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleAdmission
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleDestination
+import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 
 internal class AppSessionViewModelTest : EiosApiTestSupport() {
   private fun student(login: String = "A") =
@@ -96,8 +97,8 @@ internal class AppSessionViewModelTest : EiosApiTestSupport() {
       )
       ViewModelProvider(
         store,
-        graph.scheduleViewModelFactory
-      )[ScheduleViewModel::class.java].onScreenStarted()
+        graph.ownScheduleViewModelFactory
+      )[OwnScheduleViewModel::class.java].onScreenStarted()
       assertEquals(1, reads)
       assertEquals(ScheduleAdmission.Closed, graph.scheduleOperations.admission.value)
     }
@@ -131,14 +132,17 @@ internal class AppSessionViewModelTest : EiosApiTestSupport() {
     }) { graph, store, shell ->
       val schedule = ViewModelProvider(
         store,
-        graph.scheduleViewModelFactory
-      )[ScheduleViewModel::class.java]
+        graph.ownScheduleViewModelFactory
+      )[OwnScheduleViewModel::class.java]
       schedule.onScreenStarted()
       assertTrue(shell.appState.first { it.ready }.authStorageUnavailable)
-      assertFalse(schedule.scheduleState.value.hasSession)
+      assertFalse(schedule.uiState.value.schedule.hasSession)
       assertEquals(ScheduleAdmission.Closed, graph.scheduleOperations.admission.value)
       shell.retrySessionRestore()
-      val restored = schedule.scheduleState.first { it.hasSession && it.savedSubgroups[42] == 101 }
+      val restored = schedule.uiState.map { it.schedule }.first {
+        it.hasSession &&
+          it.savedSubgroups[42] == 101
+      }
       assertTrue(restored.offline)
       assertEquals(1, reads)
       assertEquals(2, selections)
@@ -157,7 +161,7 @@ internal class AppSessionViewModelTest : EiosApiTestSupport() {
       shell.appState.first { it.hasSession && !it.preparingSchedule }
       schedule.onScreenStopped()
       schedule.onScreenStarted()
-      val offline = schedule.scheduleState.first { it.visibleSchedule == table }
+      val offline = schedule.uiState.map { it.schedule }.first { it.visibleSchedule == table }
       assertTrue(offline.offline)
       val account = checkNotNull(shell.appState.value.account)
       val target = ScheduleDestination(Any(), account, ScheduleSection.OWN, null, null, 1)

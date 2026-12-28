@@ -24,8 +24,8 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
 import ru.schedulekemsu.app.presentation.search.SearchUiState
@@ -84,12 +84,12 @@ internal class NavigationRouteTest {
   @Test
   fun scheduleVisitAndSelectionSurviveTabAndSettingsNavigation() {
     lateinit var controller: TestNavHostController
-    lateinit var screen: ScheduleUiState
+    lateinit var screen: ScheduleDisplay
 
     compose.setContent {
       var currentScreen by remember {
         mutableStateOf(
-          ScheduleUiState(
+          ScheduleDisplay(
             hasSession = true,
             schedule = TimeTable(
               ScheduleSnapshot(
@@ -102,8 +102,7 @@ internal class NavigationRouteTest {
               ),
               emptyList(),
             ),
-            openedSchedule = Choice(42, "ПИ-251", ScheduleKind.GROUP),
-            scheduleVisit = ScheduleVisit(id = 7, selectedDay = 20_796),
+            scheduleVisit = ScheduleVisit(7, 20_796, Choice(42, "ПИ-251", ScheduleKind.GROUP)),
           ),
         )
       }

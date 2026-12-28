@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -34,12 +35,12 @@ import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleRoute
-import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleViewModel
+import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
@@ -419,8 +420,8 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
           AppSessionViewModel::class.java,
         ]
-        val scheduleViewModel = ViewModelProvider(store, container.scheduleViewModelFactory)[
-          ScheduleViewModel::class.java,
+        val scheduleViewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+          OwnScheduleViewModel::class.java,
         ]
         withTimeout(5_000L) {
           shell.appState.first { app -> app.ready && app.hasSession }
@@ -461,7 +462,10 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         // Returning to OwnRoute restores own schedule cleanly without hand-rolled stack.
         external.cover(search = false)
         val closed = withTimeout(5_000L) {
-          scheduleViewModel.scheduleState.first { state -> state.openedSchedule == null }
+          scheduleViewModel.uiState.map { it.schedule }.first { state ->
+            state.openedSchedule ==
+              null
+          }
         }
         assertNull(closed.openedSchedule)
         assertNull(closed.scheduleVisit)

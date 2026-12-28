@@ -25,7 +25,6 @@ import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
@@ -35,6 +34,7 @@ import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
@@ -146,7 +146,7 @@ internal class AppContainerTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun createsScheduleViewModelViaExplicitFactoryWithoutAndroidContextOrServiceLocator() =
+  fun createsOwnScheduleViewModelViaExplicitFactoryWithoutAndroidContextOrServiceLocator() =
     runBlocking {
       val networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = true))
       val appearance = InMemoryAppearanceStore(AppThemeMode.LIGHT)
@@ -157,7 +157,9 @@ internal class AppContainerTest : EiosApiTestSupport() {
         appearance = appearance,
       )
       try {
-        val viewModel = container.scheduleViewModelFactory.create(ScheduleViewModel::class.java)
+        val viewModel = container.ownScheduleViewModelFactory.create(
+          OwnScheduleViewModel::class.java
+        )
         assertNotNull(viewModel)
         assertSame(container.scheduleOperations, viewModel.dependency("scheduleOperations"))
         assertSame(container.ownScheduleRepository, viewModel.dependency("ownScheduleRepository"))
@@ -180,7 +182,7 @@ internal class AppContainerTest : EiosApiTestSupport() {
         assertTrue(container.networkStatus.connections.first().online)
 
         val unsupported = runCatching {
-          container.scheduleViewModelFactory.create(DummyViewModel::class.java)
+          container.ownScheduleViewModelFactory.create(DummyViewModel::class.java)
         }.exceptionOrNull()
         assertTrue(unsupported is IllegalArgumentException)
 

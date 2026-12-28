@@ -37,8 +37,8 @@ import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayActions
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
 import ru.schedulekemsu.app.presentation.schedule.loading.readOpeningCache
@@ -51,7 +51,7 @@ import ru.schedulekemsu.app.sanitizeRouteDay
 
 internal const val EXTERNAL_DAY = "external.selectedDay"
 
-internal data class ExternalScheduleUiState(val schedule: ScheduleUiState, val active: Boolean)
+internal data class ExternalScheduleUiState(val schedule: ScheduleDisplay, val active: Boolean)
 
 /** One instance per navigation entry. Only the epoch day is saved by this owner. */
 internal class ExternalScheduleViewModel(
@@ -72,7 +72,7 @@ internal class ExternalScheduleViewModel(
   private val connections = networkStatus.connections
     .stateIn(viewModelScope, SharingStarted.Eagerly, networkStatus.current())
   private val active = MutableStateFlow(false)
-  private val screen = MutableStateFlow(ScheduleUiState())
+  private val screen = MutableStateFlow(ScheduleDisplay())
   private val loads = ScheduleLoadState(screen, scheduleOperations)
   private var warmedVisitId: Long? = null
   private var cacheGeneration: Long? = null
@@ -164,7 +164,7 @@ internal class ExternalScheduleViewModel(
             account != authRepository.currentAccount()
           ) {
             loads.cancelAll()
-            screen.value = ScheduleUiState()
+            screen.value = ScheduleDisplay()
             needsOpen = true
             warmedVisitId = null
             return@collect
@@ -195,17 +195,15 @@ internal class ExternalScheduleViewModel(
     }
     val day = selectedDay
     savedState[EXTERNAL_DAY] = day
-    screen.value = ScheduleUiState(
+    screen.value = ScheduleDisplay(
       hasSession = true,
       account = account,
-      saved = cache?.schedules.orEmpty(),
       academicPeriod = cache?.academicPeriod,
       observedWeeks = cache?.observedWeeks.orEmpty(),
       offline = !connections.value.online,
     ).withOpenedSchedule(
-      target.choice,
       cache?.scheduleFor(target.choice.key),
-      ScheduleVisit(target.visitId, day)
+      ScheduleVisit(target.visitId, day, target.choice)
     )
   }
 
@@ -296,7 +294,7 @@ internal class ExternalScheduleViewModel(
     val token = Any()
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       var shared: TimeTable? = null
-      fun currentVisit(state: ScheduleUiState) =
+      fun currentVisit(state: ScheduleDisplay) =
         scheduleOperations.owns(loads.owner, ScheduleTask.OPEN, token, loads.destination(state)) &&
           state.openedSchedule?.key == key && !hasActiveScheduleRefresh(key)
       screen.readOpeningCache(::currentVisit) {
@@ -311,7 +309,7 @@ internal class ExternalScheduleViewModel(
           } else {
             it.copy(
               schedule = loaded,
-              saved = (listOf(loaded) + it.saved).distinctBy { table -> table.choice.key },
+              saved = listOf(loaded),
             )
           }
         }
@@ -341,7 +339,7 @@ internal class ExternalScheduleViewModel(
       }
       state.copy(
         schedule = merged,
-        saved = (listOf(downloaded) + state.saved).distinctBy { it.choice.key },
+        saved = listOf(merged),
       )
     }
   }
