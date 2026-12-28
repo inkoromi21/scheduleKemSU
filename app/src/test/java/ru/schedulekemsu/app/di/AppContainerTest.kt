@@ -28,6 +28,7 @@ import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.UserProfile
+import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.data.settings.InMemoryAppearanceStore
 import ru.schedulekemsu.app.data.settings.SettingsStorage
@@ -63,19 +64,25 @@ internal class AppContainerTest : EiosApiTestSupport() {
     try {
       assertSame(network, container.network)
       assertSame(api, container.api)
-      assertSame(container.directoryRepository, container.legacyRepository.directoryRepository)
-      assertSame(container.settingsRepository, container.legacyRepository.settingsRepository)
+      val directory =
+        container.ownScheduleRepository.dependency("directoryRepository") as DirectoryRepository
+      assertSame(container.directoryRepository, directory)
+      assertSame(
+        container.settingsRepository,
+        container.localSessionRestorer.dependency("settingsRepository"),
+      )
+      assertSharedOwners(container)
 
       container.authRepository.session =
         Session("student-1", "access-1", null, null, accountType = AccountType.STUDENT)
 
-      // Parallel catalog reads through DirectoryRepository and legacy facade share one RequestGate.
+      // Read through the container and the directory injected into personal schedules.
       val results = coroutineScope {
         val direct = async { container.directoryRepository.catalog(Catalog.TEACHERS) }
-        val viaFacade = async { container.legacyRepository.catalog(Catalog.TEACHERS) }
+        val viaOwnSchedule = async { directory.catalog(Catalog.TEACHERS) }
         teacherStarted.await()
         teacherRelease.complete(Unit)
-        awaitAll(direct, viaFacade)
+        awaitAll(direct, viaOwnSchedule)
       }
       assertEquals(1, teacherCalls.get())
       assertEquals(results[0], results[1])
@@ -118,6 +125,8 @@ internal class AppContainerTest : EiosApiTestSupport() {
     try {
       val firstRestore = container.localSessionRestorer.restoreLocalData()
       assertNotNull(firstRestore)
+      assertSame(storedSession, container.sessionManager.session)
+      assertEquals(storedSession.login, container.authorizedClient.currentAccount()?.login)
       assertEquals("student-restore", firstRestore?.session?.login)
       assertEquals(mapOf(42 to 101), firstRestore?.selectedSubgroups)
       assertEquals(AppThemeMode.DARK, container.settingsRepository.theme.value)
@@ -147,6 +156,15 @@ internal class AppContainerTest : EiosApiTestSupport() {
       try {
         val viewModel = container.scheduleViewModelFactory.create(ScheduleViewModel::class.java)
         assertNotNull(viewModel)
+        assertSame(container.ownScheduleRepository, viewModel.dependency("ownScheduleRepository"))
+        assertSame(
+          container.externalScheduleRepository,
+          viewModel.dependency("externalScheduleRepository"),
+        )
+        assertSame(container.cacheStore, viewModel.dependency("cacheStore"))
+        assertSame(container.directoryRepository, viewModel.dependency("directoryRepository"))
+        assertSame(container.settingsRepository, viewModel.dependency("settingsRepository"))
+        assertSame(container.localSessionRestorer, viewModel.dependency("localSessionRestorer"))
         assertTrue(container.networkStatus.connections.first().online)
 
         val unsupported = runCatching {
@@ -158,6 +176,7 @@ internal class AppContainerTest : EiosApiTestSupport() {
           SettingsViewModel::class.java,
         )
         assertNotNull(settingsViewModel)
+        assertSame(container.settingsRepository, settingsViewModel.dependency("settingsRepository"))
         assertEquals(AppThemeMode.LIGHT, settingsViewModel.theme.value)
         container.settingsRepository.setTheme(AppThemeMode.DARK)
         assertEquals(AppThemeMode.DARK, settingsViewModel.theme.value)
@@ -168,6 +187,7 @@ internal class AppContainerTest : EiosApiTestSupport() {
 
         val authViewModel = container.authViewModelFactory.create(AuthViewModel::class.java)
         assertNotNull(authViewModel)
+        assertSame(container.authRepository, authViewModel.dependency("authRepository"))
         assertEquals(
           container.authRepository.authorization.value,
           authViewModel.uiState.value.authorization,
@@ -181,6 +201,8 @@ internal class AppContainerTest : EiosApiTestSupport() {
           ProfileViewModel::class.java,
         )
         assertNotNull(profileViewModel)
+        assertSame(container.profileRepository, profileViewModel.dependency("profileRepository"))
+        assertSame(container.studyRepository, profileViewModel.dependency("studyRepository"))
         assertEquals(
           container.authRepository.authorization.value,
           profileViewModel.uiState.value.authorization,
@@ -194,6 +216,7 @@ internal class AppContainerTest : EiosApiTestSupport() {
           SearchViewModel::class.java,
         )
         assertNotNull(searchViewModel)
+        assertSame(container.directoryRepository, searchViewModel.dependency("directoryRepository"))
         assertEquals(
           container.authRepository.authorization.value,
           searchViewModel.uiState.value.authorization,
@@ -241,10 +264,67 @@ internal class AppContainerTest : EiosApiTestSupport() {
       container.authRepository.logout()
       container.authRepository.session =
         Session("account-b", "access-b", null, null, accountType = AccountType.STUDENT)
+      assertEquals("account-b", container.authorizedClient.currentAccount()?.login)
+      assertTrue(container.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER).isEmpty())
       assertEquals(emptyMap<Int, Int>(), container.settingsRepository.selectedSubgroups())
       assertNull(container.profileRepository.cachedProfile())
     } finally {
       container.close()
+    }
+  }
+
+  // Inspect actual injection without exposing mutable owners through production accessors.
+  private fun Any.dependency(name: String): Any =
+    checkNotNull(javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this))
+
+  private fun assertSharedOwners(container: AppContainer) {
+    assertSame(container.network, container.api.dependency("coordinator"))
+    assertSame(container.api, container.sessionManager.dependency("api"))
+    assertSame(container.sessionManager, container.authRepository.dependency("sessionManager"))
+    assertSame(container.sessionManager, container.authorizedClient.dependency("sessionManager"))
+    val own = container.ownScheduleRepository
+    val external = container.externalScheduleRepository
+    val loader = own.dependency("tableLoader")
+    val synchronizer = own.dependency("semesterSynchronizer")
+    assertSame(loader, external.dependency("tableLoader"))
+    assertSame(synchronizer, external.dependency("semesterSynchronizer"))
+    assertSame(loader, synchronizer.dependency("tableLoader"))
+    assertSame(container.calendarRepository, loader.dependency("calendarRepository"))
+    assertSame(container.studyRepository, loader.dependency("studyRepository"))
+    listOf(
+      own,
+      external,
+      synchronizer,
+      container.calendarRepository,
+      container.settingsRepository,
+      container.localSessionRestorer,
+    ).forEach { consumer ->
+      assertSame(container.cacheStore, consumer.dependency("cacheStore"))
+    }
+    listOf(
+      own,
+      external,
+      loader,
+      synchronizer,
+      container.calendarRepository,
+      container.studyRepository,
+      container.directoryRepository,
+    ).forEach { consumer ->
+      assertSame(container.requestGate, consumer.dependency("requestGate"))
+    }
+    listOf(
+      own,
+      loader,
+      container.requestGate,
+      container.calendarRepository,
+      container.studyRepository,
+      container.profileRepository,
+      container.cacheStore,
+      container.directoryRepository,
+      container.settingsRepository,
+      container.localSessionRestorer,
+    ).forEach { consumer ->
+      assertSame(container.authorizedClient, consumer.dependency("authorizedClient"))
     }
   }
 

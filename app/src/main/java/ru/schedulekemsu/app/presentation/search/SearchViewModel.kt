@@ -47,7 +47,7 @@ import ru.schedulekemsu.app.matchesScheduleAccount
 /**
  * Owns schedule search visibility, query, categories, lazy directory loading, off-main-thread
  * filtering, retry handling, offline fallback, and account isolation without depending on
- * other ViewModels or the legacy ScheduleRepository facade.
+ * other ViewModels.
  */
 internal class SearchViewModel(
   private val directoryRepository: DirectoryRepository,

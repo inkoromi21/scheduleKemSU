@@ -21,7 +21,6 @@ import ru.schedulekemsu.app.NetworkClock
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.PreferencesLimitStore
-import ru.schedulekemsu.app.ScheduleRepository
 import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.SystemNetworkClock
@@ -57,7 +56,7 @@ import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
 
 /**
  * Single process-level composition root creating and wiring shared infrastructure
- * and all five domain repositories via explicit manual constructor injection.
+ * and eight repositories via explicit manual constructor injection.
  */
 internal class AppContainer internal constructor(
   val policy: NetworkPolicy,
@@ -113,8 +112,6 @@ internal class AppContainer internal constructor(
   val profileRepository: ProfileRepository
   val ownScheduleRepository: OwnScheduleRepository
   val externalScheduleRepository: ExternalScheduleRepository
-  private val tableLoader: ScheduleTableLoader
-  private val semesterSynchronizer: SemesterSynchronizer
 
   init {
     studyRepository = StudyRepository(
@@ -134,7 +131,7 @@ internal class AppContainer internal constructor(
       photoCodec = photoCodec,
       verboseDiagnostics = verboseDiagnostics,
     )
-    tableLoader = ScheduleTableLoader(
+    val tableLoader = ScheduleTableLoader(
       authorizedClient = authorizedClient,
       requestGate = requestGate,
       calendarRepository = calendarRepository,
@@ -143,7 +140,7 @@ internal class AppContainer internal constructor(
       clock = clock,
       diagnosticLog = diagnosticLog,
     )
-    semesterSynchronizer = SemesterSynchronizer(
+    val semesterSynchronizer = SemesterSynchronizer(
       requestGate = requestGate,
       cacheStore = cacheStore,
       calendarRepository = calendarRepository,
@@ -200,22 +197,6 @@ internal class AppContainer internal constructor(
     profileRepository = profileRepository,
     cacheStore = cacheStore,
     settingsRepository = settingsRepository,
-  )
-
-  val legacyRepository = ScheduleRepository(
-    api = api,
-    authRepository = authRepository,
-    ownScheduleRepository = ownScheduleRepository,
-    externalScheduleRepository = externalScheduleRepository,
-    cacheStore = cacheStore,
-    calendarRepository = calendarRepository,
-    tableLoader = tableLoader,
-    semesterSynchronizer = semesterSynchronizer,
-    studyRepository = studyRepository,
-    profileRepository = profileRepository,
-    directoryRepository = directoryRepository,
-    settingsRepository = settingsRepository,
-    localSessionRestorer = localSessionRestorer,
   )
 
   val accountStorageContext: CoroutineContext

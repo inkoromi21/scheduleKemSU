@@ -20,7 +20,6 @@ import ru.schedulekemsu.app.data.study.StudyRepository
 
 /** The fixture owns the supplied API and storage. All references belong to one test graph. */
 internal class ScheduleRepositoryTestGraph(
-  val api: EiosApi,
   val sessionManager: EiosSessionManager,
   val authorizedClient: SessionAuthorizedClient,
   val requestGate: ScheduleRequestGate,
@@ -148,7 +147,7 @@ internal fun scheduleRepositoryTestGraph(
     cacheStore = cacheStore,
     settingsRepository = settingsRepository,
   )
-  // Keep the original four listeners. AppContainer also registers SettingsRepository.
+  // AppContainer also registers SettingsRepository.
   authRepository.addSessionChangeListener(requestGate::onSessionChanged)
   authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
   authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
@@ -157,7 +156,6 @@ internal fun scheduleRepositoryTestGraph(
   return ScheduleRepositoryTestGraph(
     calendarRepository = calendarRepository,
     cacheStore = cacheStore,
-    api = api,
     sessionManager = sessionManager,
     authorizedClient = authorizedClient,
     requestGate = requestGate,
@@ -171,43 +169,5 @@ internal fun scheduleRepositoryTestGraph(
     directoryRepository = directoryRepository,
     settingsRepository = settingsRepository,
     localSessionRestorer = localSessionRestorer,
-  )
-}
-
-// Keep the legacy entry point until the last facade consumers migrate in I.3a.15.
-internal fun scheduleRepository(
-  api: EiosApi,
-  local: LocalData? = null,
-  saveSession: suspend (Session) -> Unit = {},
-  authClock: TimeSource = TimeSource.Monotonic,
-  restoreStoredSession: suspend () -> Session? = { null },
-  policy: NetworkPolicy = NetworkPolicy(),
-  clock: NetworkClock = SystemNetworkClock,
-  photoCodec: PhotoCodec = AndroidPhotoCodec,
-): ScheduleRepository {
-  val graph = scheduleRepositoryTestGraph(
-    api = api,
-    local = local,
-    saveSession = saveSession,
-    authClock = authClock,
-    restoreStoredSession = restoreStoredSession,
-    policy = policy,
-    clock = clock,
-    photoCodec = photoCodec,
-  )
-  return ScheduleRepository(
-    api = graph.api,
-    authRepository = graph.authRepository,
-    ownScheduleRepository = graph.ownScheduleRepository,
-    externalScheduleRepository = graph.externalScheduleRepository,
-    cacheStore = graph.cacheStore,
-    calendarRepository = graph.calendarRepository,
-    tableLoader = graph.tableLoader,
-    semesterSynchronizer = graph.semesterSynchronizer,
-    studyRepository = graph.studyRepository,
-    profileRepository = graph.profileRepository,
-    directoryRepository = graph.directoryRepository,
-    settingsRepository = graph.settingsRepository,
-    localSessionRestorer = graph.localSessionRestorer,
   )
 }

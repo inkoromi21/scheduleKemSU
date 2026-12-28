@@ -26,7 +26,7 @@ import ru.schedulekemsu.app.domain.model.AppThemeMode
 
 /**
  * Owns application theme settings, local cache usage measurement, and coordinated cache cleanup
- * without depending on other ViewModels or the legacy ScheduleRepository facade.
+ * without depending on other ViewModels.
  */
 internal class SettingsViewModel(
   private val settingsRepository: SettingsRepository,

@@ -31,8 +31,14 @@ internal class AppContainerAndroidTest {
     assertSame(first.network, second.network)
     assertSame(first.requestGate, second.requestGate)
     assertSame(first.localData, second.localData)
-    assertSame(first.directoryRepository, first.legacyRepository.directoryRepository)
-    assertSame(first.settingsRepository, first.legacyRepository.settingsRepository)
+    assertSame(first.cacheStore, second.cacheStore)
+    assertSame(first.authorizedClient, second.authorizedClient)
+    val directory = second.ownScheduleRepository.javaClass.getDeclaredField("directoryRepository")
+    directory.isAccessible = true
+    assertSame(first.directoryRepository, directory.get(second.ownScheduleRepository))
+    val settings = second.localSessionRestorer.javaClass.getDeclaredField("settingsRepository")
+    settings.isAccessible = true
+    assertSame(first.settingsRepository, settings.get(second.localSessionRestorer))
   }
 
   @Test
