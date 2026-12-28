@@ -3,7 +3,7 @@ package ru.schedulekemsu.app
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.ui.state.ScheduleSection
+import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 
 internal class ScheduleNetworkTriggersTest {
     private class Recorder {

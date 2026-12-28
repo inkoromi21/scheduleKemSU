@@ -8,8 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -32,12 +32,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.schedulekemsu.app.AccountType
@@ -45,10 +45,10 @@ import ru.schedulekemsu.app.ProfileDiagnostics
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.ProfileStudy
 import ru.schedulekemsu.app.decodeProfileBitmap
+import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.profile.ProfileUiState
 import ru.schedulekemsu.app.presentation.settings.SettingsUiState
 import ru.schedulekemsu.app.subgroupLabel
-import ru.schedulekemsu.app.ui.design.AppThemeMode
 import ru.schedulekemsu.app.ui.design.KemsuButton
 import ru.schedulekemsu.app.ui.design.KemsuCard
 import ru.schedulekemsu.app.ui.design.KemsuChoiceMenu

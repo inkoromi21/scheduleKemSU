@@ -10,8 +10,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
-
-internal typealias AppThemeMode = ru.schedulekemsu.app.domain.model.AppThemeMode
+import ru.schedulekemsu.app.domain.model.AppThemeMode
 
 @Composable
 internal fun ScheduleAppTheme(mode: AppThemeMode, hasHeader: Boolean, content: @Composable () -> Unit) {

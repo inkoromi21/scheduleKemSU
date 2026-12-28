@@ -1,5 +1,9 @@
 package ru.schedulekemsu.app
 
+import java.io.IOException
+import java.time.Instant
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
@@ -11,17 +15,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
-import java.time.Instant
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TestTimeSource
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
+import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.search.directoryMatches
-import ru.schedulekemsu.app.ui.state.ScheduleSection
-import ru.schedulekemsu.app.ui.state.ScheduleVisit
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 
 internal class ScheduleTest : EiosApiTestSupport() {
     @Test
@@ -698,7 +699,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
         val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
         val saved = TimeTable(choice, json(groupResponse), Week.ODD, personal = true)
         val fresh = TimeTable(choice, json(groupResponse.replace("Математика", "Физика")), Week.ODD, personal = true)
-        val student = Session("student", "access", null, null, accountType = AccountType.STUDENT)
+    val student = AccountIdentity("student", AccountType.STUDENT)
     val opening = ScheduleUiState(hasSession = true).withAccount(student)
         assertEquals(fresh, opening.afterSynchronization(listOf(fresh), screenStarted = true).schedule)
 
@@ -708,8 +709,12 @@ internal class ScheduleTest : EiosApiTestSupport() {
         assertEquals(fresh, stopped.schedule)
         assertEquals(stopped, visible.withSavedSchedules(listOf(fresh)))
 
-        val resolved = visible.afterSynchronization(listOf(fresh), screenStarted = true, session = student)
-        assertEquals(AccountType.STUDENT, resolved.accountType)
+    val resolved = visible.afterSynchronization(
+      listOf(fresh),
+      screenStarted = true,
+      owner = student
+    )
+    assertEquals(AccountType.STUDENT, resolved.account?.role)
         assertEquals(saved, resolved.schedule)
     }
 
@@ -837,8 +842,9 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: ${it.route}")
             }
         }
-    val employee = checkNotNull(fixture.graph.authRepository.login("employee", "password"))
-    fixture.graph.authRepository.session = employee
+    val signedIn = checkNotNull(fixture.graph.authRepository.login("employee", "password"))
+    fixture.graph.authRepository.session = signedIn
+    val employee = checkNotNull(fixture.graph.authRepository.currentAccount())
     val tables = fixture.graph.ownScheduleRepository.refreshSchedules(
       Choice(18, "Петров Пётр Петрович", ScheduleKind.TEACHER)
     )
@@ -873,8 +879,18 @@ internal class ScheduleTest : EiosApiTestSupport() {
       .withSavedSchedules(cache)
         assertEquals(personal.snapshot, reopened.visibleSchedule?.snapshot)
         val fresh = personal.snapshot.copy(body = json(teacherResponse.replace("Информатика", "Физика"))).table()
-        assertEquals(reopened, reopened.afterSynchronization(listOf(fresh), screenStarted = true, session = employee))
-        assertEquals(fresh, reopened.afterSynchronization(listOf(fresh), screenStarted = false, session = employee).visibleSchedule)
+    assertEquals(
+      reopened,
+      reopened.afterSynchronization(listOf(fresh), screenStarted = true, owner = employee)
+    )
+    assertEquals(
+      fresh,
+      reopened.afterSynchronization(
+        listOf(fresh),
+        screenStarted = false,
+        owner = employee
+      ).visibleSchedule
+    )
     }
 
     @Test
@@ -974,11 +990,14 @@ internal class ScheduleTest : EiosApiTestSupport() {
       )
     )
     fixture.graph.authRepository.session = legacy
+    val owner = checkNotNull(fixture.graph.authRepository.currentAccount())
     var persisted = emptyList<TimeTable>()
 
     val result = fixture.graph.ownScheduleRepository.synchronizeSchedules(
       cached = emptyList(),
-      stillCurrent = { legacy.matchesScheduleAccount(fixture.graph.authRepository.session) },
+      stillCurrent = {
+        owner.matchesScheduleAccount(fixture.graph.authRepository.currentAccount())
+      },
       persist = { fresh, stillCurrent ->
         fixture.graph.cacheStore.saveSchedules(fresh, stillCurrent).also { saved ->
           if (saved.isNotEmpty()) {
@@ -1001,15 +1020,19 @@ internal class ScheduleTest : EiosApiTestSupport() {
         val teacher = TimeTable(Choice(17, "Иванов Иван", ScheduleKind.TEACHER), json(teacherResponse), Week.ODD, personal = true)
         val otherTeacher = TimeTable(Choice(18, "Петров Пётр", ScheduleKind.TEACHER), json(teacherResponse), Week.ODD)
         val cache = listOf(otherTeacher, teacher, oldGroup, group)
-        val student = Session("student", "access", null, null, accountType = AccountType.STUDENT)
-        val employee = Session("employee", "access", null, "Иванов Иван", accountType = AccountType.TEACHER)
+    val student = AccountIdentity("student", AccountType.STUDENT)
+    val employee = AccountIdentity("employee", AccountType.TEACHER, "Иванов Иван")
 
     val ownTab = ScheduleUiState(hasSession = true)
       .withAccount(student)
       .withSavedSchedules(cache)
         assertEquals(group, ownTab.schedule)
         assertEquals(listOf(group), ownTab.personalSchedules)
-        val employeeScreen = ownTab.afterSynchronization(cache, screenStarted = true, session = employee)
+    val employeeScreen = ownTab.afterSynchronization(
+      cache,
+      screenStarted = true,
+      owner = employee
+    )
         assertEquals(teacher, employeeScreen.visibleSchedule)
         assertEquals(listOf(teacher), employeeScreen.personalSchedules)
         assertNull(employeeScreen.withSavedSchedules(listOf(otherTeacher, oldGroup)).visibleSchedule)

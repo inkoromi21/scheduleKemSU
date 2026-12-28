@@ -23,7 +23,7 @@ internal class ScheduleRepositoryTestGraphTest : EiosApiTestSupport() {
 
     val initialEpoch = graph.requestGate.currentEpoch()
     val restored = checkNotNull(graph.localSessionRestorer.restoreLocalData())
-    assertSame(stored, restored.session)
+    assertEquals(graph.authRepository.currentAccount(), restored.account)
     assertSame(stored, graph.sessionManager.session)
     assertSame(stored, graph.authRepository.session)
     assertEquals("first", graph.authorizedClient.currentAccount()?.login)

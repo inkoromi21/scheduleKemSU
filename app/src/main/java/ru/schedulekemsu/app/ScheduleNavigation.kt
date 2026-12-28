@@ -41,6 +41,7 @@ import kotlinx.serialization.SerializationException
 import okio.ByteString.Companion.encodeUtf8
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
@@ -52,7 +53,6 @@ import ru.schedulekemsu.app.ui.schedule.ScheduleScreenActions
 import ru.schedulekemsu.app.ui.schedule.ScheduleScreenTopBar
 import ru.schedulekemsu.app.ui.schedule.ScheduleTabs
 import ru.schedulekemsu.app.ui.schedule.rememberDirectoryState
-import ru.schedulekemsu.app.ui.state.ScheduleSection
 
 internal sealed interface ScheduleRoute {
   companion object {
@@ -255,11 +255,6 @@ private fun DirectoryState.forSearchResults(hasEntries: Boolean): DirectoryState
   return remember(this) { DirectoryState(expanded, collapsedMatches, LazyListState()) }
 }
 
-private fun ScheduleUiState.belongsTo(account: AccountIdentity): Boolean =
-  accountLogin == account.login &&
-    teacherName == account.teacherName &&
-    (accountType ?: AccountType.STUDENT) == (account.role ?: AccountType.STUDENT)
-
 @Composable
 internal fun ScheduleAppNavigation(
   model: ScheduleViewModel,
@@ -270,7 +265,7 @@ internal fun ScheduleAppNavigation(
   account: AccountIdentity,
 ) {
   val state by model.scheduleState.collectAsStateWithLifecycle()
-  if (!state.belongsTo(account)) {
+  if (state.account?.matchesScheduleAccount(account) != true) {
     return
   }
   val search by searchModel.uiState.collectAsStateWithLifecycle()
@@ -487,7 +482,10 @@ private fun ScheduleNavigationEffects(
     when {
       isProfile -> model.syncSectionFromNavigation(ScheduleSection.PROFILE)
 
-      isSearch -> model.syncSectionFromNavigation(ScheduleSection.OWN)
+      isSearch -> {
+        model.cancelPendingRefresh()
+        model.syncSectionFromNavigation(ScheduleSection.OWN)
+      }
 
       isOpenedSchedule -> {
         val target = currentEntry.toScheduleTarget()

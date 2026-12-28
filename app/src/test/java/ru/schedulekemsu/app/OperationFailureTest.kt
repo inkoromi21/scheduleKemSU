@@ -1,24 +1,29 @@
 package ru.schedulekemsu.app
 
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.*
 import org.junit.Test
+import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
+import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
 import ru.schedulekemsu.app.presentation.schedule.withDayResult
+import ru.schedulekemsu.app.presentation.schedule.withOpenedSchedule
 import ru.schedulekemsu.app.presentation.schedule.withRefreshWarning
 import ru.schedulekemsu.app.presentation.schedule.withScheduleFailure
 import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshFinished
 import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshSlotStarted
-import ru.schedulekemsu.app.ui.state.*
-import java.io.IOException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 
 internal class OperationFailureTest {
     private val day = 20_810
-    private val account = Session("a", null, null, null, accountType = AccountType.STUDENT)
+  private val account = AccountIdentity("a", AccountType.STUDENT)
 
     private fun Exception.failure(phase: EiosAuthPhase = EiosAuthPhase.READY) =
         failureFor(FailedOperation.GROUP, false, phase)
@@ -103,13 +108,13 @@ internal class OperationFailureTest {
         assertEquals(123L, ui.saved.single().snapshot.receivedAt)
         assertEquals("failed", ui.refreshMessages[key])
         assertTrue(ui.manualRefreshes.isEmpty())
-        assertFalse(ui.isScheduleLoading(day))
-        assertFalse(ui.shouldEnsureScheduleDay(day))
+    assertFalse(ui.isLoadingForDay(day))
+    assertFalse(ui.needsEnsureForDay(day))
         assertSame(failed, failed.withScheduleFailure(target.copy(key = other), day, ScheduleRefreshSlot.MANUAL, "late"))
         val success = failed.withRefreshWarning(key, null)
         assertEquals(mapOf(other to "other"), success.refreshMessages)
         assertEquals(setOf(other), success.refreshErrors)
-        assertTrue(failed.withAccount(Session("b", null, null, null)).refreshMessages.isEmpty())
+    assertTrue(failed.withAccount(AccountIdentity("b")).refreshMessages.isEmpty())
     }
 
     @Test fun personalCacheSurvivesRefreshFailure() = cached(ScheduleKind.GROUP, true)
@@ -126,8 +131,8 @@ internal class OperationFailureTest {
     ).withAccount(account)
       .withOpenedSchedule(choice, null, ScheduleVisit(1, day))
       .withScheduleFailure(target, day, ScheduleRefreshSlot.DAY, "missing")
-    assertFalse(state.shouldEnsureScheduleDay(day))
-    assertTrue(state.shouldEnsureScheduleDay(day + 7))
+    assertFalse(state.needsEnsureForDay(day))
+    assertTrue(state.needsEnsureForDay(day + 7))
         assertEquals("missing", state.dayMessages[target])
         assertTrue(state.refreshErrors.isEmpty())
         assertEquals(mapOf(next to "next"), state.withDayResult(next, "next").withDayResult(target, null).dayMessages)

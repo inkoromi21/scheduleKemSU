@@ -1,7 +1,7 @@
 package ru.schedulekemsu.app.presentation.settings
 
 import ru.schedulekemsu.app.CacheUsage
-import ru.schedulekemsu.app.ui.design.AppThemeMode
+import ru.schedulekemsu.app.domain.model.AppThemeMode
 
 /**
  * Independent immutable UI state for application appearance settings and local cache management.

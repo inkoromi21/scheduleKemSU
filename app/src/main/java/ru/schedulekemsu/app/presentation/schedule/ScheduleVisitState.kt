@@ -1,8 +1,7 @@
-package ru.schedulekemsu.app.ui.state
+package ru.schedulekemsu.app.presentation.schedule
 
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.TimeTable
-import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 
 internal fun ScheduleUiState.withOwnScheduleRestored(
   cachedSchedules: List<TimeTable>,

@@ -1,0 +1,133 @@
+package ru.schedulekemsu.app.presentation.schedule.loading
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.awaitScheduleResult
+import ru.schedulekemsu.app.cacheReadFailure
+import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
+import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlotKey
+import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleDestination
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleWork
+import ru.schedulekemsu.app.presentation.schedule.withPersonalSyncFinished
+import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshFinished
+import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshSlotStarted
+
+internal val ScheduleRefreshSlot.task: ScheduleTask
+  get() = if (this == ScheduleRefreshSlot.DAY) ScheduleTask.DAY else ScheduleTask.MANUAL
+
+/** Screen-local indicator transitions. No jobs or authorization data are retained here. */
+internal class ScheduleLoadState(
+  private val screen: MutableStateFlow<ScheduleUiState>,
+  private val operations: ScheduleOperations,
+) {
+  val owner = Any()
+
+  fun destination(state: ScheduleUiState = screen.value): ScheduleDestination? {
+    if (!state.hasSession || state.logoutPending || state.cacheClearing) return null
+    return ScheduleDestination(
+      owner,
+      state.account ?: return null,
+      state.section,
+      state.scheduleVisit?.id,
+      state.refreshableSchedule?.key,
+      state.selectedDay,
+    )
+  }
+
+  fun startRefresh(
+    key: ScheduleRefreshSlotKey,
+    target: ScheduleDayRequest,
+    userRequested: Boolean,
+    token: Any,
+    job: Job,
+  ) {
+    val origin = destination() ?: return job.cancel()
+    val task = key.slot.task
+    val work = ScheduleWork(owner, task, origin.account, origin, target)
+    operations.start(work, token, job, onStart = {
+      screen.update {
+        it.withScheduleRefreshSlotStarted(key.scheduleKey, target, key.slot, userRequested)
+      }
+    }) {
+      screen.update { it.withScheduleRefreshFinished(key.scheduleKey, target, key.slot) }
+    }
+  }
+
+  fun startOpening(key: Pair<ScheduleKind, Int>, token: Any, job: Job) {
+    val origin = destination() ?: return job.cancel()
+    val work = ScheduleWork(owner, ScheduleTask.OPEN, origin.account, origin)
+    operations.start(work, token, job, onStart = {
+      screen.update { it.copy(openingSchedules = it.openingSchedules + key) }
+    }) {
+      screen.update { it.copy(openingSchedules = it.openingSchedules - key) }
+    }
+  }
+
+  fun startSync(token: Any, job: Job, account: AccountIdentity? = screen.value.account) {
+    val work = ScheduleWork(owner, ScheduleTask.SYNC, account)
+    operations.start(work, token, job, onStart = {
+      screen.update {
+        it.copy(personalSyncActive = true, personalSyncOwner = token, personalScheduleError = null)
+      }
+    }) {
+      screen.update { it.withPersonalSyncFinished(token) }
+    }
+  }
+
+  fun cancelVisible() = operations.cancel(
+    owner,
+    discardPending = true,
+    matches = { it.visible },
+    reset = { screen.update { it.withoutVisibleLoads() } },
+  )
+
+  fun cancelAll(revoke: Boolean = false) = operations.cancel(
+    owner,
+    revoke = revoke,
+    discardPending = true,
+    reset = {
+      screen.update {
+        it.withoutVisibleLoads().copy(personalSyncActive = false, personalSyncOwner = null)
+      }
+    },
+  )
+
+  private fun ScheduleUiState.withoutVisibleLoads() = copy(
+    openingSchedules = emptySet(),
+    manualRefreshes = emptyMap(),
+    dayLoads = emptyMap(),
+  )
+}
+
+/** A local failure belongs only to the visit that initiated the read. */
+internal suspend fun MutableStateFlow<ScheduleUiState>.readOpeningCache(
+  isCurrent: (ScheduleUiState) -> Boolean,
+  read: suspend () -> Unit,
+) {
+  try {
+    awaitScheduleResult { read() }
+  } catch (cancelled: CancellationException) {
+    throw cancelled
+  } catch (error: Exception) {
+    currentCoroutineContext().ensureActive()
+    if (!isCurrent(value)) return
+    val failure = error.cacheReadFailure(value.visibleSchedule != null).record()
+    update {
+      if (!isCurrent(it)) {
+        it
+      } else {
+        it.copy(scheduleVisit = it.scheduleVisit?.copy(cacheReadWarning = failure.message))
+      }
+    }
+  }
+}

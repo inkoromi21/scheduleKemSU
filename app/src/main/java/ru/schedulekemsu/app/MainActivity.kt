@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
           showRecovery = resumed && app.hasSession && session.account != null && !app.logoutPending,
           onRetryLogout = model::logout,
           onRetrySessionRestore = model::retrySessionRestore,
+          onCancelRecovery = model::cancelPendingRefresh,
         )
             }
         }
@@ -132,6 +133,7 @@ private fun AuthRoute(
   showRecovery: Boolean,
   onRetryLogout: () -> Unit,
   onRetrySessionRestore: () -> Unit,
+  onCancelRecovery: () -> Unit,
 ) {
   if (!showLogin && !showRecovery) {
     return
@@ -161,7 +163,10 @@ private fun AuthRoute(
           state = auth,
           submit = authModel::confirmRecovery,
           resend = authModel::requestRecoveryCode,
-          cancel = authModel::closeRecoveryDialog,
+          cancel = {
+            onCancelRecovery()
+            authModel.closeRecoveryDialog()
+          },
           dialog = true,
         )
       }
@@ -170,7 +175,10 @@ private fun AuthRoute(
         LoginPasswordDialog(
           state = auth,
           submit = authModel::submitNewPassword,
-          close = authModel::closePasswordDialog,
+          close = {
+            onCancelRecovery()
+            authModel.closePasswordDialog()
+          },
         )
       }
 

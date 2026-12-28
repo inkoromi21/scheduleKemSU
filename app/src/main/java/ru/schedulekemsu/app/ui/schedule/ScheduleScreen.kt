@@ -52,12 +52,14 @@ import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.TimeTable
+import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.profile.ProfileUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
 import ru.schedulekemsu.app.presentation.settings.SettingsUiState
-import ru.schedulekemsu.app.ui.design.AppThemeMode
 import ru.schedulekemsu.app.ui.design.KemsuBottomBar
 import ru.schedulekemsu.app.ui.design.KemsuBottomTab
 import ru.schedulekemsu.app.ui.design.KemsuButton
@@ -74,10 +76,6 @@ import ru.schedulekemsu.app.ui.design.ScheduleAgendaSkeleton
 import ru.schedulekemsu.app.ui.design.rememberLoadingReveal
 import ru.schedulekemsu.app.ui.profile.ProfileContent
 import ru.schedulekemsu.app.ui.profile.ProfileSettingsContent
-import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
-import ru.schedulekemsu.app.ui.state.ScheduleSection
-import ru.schedulekemsu.app.ui.state.isScheduleLoading
-import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
 import ru.schedulekemsu.app.withSpacedInitials
 
 internal data class ScheduleScreenActions(
@@ -395,7 +393,7 @@ private fun ScheduleContent(
   val dayLoadFailed = state.isDayLoadFailed(scheduleKey, selectedDay)
   val checkingCache = scheduleKey in state.openingSchedules
   val loadingDay = scheduleKey in state.dayLoads
-  val scheduleLoading = state.isScheduleLoading(selectedDay)
+  val scheduleLoading = state.isLoadingForDay(selectedDay)
   val academicWeek = remember(schedule, selectedDay, calendar) {
     state.academicWeek(selectedDay)
   }
@@ -422,7 +420,7 @@ private fun ScheduleContent(
     state.academicPeriod,
     state.observedWeeks,
   ) {
-    if (isActive && state.shouldEnsureScheduleDay(selectedDay)) {
+    if (isActive && state.needsEnsureForDay(selectedDay)) {
       refreshChoice?.let { actions.onEnsureScheduleDay(it, selectedDay) }
     }
   }
@@ -650,7 +648,7 @@ private fun ScheduleEmptyItem(
       when {
         state.offline -> "Нет интернета. Сохранённого личного расписания нет."
         state.personalScheduleError != null -> state.personalScheduleError
-        state.accountType == null -> "ЭИОС пока не сообщила тип аккаунта."
+        state.account?.role == null -> "ЭИОС пока не сообщила тип аккаунта."
         else -> "Расписание пока недоступно."
       },
       Modifier.semantics { liveRegion = LiveRegionMode.Polite },

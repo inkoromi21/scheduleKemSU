@@ -24,14 +24,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import ru.schedulekemsu.app.domain.model.AppThemeMode
+import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
-import ru.schedulekemsu.app.ui.design.AppThemeMode
 import ru.schedulekemsu.app.ui.design.ScheduleAppTheme
 import ru.schedulekemsu.app.ui.schedule.SCHEDULE_DAYS_BEFORE_ANCHOR
 import ru.schedulekemsu.app.ui.schedule.ScheduleDestinationScreen
 import ru.schedulekemsu.app.ui.schedule.ScheduleScreenActions
 import ru.schedulekemsu.app.ui.schedule.ScheduleTabs
-import ru.schedulekemsu.app.ui.state.ScheduleSection
 
 internal class ScheduleUi04AndroidTest {
   @get:Rule

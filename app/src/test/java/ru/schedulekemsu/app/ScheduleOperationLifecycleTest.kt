@@ -1,35 +1,42 @@
 package ru.schedulekemsu.app
 
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.yield
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
-import kotlin.time.Duration.Companion.seconds
+import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
+import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlotKey
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
+import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
+import ru.schedulekemsu.app.presentation.schedule.loading.readOpeningCache
+import ru.schedulekemsu.app.presentation.schedule.operation.ManualScheduleAction
+import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
+import ru.schedulekemsu.app.presentation.schedule.withOpenedSchedule
 import ru.schedulekemsu.app.presentation.schedule.withPersonalSyncFinished
 import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshFinished
 import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshSlotStarted
-import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
-import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlot
-import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlotKey
-import ru.schedulekemsu.app.ui.state.ScheduleSection
-import ru.schedulekemsu.app.ui.state.ScheduleVisit
-import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
-import ru.schedulekemsu.app.ui.state.withOpenedSchedule
 
 internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     private val schedule = ScheduleKind.GROUP to 41
     private val target = ScheduleDayRequest(schedule, 700)
-    private val account = Session("student-a", "access", "refresh", null, accountType = AccountType.STUDENT)
+  private val account = AccountIdentity("student-a", AccountType.STUDENT, sessionGeneration = 1L)
 
     private fun startedState(slot: ScheduleRefreshSlot = ScheduleRefreshSlot.MANUAL) =
     ScheduleUiState(hasSession = true).withAccount(account)
@@ -40,8 +47,8 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     update: (ScheduleUiState) -> Unit,
         slot: ScheduleRefreshSlot = ScheduleRefreshSlot.MANUAL,
         key: Pair<ScheduleKind, Int> = schedule,
-        ownerAccount: Session? = account,
-        currentAccount: () -> Session? = { account }
+    ownerAccount: AccountIdentity? = account,
+    currentAccount: () -> AccountIdentity? = { account }
   ): Pair<OwnedJobRegistry<ScheduleRefreshSlotKey>, (Job, Any) -> Unit> {
         val registry = OwnedJobRegistry<ScheduleRefreshSlotKey>()
         val slotKey = ScheduleRefreshSlotKey(key, slot)
@@ -183,7 +190,7 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
         val job = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         registry.register(key, Any(), job) { state = state.withScheduleRefreshFinished(schedule, target, ScheduleRefreshSlot.MANUAL) }
         job.start()
-        state = state.withAccount(Session("student-b", "access", "refresh", null, accountType = AccountType.STUDENT))
+    state = state.withAccount(AccountIdentity("student-b", AccountType.STUDENT))
         registry.clear().forEach { it.cancel() }
         assertTrue(state.manualRefreshes.isEmpty())
         assertFalse(state.personalSyncActive)
@@ -192,7 +199,7 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
 
     @Test
     fun oldAccountCompletionCannotChangeNewAccountState() = runBlocking {
-        val nextAccount = Session("student-b", "access", "refresh", null, accountType = AccountType.STUDENT)
+    val nextAccount = AccountIdentity("student-b", AccountType.STUDENT)
         var state = startedState()
         val registry = OwnedJobRegistry<ScheduleRefreshSlotKey>()
         val key = ScheduleRefreshSlotKey(schedule, ScheduleRefreshSlot.MANUAL)
@@ -241,8 +248,9 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
         assertEquals(429, transport.send("/limit").status)
         assertEquals(900_000L, coordinator.paused()?.remainingMillis)
 
-    val screen = MutableStateFlow(ScheduleUiState(hasSession = true).withAccount(account))
-        val loads = ScheduleOperations(screen)
+    val screen = opened()
+    val operations = coordinator(screen)
+    val loads = ScheduleLoadState(screen, operations)
         val key = ScheduleRefreshSlotKey(schedule, ScheduleRefreshSlot.MANUAL)
         val blocked = async(start = CoroutineStart.LAZY) {
             runCatching { awaitScheduleResult { transport.send("/blocked") } }
@@ -268,39 +276,54 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     )
 
   @Test
+  fun onlyForwardStudentRefinementPreservesVisitAndDayWithinGeneration() {
+    val unknown = account.copy(role = null)
+    val state = opened().value.copy(account = unknown, selectedDay = 700)
+    val refined = state.withAccount(account)
+    assertFalse(state.hasSameAccount(account))
+    assertTrue(state.resolvesStudent(account))
+    assertSame(state.scheduleVisit, refined.scheduleVisit)
+    assertEquals(700, refined.selectedDay)
+    assertFalse(refined.resolvesStudent(unknown))
+    assertNull(refined.withAccount(unknown).scheduleVisit)
+    assertNull(state.withAccount(account.copy(sessionGeneration = 2L)).scheduleVisit)
+    assertNull(state.withAccount(account.copy(role = AccountType.TEACHER)).scheduleVisit)
+  }
+
+  @Test
   fun cacheMissStorageFailureAndStaleVisitRemainDistinct() = runBlocking {
     val screen = opened()
-    val operations = ScheduleOperations(screen)
     val graph = scheduleRepositoryTestGraph(api = testApi { error("Local only") })
-    graph.authRepository.session = account
+    graph.authRepository.session =
+      Session(account.login, "access", "refresh", null, accountType = account.role)
     val cache = graph.cacheStore
     val choice = checkNotNull(screen.value.openedSchedule)
     assertEquals(account.login, cache.capture().account?.login)
-    operations.readOpeningCache({ true }) {
+    screen.readOpeningCache({ true }) {
       assertNull(cache.readOpenedSchedule(choice, emptyList()))
     }
     assertNull(screen.value.scheduleVisit?.cacheReadWarning)
 
     val error = java.io.IOException("SyntheticUser_123")
-    operations.readOpeningCache({ false }) { throw error }
+    screen.readOpeningCache({ false }) { throw error }
     assertNull(screen.value.scheduleVisit?.cacheReadWarning)
-    operations.readOpeningCache({ true }) { throw error }
+    screen.readOpeningCache({ true }) { throw error }
     assertEquals(NetworkFailureKind.IO, error.cacheReadFailure(false).category)
     assertEquals(
       "Не удалось прочитать сохранённое расписание.",
       screen.value.scheduleVisit?.cacheReadWarning,
     )
-    assertTrue(screen.value.shouldEnsureScheduleDay(700))
+    assertTrue(screen.value.needsEnsureForDay(700))
   }
 
     @Test fun openingDeadlineReleasesOwnerWhileCancellationStaysSilent() = runBlocking {
         val timer = DeadlineDispatcher(coroutineContext)
         val screen = opened()
-        val operations = ScheduleOperations(screen)
+    val operations = ScheduleLoadState(screen, coordinator(screen))
         suspend fun start(): Job {
             val entered = CompletableDeferred<Unit>()
             val job = launch(timer, start = CoroutineStart.LAZY) {
-                operations.readOpeningCache({ true }) {
+        screen.readOpeningCache({ true }) {
                     entered.complete(Unit)
                     awaitCancellation()
                 }
@@ -316,23 +339,28 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
         read.join()
         assertTrue(screen.value.openingSchedules.isEmpty())
         assertEquals("Истекло время чтения сохранённого расписания.", screen.value.scheduleVisit?.cacheReadWarning)
-    assertTrue(screen.value.shouldEnsureScheduleDay(700))
+    assertTrue(screen.value.needsEnsureForDay(700))
     }
 
     @Test
     fun productionSlotsSurviveDateChangeAndReleaseIndependently() = runBlocking {
         val screen = opened()
-        val loads = ScheduleOperations(screen)
+    val operations = coordinator(screen)
+    val loads = ScheduleLoadState(screen, operations)
         val owner = Any()
         val manual = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         val day = launch(start = CoroutineStart.LAZY) { }
         loads.startRefresh(manualKey, target, true, owner, manual)
-        screen.value = screen.value.withScheduleVisitDay(1, 707)
+    val origin = checkNotNull(loads.destination())
+    assertTrue(operations.owns(loads.owner, ScheduleTask.MANUAL, owner, origin))
+    screen.value = screen.value.withScheduleVisitDay(1, 707)
         loads.startRefresh(dayKey, target.copy(weekStart = 707), false, Any(), day)
         assertEquals(707, screen.value.dayLoads[schedule]?.weekStart)
         day.join()
         assertTrue(screen.value.dayLoads.isEmpty())
-        assertTrue(loads.ownsRefresh(manualKey, owner, account, account.withTokens("new", null), ScheduleSection.OWN, 1))
+    assertTrue(manual.isActive)
+    val changed = loads.destination()?.copy(account = account.copy())
+    assertFalse(operations.owns(loads.owner, ScheduleTask.MANUAL, owner, changed))
         assertEquals(target, screen.value.manualRefreshes[schedule])
         manual.cancelAndJoin()
         assertTrue(screen.value.manualRefreshes.isEmpty())
@@ -341,7 +369,8 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     @Test
     fun switchingAwayAndBackRejectsOldVisitAndKeepsNewOpening() = runBlocking {
         val screen = opened()
-        val loads = ScheduleOperations(screen)
+    val operations = coordinator(screen)
+    val loads = ScheduleLoadState(screen, operations)
         val first = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         val refresh = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         val owner = Any()
@@ -356,7 +385,7 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
       null,
       ScheduleVisit(2, 700),
         )
-        assertFalse(loads.ownsRefresh(manualKey, owner, account, account, ScheduleSection.OWN, 1))
+    assertFalse(operations.owns(loads.owner, ScheduleTask.MANUAL, owner, loads.destination()))
         screen.value = screen.value.withOpenedSchedule(
       Choice(41, "A", ScheduleKind.GROUP),
       null,
@@ -374,34 +403,45 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     @Test
     fun sameTargetReplacementAndAccountResetRejectLateCompletions() = runBlocking {
         val screen = opened()
-        val loads = ScheduleOperations(screen)
+    val operations = coordinator(screen)
+    val loads = ScheduleLoadState(screen, operations)
         val old = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         val oldSync = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         val oldToken = Any()
         loads.startRefresh(manualKey, target, true, oldToken, old)
         loads.startSync(Any(), oldSync)
         yield()
-        assertSame(screen.value, screen.value.withAccount(account.withTokens("new", null)))
+    assertSame(screen.value, screen.value.withAccount(account.copy()))
+    screen.value = screen.value.withScheduleVisitDay(1, 701)
         val replacement = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         val token = Any()
         loads.startRefresh(manualKey, target, true, token, replacement)
         old.join()
         assertTrue(old.isCancelled)
-        assertFalse(loads.syncCanPublish(schedule))
-        assertTrue(loads.syncCanPublish(ScheduleKind.TEACHER to 91))
-        assertFalse(loads.ownsRefresh(manualKey, oldToken, account, account, ScheduleSection.OWN, 1))
-        assertTrue(loads.ownsRefresh(manualKey, token, account, account, ScheduleSection.OWN, 1))
-        val next = Session("student-b", "b", null, null, accountType = AccountType.STUDENT)
-        assertFalse(loads.ownsRefresh(manualKey, token, account, next, ScheduleSection.OWN, 1))
-        loads.cancelAll()
-        assertFalse(screen.value.personalSyncActive)
-        assertTrue(loads.syncCanPublish(schedule))
-        assertTrue(screen.value.manualRefreshes.isEmpty())
+    assertFalse(operations.syncCanPublish(schedule))
+    assertTrue(operations.syncCanPublish(ScheduleKind.TEACHER to 91))
+    assertFalse(operations.owns(loads.owner, ScheduleTask.MANUAL, oldToken, loads.destination()))
+    assertTrue(operations.owns(loads.owner, ScheduleTask.MANUAL, token, loads.destination()))
+    val relogin = account.copy(sessionGeneration = account.sessionGeneration + 1)
+    val destination = checkNotNull(loads.destination())
+    val sameLogin = destination.copy(account = relogin)
+    assertFalse(operations.owns(loads.owner, ScheduleTask.MANUAL, token, sameLogin))
+    val cleared = screen.value.withAccount(relogin)
+    assertNull(cleared.scheduleVisit)
+    assertTrue(cleared.manualRefreshes.isEmpty())
+    val next = AccountIdentity("student-b", AccountType.STUDENT)
+    val switched = destination.copy(account = next)
+    assertFalse(operations.owns(loads.owner, ScheduleTask.MANUAL, token, switched))
+    loads.cancelAll()
+    assertFalse(screen.value.personalSyncActive)
+    assertTrue(operations.syncCanPublish(schedule))
+    assertTrue(screen.value.manualRefreshes.isEmpty())
         screen.value = screen.value.withAccount(next).withOpenedSchedule(
       Choice(41, "A", ScheduleKind.GROUP),
       null,
       ScheduleVisit(4, 700),
         )
+    operations.admit(next)
         val newSync = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         val newManual = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
         val newOwner = Any()
@@ -421,7 +461,8 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
     @Test
     fun alreadyCancelledJobAndExpiredDeadlineReleaseProductionOwners() = runBlocking {
         val screen = opened()
-        val loads = ScheduleOperations(screen)
+    val operations = coordinator(screen)
+    val loads = ScheduleLoadState(screen, operations)
         val cancelled = launch(start = CoroutineStart.LAZY) { fail("unexpected start") }
         cancelled.cancelAndJoin()
         loads.startOpening(schedule, Any(), cancelled)
@@ -438,4 +479,103 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
             assertTrue(screen.value.dayLoads.isEmpty())
         }
     }
+
+  private fun coordinator(screen: MutableStateFlow<ScheduleUiState>): ScheduleOperations =
+    ScheduleOperations(OwnedJobRegistry(), { screen.value.account }, { 0L }).also {
+      it.admit(checkNotNull(screen.value.account))
+    }
+
+  @Test
+  fun finishedManualStillBlocksSyncAndCancelledOwnerCannotClearReplacement() = runBlocking {
+    val screen = opened()
+    val operations = coordinator(screen)
+    val loads = ScheduleLoadState(screen, operations)
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val background = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
+    loads.startSync(Any(), background)
+    val old = launch(start = CoroutineStart.LAZY) {
+      try {
+        entered.complete(Unit)
+        awaitCancellation()
+      } finally {
+        withContext(NonCancellable) { release.await() }
+      }
+    }
+    loads.startRefresh(manualKey, target, true, Any(), old)
+    entered.await()
+    val duplicate = launch(start = CoroutineStart.LAZY) { fail("Duplicate request") }
+    loads.startRefresh(manualKey, target, true, Any(), duplicate)
+    assertTrue(duplicate.isCancelled)
+    assertTrue(old.isActive)
+    val replacement = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
+    val newer = target.copy(weekStart = 707)
+    loads.startRefresh(manualKey, newer, true, Any(), replacement)
+    assertTrue(old.isCancelled)
+    release.complete(Unit)
+    old.join()
+    assertEquals(newer, screen.value.manualRefreshes[schedule])
+    replacement.cancelAndJoin()
+    assertFalse(operations.syncCanPublish(schedule))
+    background.cancelAndJoin()
+    assertTrue(operations.syncCanPublish(schedule))
+  }
+
+  @Test
+  fun recoveryActionIsConsumedOnceByItsDestinationAndRevokedWithAdmission() {
+    val screen = opened()
+    val operations = coordinator(screen)
+    val loads = ScheduleLoadState(screen, operations)
+    val origin = checkNotNull(loads.destination())
+    val action = ManualScheduleAction(origin, ScheduleRefreshSlot.MANUAL, 700)
+    assertTrue(operations.defer(action.copy(slot = ScheduleRefreshSlot.DAY)))
+    assertTrue(operations.defer(action))
+    assertNull(operations.take(origin.copy(owner = Any())))
+    assertEquals(action, operations.take(origin))
+    assertNull(operations.take(origin))
+    assertTrue(operations.defer(action))
+    assertNull(operations.take(origin.copy(day = 701)))
+    assertTrue(operations.defer(action))
+    loads.cancelVisible()
+    assertNull(operations.take(origin))
+    assertTrue(operations.defer(action))
+    operations.discard(loads.owner)
+    assertNull(operations.take(origin))
+    assertTrue(operations.defer(action))
+    loads.cancelAll(revoke = true)
+    assertFalse(operations.defer(action))
+    operations.admit(account)
+    assertNull(operations.take(origin))
+    assertTrue(operations.defer(action))
+    screen.value = screen.value.withAccount(account.copy(sessionGeneration = 2))
+    assertNull(operations.take(origin))
+    assertFalse(operations.defer(action))
+  }
+
+  @Test
+  fun cacheEpochAndOwnerRevocationRejectLatePublication() = runBlocking {
+    val screen = opened()
+    var epoch: Long? = 0L
+    val operations = ScheduleOperations(OwnedJobRegistry(), { screen.value.account }, { epoch })
+    val loads = ScheduleLoadState(screen, operations)
+    val token = Any()
+    val job = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
+    operations.admit(account)
+    loads.startRefresh(manualKey, target, true, token, job)
+    val origin = checkNotNull(loads.destination())
+    assertTrue(operations.owns(loads.owner, ScheduleTask.MANUAL, token, origin))
+    val otherVisit = origin.copy(visitId = 2)
+    assertFalse(operations.owns(loads.owner, ScheduleTask.MANUAL, token, otherVisit))
+    epoch = null
+    assertFalse(operations.owns(loads.owner, ScheduleTask.MANUAL, token, origin))
+    epoch = 1L
+    assertFalse(operations.owns(loads.owner, ScheduleTask.MANUAL, token, origin))
+    loads.cancelAll(revoke = true)
+    assertTrue(job.isCancelled)
+    assertTrue(screen.value.manualRefreshes.isEmpty())
+    val denied = launch(start = CoroutineStart.LAZY) { fail("Admission was revoked") }
+    loads.startRefresh(manualKey, target, true, Any(), denied)
+    assertTrue(denied.isCancelled)
+    assertTrue(screen.value.manualRefreshes.isEmpty())
+  }
 }

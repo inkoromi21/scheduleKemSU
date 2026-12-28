@@ -51,6 +51,8 @@ import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
 
@@ -189,6 +191,14 @@ internal class AppContainer internal constructor(
     authRepository.addSessionChangeListener(repository::onSessionChanged)
   }
 
+  val scheduleOperations = ScheduleOperations(
+    registry = OwnedJobRegistry(),
+    currentAccount = authRepository::currentAccount,
+    cacheGeneration = {
+      settingsRepository.cacheClearState.value.let { if (it.clearing) null else it.generation }
+    },
+  )
+
   val localSessionRestorer = LocalSessionRestorer(
     calendarRepository = calendarRepository,
     authRepository = authRepository,
@@ -325,6 +335,7 @@ internal class AppContainer internal constructor(
       val injectedScope = viewModelScopeFactory?.invoke()
       val viewModel = if (injectedScope != null) {
         ScheduleViewModel(
+          scheduleOperations = scheduleOperations,
           cacheStore = cacheStore,
           authRepository = authRepository,
           ownScheduleRepository = ownScheduleRepository,
@@ -339,6 +350,7 @@ internal class AppContainer internal constructor(
         )
       } else {
         ScheduleViewModel(
+          scheduleOperations = scheduleOperations,
           cacheStore = cacheStore,
           authRepository = authRepository,
           ownScheduleRepository = ownScheduleRepository,
@@ -356,6 +368,7 @@ internal class AppContainer internal constructor(
   }
 
   suspend fun close() {
+    scheduleOperations.revokeAll()
     containerScope?.cancel()
     api.close()
     localData?.close()

@@ -4,11 +4,11 @@ import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
-import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
-import ru.schedulekemsu.app.ui.state.ScheduleVisit
-import ru.schedulekemsu.app.ui.state.withOpenedSchedule
-import ru.schedulekemsu.app.ui.state.withOwnScheduleRestored
+import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
+import ru.schedulekemsu.app.presentation.schedule.withOpenedSchedule
+import ru.schedulekemsu.app.presentation.schedule.withOwnScheduleRestored
 
 internal class ScheduleVisitStateTest {
   private fun table(id: Int, personal: Boolean = false) = TimeTable(

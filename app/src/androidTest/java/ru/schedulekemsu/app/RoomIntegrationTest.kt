@@ -74,7 +74,7 @@ internal class RoomIntegrationTest : StorageFixture() {
     }
 
     private fun assertPrivate(data: RestoredLocalData) {
-        assertEquals(login, data.session.login)
+    assertEquals(login, data.account.login)
         assertEquals(profile, data.profile)
         assertEquals(101, data.selectedSubgroups[group.id])
         assertEquals("Только личное", data.schedules.single().days.first().lessons.single().subject)
@@ -179,7 +179,7 @@ internal class RoomIntegrationTest : StorageFixture() {
     closeStores()
     val next = accountStore()
     offline(next) { graph, data ->
-      assertEquals(login, data.session.login)
+      assertEquals(login, data.account.login)
       assertTrue(data.schedules.isEmpty())
       assertEquals(101, data.selectedSubgroups[group.id])
       assertEquals(AppThemeMode.DARK, AppearanceSettings(context).theme.value)

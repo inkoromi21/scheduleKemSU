@@ -8,8 +8,10 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -39,7 +41,6 @@ import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleNavigationRequest
-import ru.schedulekemsu.app.ScheduleOperations
 import ru.schedulekemsu.app.ScheduleSnapshot
 import ru.schedulekemsu.app.ScheduleViewModel
 import ru.schedulekemsu.app.Session
@@ -51,9 +52,14 @@ import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleUncoveredReason
+import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
+import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleWork
 import ru.schedulekemsu.app.reply
 
 internal class ScheduleViewModelTest : EiosApiTestSupport() {
@@ -461,7 +467,7 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
 
       viewModel.selectDay(kemerovoDay() + 7)
       container.authRepository.session = studentSession("account-c")
-      val switched = viewModel.awaitSchedule { it.accountLogin == "account-c" }
+      val switched = viewModel.awaitSchedule { it.account?.login == "account-c" }
       assertEquals(kemerovoDay(), switched.selectedDay)
       assertTrue(switched.savedSubgroups.isEmpty())
     } finally {
@@ -640,13 +646,15 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
 
   @Test
   fun scheduleOperationsForegroundKeysAreThreadSafeAcrossConcurrentAccess() = runBlocking {
-    val screen = MutableStateFlow(ScheduleUiState(hasSession = true))
-    val operations = ScheduleOperations(screen)
+    val account = AccountIdentity("owner", sessionGeneration = 1)
+    val operations = ScheduleOperations(OwnedJobRegistry(), { account }, { 0L })
+    operations.admit(account)
+    val owner = Any()
     val key = GROUP_CHOICE.key
-    val job = launch { Unit }
-    operations.startSync(Any(), job)
+    val job = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
+    operations.start(ScheduleWork(owner, ScheduleTask.SYNC, account), Any(), job)
     assertTrue(operations.syncCanPublish(key))
-    operations.cancelAll()
+    operations.cancel(owner)
     assertTrue(operations.syncCanPublish(key))
   }
 
@@ -761,11 +769,11 @@ internal class ScheduleViewModelTest : EiosApiTestSupport() {
         assertTrue(model.allocateVisitId() > visitId)
         val afterOpenRequests = groupRequests.get()
 
-        model.syncSectionFromNavigation(ru.schedulekemsu.app.ui.state.ScheduleSection.PROFILE)
-        model.awaitSchedule { it.section == ru.schedulekemsu.app.ui.state.ScheduleSection.PROFILE }
+        model.syncSectionFromNavigation(ScheduleSection.PROFILE)
+        model.awaitSchedule { it.section == ScheduleSection.PROFILE }
         model.syncScheduleDestination(GROUP_CHOICE, day, visitId)
         val returned = model.awaitSchedule {
-          it.section == ru.schedulekemsu.app.ui.state.ScheduleSection.OWN &&
+          it.section == ScheduleSection.OWN &&
             it.scheduleVisit?.id == visitId
         }
         assertEquals(GROUP_CHOICE, returned.openedSchedule)

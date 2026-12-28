@@ -45,7 +45,11 @@ internal class LocalSessionRestorer(
   suspend fun restoreLocalData(): RestoredLocalData? {
     val restoredSession = authRepository.restoreStoredSession() ?: return null
     val account = authorizedClient.currentAccount() ?: return null
-    if (account.login != restoredSession.login || !authorizedClient.isSameAccount(account)) {
+    if (account.login != restoredSession.login ||
+      account.role != restoredSession.role ||
+      account.teacherName != restoredSession.teacherName ||
+      !authorizedClient.isSameAccount(account)
+    ) {
       return null
     }
     val start = cacheStore.capture()
@@ -56,7 +60,7 @@ internal class LocalSessionRestorer(
     studyRepository.restoreOwnGroups(account)
     val calendar = calendarRepository.readLocalAcademicCalendar()
     val restored = RestoredLocalData(
-      session = restoredSession,
+      account = account,
       selectedSubgroups = settingsRepository.selectedSubgroups(),
       schedules = cacheStore.readLocalPersonalSchedules(account.login),
       academicPeriod = calendar.period,
@@ -69,6 +73,6 @@ internal class LocalSessionRestorer(
     if (!cacheStore.seedLocalCache(restored.schedules, calendar, start)) {
       return null
     }
-    return restored
+    return restored.takeIf { authorizedClient.isSameAccount(account) }
   }
 }

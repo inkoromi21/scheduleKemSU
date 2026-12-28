@@ -127,15 +127,17 @@ internal class AppContainerTest : EiosApiTestSupport() {
       assertNotNull(firstRestore)
       assertSame(storedSession, container.sessionManager.session)
       assertEquals(storedSession.login, container.authorizedClient.currentAccount()?.login)
-      assertEquals("student-restore", firstRestore?.session?.login)
+      assertEquals("student-restore", firstRestore?.account?.login)
       assertEquals(mapOf(42 to 101), firstRestore?.selectedSubgroups)
       assertEquals(AppThemeMode.DARK, container.settingsRepository.theme.value)
+      assertEquals(container.authRepository.currentAccount(), firstRestore?.account)
       assertEquals(1, storageReads.get())
 
       // Second restoration call reuses the already-restored session without re-reading disk.
       val secondRestore = container.localSessionRestorer.restoreLocalData()
       assertNotNull(secondRestore)
-      assertEquals("student-restore", secondRestore?.session?.login)
+      assertEquals(firstRestore?.account, secondRestore?.account)
+      assertEquals("student-restore", secondRestore?.account?.login)
       assertEquals(1, storageReads.get())
     } finally {
       container.close()
@@ -156,6 +158,7 @@ internal class AppContainerTest : EiosApiTestSupport() {
       try {
         val viewModel = container.scheduleViewModelFactory.create(ScheduleViewModel::class.java)
         assertNotNull(viewModel)
+        assertSame(container.scheduleOperations, viewModel.dependency("scheduleOperations"))
         assertSame(container.ownScheduleRepository, viewModel.dependency("ownScheduleRepository"))
         assertSame(
           container.externalScheduleRepository,

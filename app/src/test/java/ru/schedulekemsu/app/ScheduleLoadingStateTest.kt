@@ -8,13 +8,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
+import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
+import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
 import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshFinished
-import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
-import ru.schedulekemsu.app.ui.state.ScheduleSection
-import ru.schedulekemsu.app.ui.state.ScheduleVisit
-import ru.schedulekemsu.app.ui.state.isScheduleLoading
-import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
 
 internal class ScheduleLoadingStateTest {
     private fun table(id: Int) = TimeTable(
@@ -78,7 +78,9 @@ internal class ScheduleLoadingStateTest {
             dayLoads = mapOf(key to week, otherSchedule to otherWeek)
         )
 
-        val finished = state.withScheduleRefreshFinished(key, week)
+    val manualDone = state.withScheduleRefreshFinished(key, week, ScheduleRefreshSlot.MANUAL)
+    assertTrue(key in manualDone.dayLoads)
+    val finished = manualDone.withScheduleRefreshFinished(key, week, ScheduleRefreshSlot.DAY)
 
         assertFalse(key in finished.manualRefreshes)
         assertFalse(key in finished.dayLoads)
@@ -95,7 +97,7 @@ internal class ScheduleLoadingStateTest {
             dayLoads = mapOf(key to week)
         )
 
-        val finished = state.withScheduleRefreshFinished(key, null)
+    val finished = state.withScheduleRefreshFinished(key, week, ScheduleRefreshSlot.MANUAL)
 
         assertFalse(key in finished.manualRefreshes)
         assertTrue(key in finished.dayLoads)
@@ -103,31 +105,32 @@ internal class ScheduleLoadingStateTest {
 
     @Test
     fun staleRequestCannotRemoveNewRequestTokenOrJob() {
-        val key = table(1).choice.key
-        val oldToken = Any()
-        val newToken = Any()
-        val oldJob = Job()
-        val newJob = Job()
-        val tokens = mutableMapOf(key to newToken)
-        val requests: MutableMap<Pair<ScheduleKind, Int>, Job> = mutableMapOf(key to newJob)
-    val state = ScheduleUiState(
-            hasSession = true,
-            manualRefreshes = mapOf(key to ScheduleDayRequest(key, mondayOf(20_810))),
-            dayLoads = mapOf(key to ScheduleDayRequest(key, mondayOf(20_810)))
-        )
-
-        val afterOld = if (removeOwnedScheduleRefresh(key, oldToken, oldJob, tokens, requests)) {
-            state.withScheduleRefreshFinished(key, ScheduleDayRequest(key, mondayOf(20_810)))
-        } else state
-
-        assertTrue(key in afterOld.manualRefreshes)
-        assertTrue(key in afterOld.dayLoads)
-        assertSame(newToken, tokens[key])
-        assertSame(newJob, requests[key])
-        assertTrue(removeOwnedScheduleRefresh(key, newToken, newJob, tokens, requests))
-        assertNull(tokens[key])
-        assertNull(requests[key])
+    val key = table(1).choice.key
+    val oldToken = Any()
+    val newToken = Any()
+    val oldJob = Job()
+    val newJob = Job()
+    val registry = OwnedJobRegistry<Pair<ScheduleKind, Int>>()
+    val target = ScheduleDayRequest(key, mondayOf(20_810))
+    var state = ScheduleUiState(
+      hasSession = true,
+      manualRefreshes = mapOf(key to target),
+      dayLoads = mapOf(key to target),
+    )
+    registry.register(key, oldToken, oldJob) {
+      state = state.withScheduleRefreshFinished(key, target, ScheduleRefreshSlot.MANUAL)
+        .withScheduleRefreshFinished(key, target, ScheduleRefreshSlot.DAY)
     }
+    registry.register(key, newToken, newJob) {}
+    oldJob.complete()
+    assertTrue(key in state.manualRefreshes)
+    assertTrue(key in state.dayLoads)
+    assertTrue(registry.isOwner(key, newToken))
+    assertSame(newJob, registry.job(key))
+    assertTrue(newJob.complete())
+    assertFalse(registry.isOwner(key, newToken))
+    assertNull(registry.job(key))
+  }
 
     @Test
     fun missingDayWithoutActiveRequestDoesNotShowSkeletonButCanStartLoad() {
@@ -136,8 +139,8 @@ internal class ScheduleLoadingStateTest {
         val day = 20_810
         val state = uiState(table, day = day)
 
-        assertFalse(state.isScheduleLoading(day))
-        assertTrue(state.shouldEnsureScheduleDay(day))
+    assertFalse(state.isLoadingForDay(day))
+    assertTrue(state.needsEnsureForDay(day))
     }
 
     @Test
@@ -152,11 +155,11 @@ internal class ScheduleLoadingStateTest {
             refreshErrors = setOf(key)
         )
 
-        assertFalse(stateWithWeekFailure.isScheduleLoading(day))
-        assertTrue(stateWithWeekFailure.shouldEnsureScheduleDay(day))
+    assertFalse(stateWithWeekFailure.isLoadingForDay(day))
+    assertTrue(stateWithWeekFailure.needsEnsureForDay(day))
         assertFalse(
             uiState(table, day = day, dayLoadFailures = setOf(ScheduleDayRequest(key, mondayOf(day))))
-                .shouldEnsureScheduleDay(day)
+        .needsEnsureForDay(day)
         )
     }
 
@@ -168,16 +171,22 @@ internal class ScheduleLoadingStateTest {
         val thisWeek = ScheduleDayRequest(key, mondayOf(day))
         val otherWeek = ScheduleDayRequest(key, mondayOf(day) + 7)
 
-        assertTrue(uiState(table, day = day, dayLoads = mapOf(key to thisWeek)).isScheduleLoading(day))
-        assertTrue(uiState(table, day = day, openingSchedules = setOf(key)).isScheduleLoading(day))
+    assertTrue(
+      uiState(table, day = day, dayLoads = mapOf(key to thisWeek)).isLoadingForDay(day)
+    )
+    assertTrue(uiState(table, day = day, openingSchedules = setOf(key)).isLoadingForDay(day))
         assertTrue(
-            uiState(table, day = day, manualRefreshes = mapOf(key to thisWeek)).isScheduleLoading(day)
-        )
-        assertTrue(uiState(table, day, manualRefreshes = mapOf(key to otherWeek)).shouldEnsureScheduleDay(day))
-        assertFalse(uiState(table, day, manualRefreshes = mapOf(key to thisWeek)).shouldEnsureScheduleDay(day))
+      uiState(table, day = day, manualRefreshes = mapOf(key to thisWeek)).isLoadingForDay(day)
+    )
+    assertTrue(
+      uiState(table, day, manualRefreshes = mapOf(key to otherWeek)).needsEnsureForDay(day)
+    )
+    assertFalse(
+      uiState(table, day, manualRefreshes = mapOf(key to thisWeek)).needsEnsureForDay(day)
+    )
         val otherWeekActive = uiState(table, day = day, dayLoads = mapOf(key to otherWeek))
-        assertFalse(otherWeekActive.isScheduleLoading(day))
-        assertFalse(otherWeekActive.shouldEnsureScheduleDay(day))
+    assertFalse(otherWeekActive.isLoadingForDay(day))
+    assertFalse(otherWeekActive.needsEnsureForDay(day))
     }
 
     @Test
@@ -197,7 +206,7 @@ internal class ScheduleLoadingStateTest {
         )
 
         for (state in blocked) {
-            assertFalse(state.isScheduleLoading(day))
+      assertFalse(state.isLoadingForDay(day))
         }
     }
 
@@ -205,7 +214,7 @@ internal class ScheduleLoadingStateTest {
     fun initialPersonalLoadingRemainsSupported() {
     val state = ScheduleUiState(hasSession = true, personalSyncActive = true)
 
-        assertTrue(state.isScheduleLoading(20_810))
+    assertTrue(state.isLoadingForDay(20_810))
     }
 
     private val anchorDay = 20_810
@@ -254,19 +263,19 @@ internal class ScheduleLoadingStateTest {
 
         val populated = uiState(table, day = populatedDay, academicPeriod = period, observedWeeks = observations)
         assertEquals(LocalAcademicCalendar(period, observations), populated.academicCalendar)
-        assertFalse(populated.isScheduleLoading(populatedDay))
-        assertFalse(populated.shouldEnsureScheduleDay(populatedDay))
+    assertFalse(populated.isLoadingForDay(populatedDay))
+    assertFalse(populated.needsEnsureForDay(populatedDay))
 
         val empty = uiState(table, day = emptyDay, academicPeriod = period, observedWeeks = observations)
-        assertFalse(empty.isScheduleLoading(emptyDay))
-        assertFalse(empty.shouldEnsureScheduleDay(emptyDay))
+    assertFalse(empty.isLoadingForDay(emptyDay))
+    assertFalse(empty.needsEnsureForDay(emptyDay))
 
         val refreshing = uiState(
             table, day = populatedDay, academicPeriod = period, observedWeeks = observations,
             manualRefreshes = mapOf(key to ScheduleDayRequest(key, mondayOf(populatedDay)))
         )
-        assertFalse(refreshing.isScheduleLoading(populatedDay))
-        assertFalse(refreshing.shouldEnsureScheduleDay(populatedDay))
+    assertFalse(refreshing.isLoadingForDay(populatedDay))
+    assertFalse(refreshing.needsEnsureForDay(populatedDay))
     }
 
     @Test
@@ -278,23 +287,23 @@ internal class ScheduleLoadingStateTest {
         val request = ScheduleDayRequest(key, mondayOf(missingDay))
 
         val empty = uiState(table, day = emptyLoadedDay, academicPeriod = period)
-        assertFalse(empty.isScheduleLoading(emptyLoadedDay))
-        assertFalse(empty.shouldEnsureScheduleDay(emptyLoadedDay))
+    assertFalse(empty.isLoadingForDay(emptyLoadedDay))
+    assertFalse(empty.needsEnsureForDay(emptyLoadedDay))
 
         val missing = uiState(table, day = missingDay, academicPeriod = period)
-        assertFalse(missing.isScheduleLoading(missingDay))
-        assertTrue(missing.shouldEnsureScheduleDay(missingDay))
+    assertFalse(missing.isLoadingForDay(missingDay))
+    assertTrue(missing.needsEnsureForDay(missingDay))
 
         val loading = uiState(
             table, day = missingDay, academicPeriod = period, dayLoads = mapOf(key to request)
         )
-        assertTrue(loading.isScheduleLoading(missingDay))
-        assertFalse(loading.shouldEnsureScheduleDay(missingDay))
+    assertTrue(loading.isLoadingForDay(missingDay))
+    assertFalse(loading.needsEnsureForDay(missingDay))
 
         val failed = uiState(
             table, day = missingDay, academicPeriod = period, dayLoadFailures = setOf(request)
         )
-        assertFalse(failed.isScheduleLoading(missingDay))
-        assertFalse(failed.shouldEnsureScheduleDay(missingDay))
-    }
+    assertFalse(failed.isLoadingForDay(missingDay))
+    assertFalse(failed.needsEnsureForDay(missingDay))
+  }
 }

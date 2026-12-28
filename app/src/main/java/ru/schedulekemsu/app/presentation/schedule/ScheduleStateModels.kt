@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app.ui.state
+package ru.schedulekemsu.app.presentation.schedule
 
 import ru.schedulekemsu.app.ScheduleKind
 

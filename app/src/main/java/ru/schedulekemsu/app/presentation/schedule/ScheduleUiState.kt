@@ -7,19 +7,15 @@ import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.academicWeekOn
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
 import ru.schedulekemsu.app.domain.calendar.ScheduleRangeResult
+import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.matchesTeacher
 import ru.schedulekemsu.app.mondayOf
-import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
-import ru.schedulekemsu.app.ui.state.ScheduleRefreshSlot
-import ru.schedulekemsu.app.ui.state.ScheduleSection
-import ru.schedulekemsu.app.ui.state.ScheduleVisit
 
 /**
  * Independent immutable UI state for schedule display, date/week selection, loading indicators,
@@ -30,9 +26,7 @@ internal data class ScheduleUiState(
   val busy: Boolean = false,
   val logoutPending: Boolean = false,
   val cacheClearing: Boolean = false,
-  val accountLogin: String? = null,
-  val accountType: AccountType? = null,
-  val teacherName: String? = null,
+  val account: AccountIdentity? = null,
   val section: ScheduleSection = ScheduleSection.OWN,
   val message: String? = null,
   val selectedDay: Int = kemerovoDay(),
@@ -69,12 +63,12 @@ internal data class ScheduleUiState(
       personalScheduleError == null
 
   val personalSchedules: List<TimeTable>
-    get() = when (accountType) {
+    get() = when (account?.role) {
       AccountType.TEACHER -> {
         val personal = saved.firstOrNull { table ->
           table.snapshot.personal &&
             table.choice.kind == ScheduleKind.TEACHER &&
-            teacherName?.let { name -> table.choice.name.matchesTeacher(name) } == true
+            account.teacherName?.let { name -> table.choice.name.matchesTeacher(name) } == true
         }
         listOfNotNull(personal)
       }
@@ -95,33 +89,29 @@ internal data class ScheduleUiState(
 
   val personalStudentTimetable: TimeTable?
     get() = schedule?.takeIf { table ->
-      accountType == AccountType.STUDENT &&
+      account?.role == AccountType.STUDENT &&
         section == ScheduleSection.OWN &&
         openedSchedule == null &&
         table.snapshot.personal &&
         table.choice.kind == ScheduleKind.GROUP
     }
 
-  fun hasSameAccount(session: Session?): Boolean = accountLogin == session?.login &&
-    accountType == session?.role &&
-    teacherName == session?.teacherName
+  fun hasSameAccount(owner: AccountIdentity?): Boolean = account == owner
 
-  fun resolvesStudent(session: Session?): Boolean = session != null &&
-    accountLogin == session.login &&
-    accountType == null &&
-    session.role == AccountType.STUDENT &&
-    teacherName == session.teacherName
+  /** Only a same-generation student refinement may retain the visit and pending work. */
+  fun resolvesStudent(owner: AccountIdentity?): Boolean =
+    account?.role == null && owner?.role == AccountType.STUDENT &&
+      account?.matchesScheduleAccount(owner) == true
 
-  fun withAccount(session: Session?): ScheduleUiState {
-    if (hasSameAccount(session)) {
+  fun withAccount(owner: AccountIdentity?): ScheduleUiState {
+    if (hasSameAccount(owner)) {
       return this
     }
-    // A legacy session can acquire its student role during the first successful sync.
-    if (resolvesStudent(session)) {
-      return copy(accountType = AccountType.STUDENT)
+    if (resolvesStudent(owner)) {
+      return copy(account = owner)
     }
     return copy(
-      accountLogin = session?.login,
+      account = owner,
       selectedDay = kemerovoDay(),
       section = ScheduleSection.OWN,
       savedSubgroups = emptyMap(),
@@ -129,8 +119,6 @@ internal data class ScheduleUiState(
       partialScheduleUpdate = false,
       academicPeriod = null,
       observedWeeks = emptyMap(),
-      accountType = session?.role,
-      teacherName = session?.teacherName,
       schedule = null,
       openedSchedule = null,
       scheduleVisit = null,
@@ -167,9 +155,9 @@ internal data class ScheduleUiState(
   fun afterSynchronization(
     tables: List<TimeTable>,
     screenStarted: Boolean,
-    session: Session? = null,
+    owner: AccountIdentity? = null,
   ): ScheduleUiState {
-    val updated = session?.let { withAccount(it) } ?: this
+    val updated = owner?.let { withAccount(it) } ?: this
     if (screenStarted && updated.visibleSchedule != null) {
       return updated
     }
@@ -245,22 +233,6 @@ internal data class ScheduleUiState(
       manualRefreshes[key] != target
   }
 }
-
-internal fun ScheduleUiState.withScheduleRefreshFinished(
-  key: Pair<ScheduleKind, Int>,
-  dayRequest: ScheduleDayRequest?,
-): ScheduleUiState = copy(
-  manualRefreshes = if (dayRequest == null || manualRefreshes[key] == dayRequest) {
-    manualRefreshes - key
-  } else {
-    manualRefreshes
-  },
-  dayLoads = if (dayRequest != null && dayLoads[key] == dayRequest) {
-    dayLoads - key
-  } else {
-    dayLoads
-  },
-)
 
 internal fun ScheduleUiState.withScheduleRefreshSlotStarted(
   key: Pair<ScheduleKind, Int>,

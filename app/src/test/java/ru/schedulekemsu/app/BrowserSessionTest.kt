@@ -4,20 +4,20 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Test
-import kotlinx.coroutines.flow.MutableStateFlow
-import ru.schedulekemsu.app.ui.state.ScheduleDayRequest
-import ru.schedulekemsu.app.ui.state.ScheduleVisit
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
 import ru.schedulekemsu.app.presentation.schedule.ScheduleUiState
+import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
+import ru.schedulekemsu.app.presentation.schedule.loading.readOpeningCache
 import ru.schedulekemsu.app.presentation.schedule.withDayResult
-import ru.schedulekemsu.app.ui.state.shouldEnsureScheduleDay
-import ru.schedulekemsu.app.ui.state.withOpenedSchedule
+import ru.schedulekemsu.app.presentation.schedule.withOpenedSchedule
 
 internal class BrowserSessionTest : EiosApiTestSupport() {
     private val schedule = "/api/schedule/integration/shedule"
@@ -239,12 +239,12 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
     val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
     val day = mondayOf(today) + 21
     val screen = MutableStateFlow(
-      ScheduleUiState(hasSession = true).withAccount(graph.authRepository.session)
+      ScheduleUiState(hasSession = true).withAccount(graph.authRepository.currentAccount())
         .withOpenedSchedule(choice, null, ScheduleVisit(1, day)),
     )
-    ScheduleOperations(screen).readOpeningCache({ true }) { throw java.io.IOException() }
+    screen.readOpeningCache({ true }) { throw java.io.IOException() }
     assertNotNull(screen.value.scheduleVisit?.cacheReadWarning)
-    assertTrue(screen.value.shouldEnsureScheduleDay(day))
+    assertTrue(screen.value.needsEnsureForDay(day))
     val table = graph.externalScheduleRepository.loadRequestedSchedule(
       choice,
       knownPersonal = false,

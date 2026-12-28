@@ -1,6 +1,6 @@
 package ru.schedulekemsu.app
 
-import ru.schedulekemsu.app.ui.state.ScheduleSection
+import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 
 internal class ScheduleNetworkTriggers(
     private val synchronizeSchedule: () -> Unit,

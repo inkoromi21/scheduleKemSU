@@ -101,7 +101,7 @@ internal class LocalDataTest : StorageFixture() {
         store.setSelectedSubgroup(first, group.id, Int.MIN_VALUE + 3)
         closeStores()
         val restored = restoreOffline()
-        assertEquals(first, restored.session.login)
+    assertEquals(first, restored.account.login)
         assertEquals(profile, restored.profile)
         assertEquals(PERIOD, restored.academicPeriod!!.key)
         assertEquals(Week.EVEN, restored.observedWeeks[MONDAY + 7]!!.parity)
