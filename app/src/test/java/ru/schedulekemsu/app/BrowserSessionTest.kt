@@ -81,28 +81,28 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
             }
         }
         val clock = FakeNetworkClock(1_797_397_200_000L) // 16.12.2026, 12:00 в Кемерове
-        val original = scheduleRepository(api, clock = clock)
-        assertNull(original.login("test", "fixture"))
-        val saved = original.confirm("test", "012345", "fixture")
-        assertEquals(AccountType.STUDENT, saved.role)
-        val restored = scheduleRepository(api, clock = clock)
-        restored.session = saved
-        restored.restoreSession()
-        val table = restored.refreshSchedules(null).single()
-        assertTrue(table.snapshot.personal)
-        val day = kemerovoDay(clock.epochMillis())
-        val period = AcademicPeriod("cached", day - 10, day + 10, day)
-        assertSame(table, table.tableOn(day, period))
-        assertNull(table.tableOn(day + 7, period))
-        assertEquals("G", table.choice.name)
-        assertTrue(runCatching { restored.catalog(Catalog.TEACHERS) }.isFailure)
-        val lesson = table.snapshot.table().days.single().lessons.single()
-        assertEquals("101", lesson.room)
-        assertEquals("T", lesson.teacherName)
-        assertEquals(Week.ODD, lesson.week)
-        assertEquals("b", restored.session?.access)
-        restored.logout()
-        assertNull(restored.session)
+    val original = scheduleRepositoryTestGraph(api, clock = clock)
+    assertNull(original.authRepository.login("test", "fixture"))
+    val saved = original.authRepository.confirm("test", "012345", "fixture")
+    assertEquals(AccountType.STUDENT, saved.role)
+    val restored = scheduleRepositoryTestGraph(api, clock = clock)
+    restored.authRepository.session = saved
+    restored.authRepository.restoreSession()
+    val table = restored.ownScheduleRepository.refreshSchedules(null).single()
+    assertTrue(table.snapshot.personal)
+    val day = kemerovoDay(clock.epochMillis())
+    val period = AcademicPeriod("cached", day - 10, day + 10, day)
+    assertSame(table, table.tableOn(day, period))
+    assertNull(table.tableOn(day + 7, period))
+    assertEquals("G", table.choice.name)
+    assertTrue(runCatching { restored.directoryRepository.catalog(Catalog.TEACHERS) }.isFailure)
+    val lesson = table.snapshot.table().days.single().lessons.single()
+    assertEquals("101", lesson.room)
+    assertEquals("T", lesson.teacherName)
+    assertEquals(Week.ODD, lesson.week)
+    assertEquals("b", restored.authRepository.session?.access)
+    restored.authRepository.logout()
+    assertNull(restored.authRepository.session)
         assertEquals(listOf(auth + "auth", auth + "auth-by-code", profile, schedule,
             auth + "refresh-token", schedule, calendar, auth + "clear-tokens"), paths)
     }
@@ -194,19 +194,28 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
     fun malformedGroupRefreshDoesNotTriggerRecoveryOrAutomaticReplay() = runBlocking {
         var calls = 0
         val today = kemerovoDay()
-        val repo = scheduleRepository(testApi(browser = true) { request ->
+    val api = testApi(browser = true) { request ->
             when (request.url.encodedPath) {
                 groupSchedule -> request.reply(200, if (++calls == 2) """{"groupName":"Test"}""" else groupMatrix)
                 calendar -> request.reply(200, currentDayInfo(today))
                 else -> error("Unexpected request")
             }
-        })
-        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
-        val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
-        suspend fun load() = repo.loadRequestedSchedule(choice, false, mondayOf(today))
-        val cached = load()
-        val error = runCatching { load() }.exceptionOrNull() as Exception
-        val failure = error.failureFor(FailedOperation.GROUP, true, repo.authorization.value.phase)
+    }
+    val graph = scheduleRepositoryTestGraph(api)
+    graph.authRepository.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+    val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+    suspend fun load() = graph.externalScheduleRepository.loadRequestedSchedule(
+      choice,
+      knownPersonal = false,
+      selectedDay = mondayOf(today)
+    )
+    val cached = load()
+    val error = runCatching { load() }.exceptionOrNull() as Exception
+    val failure = error.failureFor(
+      FailedOperation.GROUP,
+      true,
+      graph.authRepository.authorization.value.phase
+    )
         assertEquals(NetworkFailureKind.INVALID_RESPONSE, failure.category)
         assertNull(failure.recovery)
         assertTrue(failure.cached)
@@ -218,24 +227,29 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
     @Test
     fun failedLocalReadStillAllowsNetworkDayAndClearsVisitWarning() = runBlocking {
         val today = kemerovoDay()
-        val repo = scheduleRepository(testApi(browser = true) { request ->
+    val api = testApi(browser = true) { request ->
             when (request.url.encodedPath) {
                 groupSchedule -> request.reply(200, groupMatrix)
                 calendar -> request.reply(200, currentDayInfo(today))
                 else -> error("Unexpected route")
             }
-        })
-        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
-        val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
-        val day = mondayOf(today) + 21
+    }
+    val graph = scheduleRepositoryTestGraph(api)
+    graph.authRepository.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+    val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+    val day = mondayOf(today) + 21
     val screen = MutableStateFlow(
-      ScheduleUiState(hasSession = true).withAccount(repo.session)
+      ScheduleUiState(hasSession = true).withAccount(graph.authRepository.session)
         .withOpenedSchedule(choice, null, ScheduleVisit(1, day)),
     )
-        ScheduleOperations(screen).readOpeningCache({ true }) { throw java.io.IOException() }
-        assertNotNull(screen.value.scheduleVisit?.cacheReadWarning)
+    ScheduleOperations(screen).readOpeningCache({ true }) { throw java.io.IOException() }
+    assertNotNull(screen.value.scheduleVisit?.cacheReadWarning)
     assertTrue(screen.value.shouldEnsureScheduleDay(day))
-        val table = repo.loadRequestedSchedule(choice, false, day)
+    val table = graph.externalScheduleRepository.loadRequestedSchedule(
+      choice,
+      knownPersonal = false,
+      selectedDay = day
+    )
         assertNotNull(table.dayDataOn(day, LocalAcademicCalendar(null, table.observedWeeks())))
         val restored = screen.value.copy(schedule = table).withDayResult(ScheduleDayRequest(choice.key, mondayOf(day)), null)
         assertNull(restored.scheduleVisit?.cacheReadWarning)
@@ -253,10 +267,10 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
                 else -> error("Unexpected route ${request.url.encodedPath}")
             }
         }
-        val repo = scheduleRepository(api)
-        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
-        val selected = mondayOf(today) + 21
-        val table = repo.loadRequestedSchedule(
+    val graph = scheduleRepositoryTestGraph(api)
+    graph.authRepository.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+    val selected = mondayOf(today) + 21
+    val table = graph.externalScheduleRepository.loadRequestedSchedule(
             Choice(42, "ПИ-251", ScheduleKind.GROUP), knownPersonal = false, selectedDay = selected
         )
 
@@ -293,10 +307,10 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
                 else -> error("Unexpected route ${request.url.encodedPath}")
             }
         }
-        val repo = scheduleRepository(api)
-        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
-        val selected = mondayOf(today) + 21
-        val table = repo.loadRequestedSchedule(
+    val graph = scheduleRepositoryTestGraph(api)
+    graph.authRepository.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+    val selected = mondayOf(today) + 21
+    val table = graph.externalScheduleRepository.loadRequestedSchedule(
             Choice(17, "Иванов", ScheduleKind.TEACHER), knownPersonal = false, selectedDay = selected
         )
 
@@ -328,16 +342,16 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
             requests++
             it.reply(200, "{}")
         }
-        val repo = scheduleRepository(api)
-        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+    val graph = scheduleRepositoryTestGraph(api)
+    graph.authRepository.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
 
-        val semester = repo.loadMissingSemester(
-            Choice(42, "ПИ-251", ScheduleKind.GROUP),
-            cached = null,
-            preferredDay = mondayOf(kemerovoDay()) + 7
-        )
+    val semester = graph.semesterSynchronizer.loadMissingSemester(
+      Choice(42, "ПИ-251", ScheduleKind.GROUP),
+      cached = null,
+      preferredDay = mondayOf(kemerovoDay()) + 7
+    )
 
-        assertTrue(repo.isBrowser)
+    assertTrue(api.browser)
         assertTrue(semester.tables.isEmpty())
         assertFalse(semester.complete)
         assertEquals(0, requests)
@@ -349,7 +363,7 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
         val release = CompletableDeferred<Unit>()
         val queries = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val today = kemerovoDay()
-        val repo = scheduleRepository(testApi(browser = true) { request ->
+    val api = testApi(browser = true) { request ->
             when (request.url.encodedPath) {
                 groupSchedule -> {
                     queries.add(request.url.encodedQuery)
@@ -360,10 +374,13 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
                 calendar -> request.reply(200, currentDayInfo(today))
                 else -> error("Unexpected route")
             }
-        })
-        repo.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
-        suspend fun load(id: Int) = repo.loadRequestedSchedule(
-            Choice(id, "ПИ-251", ScheduleKind.GROUP), false, mondayOf(today)
+    }
+    val graph = scheduleRepositoryTestGraph(api)
+    graph.authRepository.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+    suspend fun load(id: Int) = graph.externalScheduleRepository.loadRequestedSchedule(
+      Choice(id, "ПИ-251", ScheduleKind.GROUP),
+      knownPersonal = false,
+      selectedDay = mondayOf(today)
         )
         withTimeout(10_000) {
             val first = async { load(42) }

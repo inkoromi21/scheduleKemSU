@@ -16,7 +16,6 @@ import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
-import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.search.directoryMatches
@@ -269,22 +268,23 @@ internal class ScheduleTest : EiosApiTestSupport() {
             "auditorSchedule?auditoryId=23" to roomResponse
         )
         val fixture = Fixture { it.reply(200, responses[it.route] ?: error("Unexpected route")) }
-        val repo = fixture.repo
-        assertNull(repo.login("tester", "fixture-password"))
-        assertNull(repo.session)
-        repo.session = repo.confirm("tester", "012345", "fixture-password")
-        assertEquals("access", repo.session?.access)
-        assertEquals("fixture-password", repo.session?.password)
-        assertEquals(AccountType.STUDENT, repo.session?.role)
-        val group = repo.catalog(Catalog.OWN).single()
-        val faculty = repo.catalog(Catalog.FACULTIES).single()
-        assertEquals(group, repo.catalog(Catalog.GROUPS, faculty.id).single())
-        val teacher = repo.catalog(Catalog.TEACHERS).single()
-        val room = repo.catalog(Catalog.ROOMS).single()
-        assertEquals("105 · Корпус 5", room.name)
-        assertEquals(Week.EVEN, repo.load(group).week)
-        assertEquals(teacher, repo.load(teacher).choice)
-        assertEquals(room, repo.load(room).choice)
+    val graph = fixture.graph
+    assertNull(graph.authRepository.login("tester", "fixture-password"))
+    assertNull(graph.authRepository.session)
+    graph.authRepository.session =
+      graph.authRepository.confirm("tester", "012345", "fixture-password")
+    assertEquals("access", graph.authRepository.session?.access)
+    assertEquals("fixture-password", graph.authRepository.session?.password)
+    assertEquals(AccountType.STUDENT, graph.authRepository.session?.role)
+    val group = graph.studyRepository.loadOwnGroups().single()
+    val faculty = graph.directoryRepository.catalog(Catalog.FACULTIES).single()
+    assertEquals(group, graph.directoryRepository.catalog(Catalog.GROUPS, faculty.id).single())
+    val teacher = graph.directoryRepository.catalog(Catalog.TEACHERS).single()
+    val room = graph.directoryRepository.catalog(Catalog.ROOMS).single()
+    assertEquals("105 · Корпус 5", room.name)
+    assertEquals(Week.EVEN, graph.tableLoader.load(group).week)
+    assertEquals(teacher, graph.tableLoader.load(teacher).choice)
+    assertEquals(room, graph.tableLoader.load(room).choice)
         assertEquals(
             responses.keys.take(8) + listOf(
                 "currentDayInfo", "weekList", "getGroupSheduleTable?groupId=42&semesterWeekId=72",
@@ -312,7 +312,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: ${it.route}")
             }
         }
-        val session = fixture.repo.login("tester", "password")!!
+    val session = fixture.graph.authRepository.login("tester", "password")!!
         assertEquals(AccountType.TEACHER, session.role)
         assertEquals("Иванов Иван", session.teacherName)
         assertEquals(listOf(EiosApi.loginPath, "/api/security/users"), fixture.requests.map { it.route })
@@ -346,26 +346,43 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> request.reply(200, """{"currentGroupList":[]}""")
             }
         }
-        fixture.repo.session = Session("tester", "old", "refresh", null)
-        assertTrue(fixture.repo.catalog(Catalog.OWN).isEmpty())
-        assertEquals(
-            listOf("currentGroupList", "/api/refresh-token", "/api/security/users", "currentGroupList"),
-            fixture.requests.map { it.route }
-        )
-        assertEquals(listOf("old", "old", "new", "new"), fixture.requests.map { it.header("x-access-token") })
-        assertEquals(json("""{"accessToken":"old","refreshToken":"refresh"}"""), fixture.requests[1].json())
-        assertEquals("new", fixture.repo.session?.access)
-        assertEquals("rotated", fixture.repo.session?.refresh)
+    fixture.graph.authRepository.session = Session("tester", "old", "refresh", null)
+    assertTrue(fixture.graph.studyRepository.loadOwnGroups().isEmpty())
+    assertEquals(
+      listOf(
+        "currentGroupList",
+        "/api/refresh-token",
+        "/api/security/users",
+        "currentGroupList"
+      ),
+      fixture.requests.map { it.route }
+    )
+    assertEquals(
+      listOf("old", "old", "new", "new"),
+      fixture.requests.map {
+        it.header("x-access-token")
+      }
+    )
+    assertEquals(
+      json("""{"accessToken":"old","refreshToken":"refresh"}"""),
+      fixture.requests[1].json()
+    )
+    assertEquals("new", fixture.graph.authRepository.session?.access)
+    assertEquals("rotated", fixture.graph.authRepository.session?.refresh)
     }
 
     @Test
     fun ordinaryUnauthorizedDoesNotRefresh() = runBlocking {
         val fixture = Fixture { it.reply(401, """{"message":"denied"}""") }
-        fixture.repo.session = Session("tester", "old", "refresh", null)
-        assertEquals("ЭИОС не подтвердила данные входа (HTTP 401).",
-            runCatching { fixture.repo.catalog(Catalog.OWN) }.exceptionOrNull()?.message)
-        assertEquals(listOf("currentGroupList"), fixture.requests.map { it.route })
-        assertEquals("old", fixture.repo.session?.access)
+    fixture.graph.authRepository.session = Session("tester", "old", "refresh", null)
+    assertEquals(
+      "ЭИОС не подтвердила данные входа (HTTP 401).",
+      runCatching {
+        fixture.graph.studyRepository.loadOwnGroups()
+      }.exceptionOrNull()?.message
+    )
+    assertEquals(listOf("currentGroupList"), fixture.requests.map { it.route })
+    assertEquals("old", fixture.graph.authRepository.session?.access)
     }
 
     @Test
@@ -375,18 +392,25 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 if (it.route == "/api/refresh-token") it.reply(403, "{}")
                 else it.reply(401, """{"message":"jwt expired"}""")
             }
-            fixture.repo.session = Session("tester", "old", refresh, null)
-            assertEquals("Для обновления расписания введите актуальный пароль ЭИОС.",
-                runCatching { fixture.repo.catalog(Catalog.OWN) }.exceptionOrNull()?.message)
-            val retained = checkNotNull(fixture.repo.session)
-            assertEquals("tester", retained.login)
-            assertNull(retained.teacherName)
-            assertNull(retained.password)
-            assertNull(retained.role)
-            assertEquals("old", retained.access)
-            assertEquals(refresh, retained.refresh)
-            assertTrue(retained.passwordRejected)
-            assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, fixture.repo.authorization.value.phase)
+      fixture.graph.authRepository.session = Session("tester", "old", refresh, null)
+      assertEquals(
+        "Для обновления расписания введите актуальный пароль ЭИОС.",
+        runCatching {
+          fixture.graph.studyRepository.loadOwnGroups()
+        }.exceptionOrNull()?.message
+      )
+      val retained = checkNotNull(fixture.graph.authRepository.session)
+      assertEquals("tester", retained.login)
+      assertNull(retained.teacherName)
+      assertNull(retained.password)
+      assertNull(retained.role)
+      assertEquals("old", retained.access)
+      assertEquals(refresh, retained.refresh)
+      assertTrue(retained.passwordRejected)
+      assertEquals(
+        EiosAuthPhase.PASSWORD_REQUIRED,
+        fixture.graph.authRepository.authorization.value.phase
+      )
             assertEquals(if (refresh == null) 1 else 2, fixture.requests.size)
             assertEquals(if (refresh == null) listOf("currentGroupList") else listOf("currentGroupList", "/api/refresh-token"),
                 fixture.requests.map { it.route })
@@ -405,11 +429,21 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> request.reply(200, """{"currentGroupList":[]}""")
             }
         }
-        fixture.repo.session = Session("tester", "old", "refresh", null, "secret fixture")
-        assertTrue(runCatching { fixture.repo.catalog(Catalog.OWN) }.exceptionOrNull() is EiosRecoveryCodeRequired)
-        assertEquals(listOf("currentGroupList", "/api/refresh-token"), fixture.requests.map { it.route })
-        assertTrue(fixture.repo.requestRecoveryCode() != null)
-        assertTrue(fixture.repo.catalog(Catalog.OWN).isEmpty())
+    fixture.graph.authRepository.session =
+      Session("tester", "old", "refresh", null, "secret fixture")
+    assertTrue(
+      runCatching {
+        fixture.graph.studyRepository.loadOwnGroups()
+      }.exceptionOrNull() is EiosRecoveryCodeRequired
+    )
+    assertEquals(
+      listOf("currentGroupList", "/api/refresh-token"),
+      fixture.requests.map {
+        it.route
+      }
+    )
+    assertTrue(fixture.graph.authRepository.requestRecoveryCode() != null)
+    assertTrue(fixture.graph.studyRepository.loadOwnGroups().isEmpty())
         assertEquals(
             listOf("currentGroupList", "/api/refresh-token", EiosApi.loginPath, "/api/security/users", "currentGroupList"),
             fixture.requests.map { it.route }
@@ -430,17 +464,25 @@ internal class ScheduleTest : EiosApiTestSupport() {
             it.reply(200, """{"accessToken":"renewed","refreshToken":"rotated"}""")
         }
         val restored = Session("tester", expiredJwt, "refresh", null, "secret fixture", AccountType.STUDENT)
-        fixture.repo.session = restored
-        assertTrue(runCatching { fixture.repo.restoreSession() }.exceptionOrNull() is EiosError)
-        assertEquals(restored, fixture.repo.session)
-        assertTrue(fixture.savedSessions.isEmpty())
+    fixture.graph.authRepository.session = restored
+    assertTrue(
+      runCatching {
+        fixture.graph.authRepository.restoreSession()
+      }.exceptionOrNull() is EiosError
+    )
+    assertEquals(restored, fixture.graph.authRepository.session)
+    assertTrue(fixture.savedSessions.isEmpty())
 
-        offline = false
-        // A new attempt is allowed only after the failed refresh's sharing window.
-        assertTrue(runCatching { fixture.repo.restoreSession() }.exceptionOrNull() is EiosRefreshFailure)
-        assertEquals(1, fixture.requests.size)
-        fixture.clock += 30.seconds
-        fixture.repo.restoreSession()
+    offline = false
+    // A new attempt is allowed only after the failed refresh's sharing window.
+    assertTrue(
+      runCatching {
+        fixture.graph.authRepository.restoreSession()
+      }.exceptionOrNull() is EiosRefreshFailure
+    )
+    assertEquals(1, fixture.requests.size)
+    fixture.clock += 30.seconds
+    fixture.graph.authRepository.restoreSession()
         assertEquals(listOf("/api/refresh-token", "/api/refresh-token"), fixture.requests.map { it.route })
         assertEquals("renewed", fixture.savedSessions.single().access)
         assertEquals("secret fixture", fixture.savedSessions.single().password)
@@ -458,8 +500,8 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: ${it.route}")
             }
         }
-        fixture.repo.session = Session("tester", "old", "refresh", null)
-        fixture.repo.restoreSession()
+    fixture.graph.authRepository.session = Session("tester", "old", "refresh", null)
+    fixture.graph.authRepository.restoreSession()
         assertEquals(
             listOf("/api/security/users", "/api/refresh-token", "/api/security/users"),
             fixture.requests.map { it.route }
@@ -473,12 +515,16 @@ internal class ScheduleTest : EiosApiTestSupport() {
     fun startupWithSavedPasswordAndNoTokensKeepsAccountIfEiosRequiresCode() = runBlocking {
         val fixture = Fixture { it.reply(200, """{"twoFactorAuthEnabled":true}""") }
         val restored = Session("tester", null, null, null, "secret fixture")
-        fixture.repo.session = restored
-        assertTrue(runCatching { fixture.repo.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
-        assertTrue(fixture.requests.isEmpty())
-        assertNull(fixture.repo.requestRecoveryCode())
-        assertEquals(listOf(EiosApi.loginPath), fixture.requests.map { it.route })
-        assertEquals(restored, fixture.repo.session)
+    fixture.graph.authRepository.session = restored
+    assertTrue(
+      runCatching {
+        fixture.graph.authRepository.restoreSession()
+      }.exceptionOrNull() is EiosRecoveryCodeRequired
+    )
+    assertTrue(fixture.requests.isEmpty())
+    assertNull(fixture.graph.authRepository.requestRecoveryCode())
+    assertEquals(listOf(EiosApi.loginPath), fixture.requests.map { it.route })
+    assertEquals(restored, fixture.graph.authRepository.session)
         assertTrue(fixture.savedSessions.isEmpty())
     }
 
@@ -492,8 +538,8 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route")
             }
         }
-        fixture.repo.session = Session("tester", "access", null, null)
-        assertNull(fixture.repo.load(Choice(42, "ПИ-251", ScheduleKind.GROUP)).week)
+    fixture.graph.authRepository.session = Session("tester", "access", null, null)
+    assertNull(fixture.graph.tableLoader.load(Choice(42, "ПИ-251", ScheduleKind.GROUP)).week)
         assertEquals("getGroupSheduleTable?groupId=42&semesterWeekId=71", fixture.requests.last().route)
     }
 
@@ -507,11 +553,16 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route")
             }
         }
-        fixture.repo.session = Session("tester", "access", null, null)
-        val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
-        val monday = mondayOf(kemerovoDay()) + 7
+    fixture.graph.authRepository.session = Session("tester", "access", null, null)
+    val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+    val monday = mondayOf(kemerovoDay()) + 7
 
-        val table = fixture.repo.loadRequestedSchedule(choice, knownPersonal = true, selectedDay = monday + 1)
+    val table = fixture.graph.externalScheduleRepository.loadRequestedSchedule(
+      choice,
+      knownPersonal = true,
+      selectedDay =
+        monday + 1
+    )
 
         assertTrue(table.snapshot.personal)
         assertNull(table.lessonsOn(monday - 7))
@@ -533,20 +584,29 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route")
             }
         }
-        val repo = fixture.repo
-        repo.session = Session("tester", "access", null, null, accountType = AccountType.STUDENT)
-        val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
-        val requested = mutableListOf<Int?>()
-        val first = repo.loadMissingSemester(choice, cached = null, preferredDay = kemerovoDay() - 7) {
-            requested += it.snapshot.sourceWeekId
-        }
-        assertEquals(listOf(71), requested)
-        assertEquals(listOf(71, 72), first.tables.map { it.snapshot.sourceWeekId })
-        assertFalse(first.complete)
+    val graph = fixture.graph
+    graph.authRepository.session =
+      Session("tester", "access", null, null, accountType = AccountType.STUDENT)
+    val choice = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+    val requested = mutableListOf<Int?>()
+    val first = graph.semesterSynchronizer.loadMissingSemester(
+      choice,
+      cached = null,
+      preferredDay =
+        kemerovoDay() - 7
+    ) {
+      requested += it.snapshot.sourceWeekId
+    }
+    assertEquals(listOf(71), requested)
+    assertEquals(listOf(71, 72), first.tables.map { it.snapshot.sourceWeekId })
+    assertFalse(first.complete)
 
-        thirdWeekAvailable = true
-        fixture.requests.clear()
-        val retry = repo.loadMissingSemester(choice, cached = first.tables.currentPeriodTable())
+    thirdWeekAvailable = true
+    fixture.requests.clear()
+    val retry = graph.semesterSynchronizer.loadMissingSemester(
+      choice,
+      cached = first.tables.currentPeriodTable()
+    )
         assertTrue(retry.complete)
         assertEquals(listOf(73), retry.tables.map { it.snapshot.sourceWeekId })
         assertEquals(
@@ -569,10 +629,15 @@ internal class ScheduleTest : EiosApiTestSupport() {
             }
         }
         val own = Choice(42, "ПИ-251", ScheduleKind.GROUP)
-        fixture.repo.session = Session("tester", null, null, null, "fixture-password")
-        assertTrue(runCatching { fixture.repo.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
-        assertTrue(fixture.repo.requestRecoveryCode() != null)
-        val schedule = fixture.repo.refreshSchedules(own).single()
+    fixture.graph.authRepository.session =
+      Session("tester", null, null, null, "fixture-password")
+    assertTrue(
+      runCatching {
+        fixture.graph.authRepository.restoreSession()
+      }.exceptionOrNull() is EiosRecoveryCodeRequired
+    )
+    assertTrue(fixture.graph.authRepository.requestRecoveryCode() != null)
+    val schedule = fixture.graph.ownScheduleRepository.refreshSchedules(own).single()
         assertEquals(own, schedule.choice)
         assertEquals(Week.EVEN, schedule.week)
         assertTrue(schedule.snapshot.personal)
@@ -593,14 +658,18 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route")
             }
         }
-        fixture.repo.session = Session("tester", "access", null, null, accountType = AccountType.STUDENT)
-        assertTrue(fixture.repo.refreshSchedules(null).isEmpty())
-        assertEquals(
-            listOf("currentGroupList") + List(2) { "currentDayInfo" },
-            fixture.requests.map { it.route }
-        )
-        online = true
-        assertEquals(42, fixture.repo.refreshSchedules(null).single().choice.id)
+    fixture.graph.authRepository.session =
+      Session("tester", "access", null, null, accountType = AccountType.STUDENT)
+    assertTrue(fixture.graph.ownScheduleRepository.refreshSchedules(null).isEmpty())
+    assertEquals(
+      listOf("currentGroupList") + List(2) { "currentDayInfo" },
+      fixture.requests.map { it.route }
+    )
+    online = true
+    assertEquals(
+      42,
+      fixture.graph.ownScheduleRepository.refreshSchedules(null).single().choice.id
+    )
     }
 
     @Test
@@ -614,9 +683,10 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: ${it.route}")
             }
         }
-        fixture.repo.session = Session("tester", "access", null, null, accountType = AccountType.STUDENT)
+    fixture.graph.authRepository.session =
+      Session("tester", "access", null, null, accountType = AccountType.STUDENT)
 
-        val table = fixture.repo.refreshSchedules(null).single()
+    val table = fixture.graph.ownScheduleRepository.refreshSchedules(null).single()
 
         assertEquals(2, table.snapshot.referenceWeek)
         assertEquals(Week.EVEN, table.week)
@@ -662,20 +732,14 @@ internal class ScheduleTest : EiosApiTestSupport() {
     val vmScope = CoroutineScope(
       kotlinx.coroutines.SupervisorJob() + coroutineContext.minusKey(kotlinx.coroutines.Job),
     )
-    val container = AppContainer(
-      policy = NetworkPolicy(),
-      clock = SystemNetworkClock,
-      network = NetworkCoordinator(),
-      networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = true)),
-      api = fixture.api,
-    )
-    container.authRepository.session =
+    val searchGraph = scheduleRepositoryTestGraph(api = fixture.api)
+    searchGraph.authRepository.session =
       Session("tester", "access", null, null, accountType = AccountType.STUDENT)
     val viewModel = SearchViewModel(
-      directoryRepository = container.directoryRepository,
-      authRepository = container.authRepository,
-      network = container.network,
-      networkStatus = container.networkStatus,
+      directoryRepository = searchGraph.directoryRepository,
+      authRepository = searchGraph.authRepository,
+      network = NetworkCoordinator(),
+      networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = true)),
       coroutineScope = vmScope,
     )
     try {
@@ -773,10 +837,14 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: ${it.route}")
             }
         }
-        val employee = checkNotNull(fixture.repo.login("employee", "password"))
-        fixture.repo.session = employee
-        val tables = fixture.repo.refreshSchedules(Choice(18, "Петров Пётр Петрович", ScheduleKind.TEACHER))
-            .map { table -> TimeTable(table.snapshot.copy(semesterWeeks = listOf(3, 4)), table.days) }
+    val employee = checkNotNull(fixture.graph.authRepository.login("employee", "password"))
+    fixture.graph.authRepository.session = employee
+    val tables = fixture.graph.ownScheduleRepository.refreshSchedules(
+      Choice(18, "Петров Пётр Петрович", ScheduleKind.TEACHER)
+    )
+      .map { table ->
+        TimeTable(table.snapshot.copy(semesterWeeks = listOf(3, 4)), table.days)
+      }
     val screen = ScheduleUiState(hasSession = true)
       .withAccount(employee)
       .withSavedSchedules(tables)
@@ -824,8 +892,10 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: ${it.route}")
             }
         }
-        fixture.repo.session = Session("tester", "legacy", null, null)
-        val schedule = fixture.repo.refreshSchedules(Choice(18, "Петров Пётр Петрович", ScheduleKind.TEACHER)).single()
+    fixture.graph.authRepository.session = Session("tester", "legacy", null, null)
+    val schedule = fixture.graph.ownScheduleRepository.refreshSchedules(
+      Choice(18, "Петров Пётр Петрович", ScheduleKind.TEACHER)
+    ).single()
         assertEquals(
             listOf("/api/security/users", "teacherList", "currentDayInfo", "prepSheduleTable?prepId=17"),
             fixture.requests.map { it.route }
@@ -846,14 +916,14 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: ${it.route}")
             }
         }
-        val employee = fixture.repo.login("tester", "password")!!
-        assertEquals(AccountType.TEACHER, employee.role)
-        assertNull(employee.teacherName)
-        fixture.repo.session = employee
-        assertTrue(fixture.repo.refreshSchedules(null).isEmpty())
-        assertEquals(2, fixture.requests.size)
-        userType = "неизвестный тип"
-        assertNull(fixture.repo.login("tester", "password")?.role)
+    val employee = fixture.graph.authRepository.login("tester", "password")!!
+    assertEquals(AccountType.TEACHER, employee.role)
+    assertNull(employee.teacherName)
+    fixture.graph.authRepository.session = employee
+    assertTrue(fixture.graph.ownScheduleRepository.refreshSchedules(null).isEmpty())
+    assertEquals(2, fixture.requests.size)
+    userType = "неизвестный тип"
+    assertNull(fixture.graph.authRepository.login("tester", "password")?.role)
     }
 
     @Test
@@ -871,11 +941,14 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: ${it.route}")
             }
         }
-        fixture.repo.session = Session("tester", "access", null, null)
-        assertTrue(fixture.repo.refreshSchedules(null).isEmpty())
-        assertNull(fixture.repo.session?.role)
-        hasGroup = true
-        assertEquals(42, fixture.repo.refreshSchedules(null).single().choice.id)
+    fixture.graph.authRepository.session = Session("tester", "access", null, null)
+    assertTrue(fixture.graph.ownScheduleRepository.refreshSchedules(null).isEmpty())
+    assertNull(fixture.graph.authRepository.session?.role)
+    hasGroup = true
+    assertEquals(
+      42,
+      fixture.graph.ownScheduleRepository.refreshSchedules(null).single().choice.id
+    )
         assertEquals(AccountType.STUDENT, fixture.savedSessions.single().role)
     }
 
@@ -892,28 +965,34 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> error("Unexpected route: ${it.route}")
             }
         }
-        val legacy = Session("tester", "access", null, null)
-        assertFalse(legacy.matchesScheduleAccount(null))
-        assertFalse(legacy.matchesScheduleAccount(Session("other", "access", null, null)))
-        assertFalse(legacy.matchesScheduleAccount(Session("tester", "access", null, null, accountType = AccountType.TEACHER)))
-        fixture.repo.session = legacy
-        var persisted = emptyList<TimeTable>()
+    val legacy = Session("tester", "access", null, null)
+    assertFalse(legacy.matchesScheduleAccount(null))
+    assertFalse(legacy.matchesScheduleAccount(Session("other", "access", null, null)))
+    assertFalse(
+      legacy.matchesScheduleAccount(
+        Session("tester", "access", null, null, accountType = AccountType.TEACHER)
+      )
+    )
+    fixture.graph.authRepository.session = legacy
+    var persisted = emptyList<TimeTable>()
 
-        val result = fixture.repo.synchronizeSchedules(
-            cached = emptyList(),
-            stillCurrent = { legacy.matchesScheduleAccount(fixture.repo.session) },
-            persist = { fresh, stillCurrent ->
-                fixture.repo.saveSchedules(fresh, stillCurrent).also { saved ->
-                    if (saved.isNotEmpty()) persisted = saved
-                }
-            }
-        )
+    val result = fixture.graph.ownScheduleRepository.synchronizeSchedules(
+      cached = emptyList(),
+      stillCurrent = { legacy.matchesScheduleAccount(fixture.graph.authRepository.session) },
+      persist = { fresh, stillCurrent ->
+        fixture.graph.cacheStore.saveSchedules(fresh, stillCurrent).also { saved ->
+          if (saved.isNotEmpty()) {
+            persisted = saved
+          }
+        }
+      }
+    )
 
-        assertEquals(AccountType.STUDENT, fixture.repo.session?.role)
-        assertEquals(listOf(42), result.personal.map { it.choice.id })
-        assertEquals(listOf(42), persisted.map { it.choice.id })
-        assertTrue(persisted.single().snapshot.personal)
-    }
+    assertEquals(AccountType.STUDENT, fixture.graph.authRepository.session?.role)
+    assertEquals(listOf(42), result.personal.map { it.choice.id })
+    assertEquals(listOf(42), persisted.map { it.choice.id })
+    assertTrue(persisted.single().snapshot.personal)
+  }
 
     @Test
     fun roleKeepsPersonalScheduleSeparateFromBrowsedAndLegacyCaches() {
@@ -1025,20 +1104,14 @@ internal class ScheduleTest : EiosApiTestSupport() {
     val vmScope = CoroutineScope(
       kotlinx.coroutines.SupervisorJob() + coroutineContext.minusKey(kotlinx.coroutines.Job),
     )
-    val container = AppContainer(
-      policy = NetworkPolicy(),
-      clock = SystemNetworkClock,
-      network = NetworkCoordinator(),
-      networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = true)),
-      api = fixture.api,
-    )
-    container.authRepository.session =
+    val searchGraph = scheduleRepositoryTestGraph(api = fixture.api)
+    searchGraph.authRepository.session =
       Session("tester", "access", null, null, accountType = AccountType.STUDENT)
     val viewModel = SearchViewModel(
-      directoryRepository = container.directoryRepository,
-      authRepository = container.authRepository,
-      network = container.network,
-      networkStatus = container.networkStatus,
+      directoryRepository = searchGraph.directoryRepository,
+      authRepository = searchGraph.authRepository,
+      network = NetworkCoordinator(),
+      networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = true)),
       coroutineScope = vmScope,
     )
     try {
@@ -1216,12 +1289,17 @@ internal class ScheduleTest : EiosApiTestSupport() {
                 else -> it.reply(302, "", "https://other.example/schedule")
             }
         }
-        fixture.repo.session = fixture.repo.login("tester", "password")
-        val redirected = fixture.requests.single { it.route == "/confirmed" }
-        assertEquals("GET", redirected.method)
-        assertNull(redirected.body)
-        assertEquals("ЭИОС перенаправила запрос на небезопасный адрес.",
-            runCatching { fixture.repo.catalog(Catalog.OWN) }.exceptionOrNull()?.message)
+    fixture.graph.authRepository.session =
+      fixture.graph.authRepository.login("tester", "password")
+    val redirected = fixture.requests.single { it.route == "/confirmed" }
+    assertEquals("GET", redirected.method)
+    assertNull(redirected.body)
+    assertEquals(
+      "ЭИОС перенаправила запрос на небезопасный адрес.",
+      runCatching {
+        fixture.graph.studyRepository.loadOwnGroups()
+      }.exceptionOrNull()?.message
+    )
         assertEquals(
             listOf(EiosApi.loginPath, "/confirmed", "/api/security/users", "currentGroupList"),
             fixture.requests.map { it.route }
@@ -1234,27 +1312,35 @@ internal class ScheduleTest : EiosApiTestSupport() {
             if (it.route == "/api/auth-by-code") it.reply(401, """{"message":"private-server-response"}""")
             else throw IOException()
         }
-        assertEquals("ЭИОС не подтвердила код входа (HTTP 401).",
-            runCatching { fixture.repo.confirm("tester", "012345", "fixture-password") }.exceptionOrNull()?.message)
-        assertEquals("ЭИОС временно недоступна.",
-            runCatching { fixture.repo.login("tester", "password") }.exceptionOrNull()?.message)
-        assertNull(fixture.repo.session)
-    }
+    assertEquals(
+      "ЭИОС не подтвердила код входа (HTTP 401).",
+      runCatching {
+        fixture.graph.authRepository.confirm("tester", "012345", "fixture-password")
+      }.exceptionOrNull()?.message
+    )
+    assertEquals(
+      "ЭИОС временно недоступна.",
+      runCatching {
+        fixture.graph.authRepository.login("tester", "password")
+      }.exceptionOrNull()?.message
+    )
+    assertNull(fixture.graph.authRepository.session)
+  }
 
-    private inner class Fixture(respond: (Request) -> Response) {
-        val requests = mutableListOf<Request>()
-        val savedSessions = mutableListOf<Session>()
+  private inner class Fixture(respond: (Request) -> Response) {
+    val requests = mutableListOf<Request>()
+    val savedSessions = mutableListOf<Session>()
     val api = testApi { request ->
       requests += request
       respond(request)
     }
-        val clock = TestTimeSource()
-        val repo = scheduleRepository(
-            api,
-            authClock = clock,
-            saveSession = { savedSessions.add(it) }
-        )
-    }
+    val clock = TestTimeSource()
+    val graph = scheduleRepositoryTestGraph(
+      api,
+      authClock = clock,
+      saveSession = { session -> savedSessions.add(session) }
+    )
+  }
 
     companion object {
         private val Request.route: String
