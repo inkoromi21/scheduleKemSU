@@ -5,3 +5,203 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10" apply false
     id("org.jetbrains.kotlin.plugin.serialization") version "2.2.10" apply false
 }
+
+// Isolated quality tool configurations (decoupled from AGP/Kotlin/KSP classpaths).
+val ktlintCli = configurations.create("ktlintCli") {
+  attributes {
+    attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+    attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+    attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.EXTERNAL))
+  }
+}
+val detektCli = configurations.create("detektCli")
+val detektPlugins = configurations.create("detektPlugins")
+
+dependencies {
+  ktlintCli("com.pinterest.ktlint:ktlint-cli:1.8.0")
+  detektCli("io.gitlab.arturbosch.detekt:detekt-cli:1.23.8")
+  detektPlugins("io.nlopez.compose.rules:detekt:0.4.27")
+}
+
+val kotlinSourceGlobs = listOf(
+  "app/src/main/java/**/*.kt",
+  "app/src/test/java/**/*.kt",
+  "app/src/testShared/java/**/*.kt",
+  "app/src/androidTest/java/**/*.kt",
+  "tools/**/*.kt",
+  "!**/build/**",
+)
+
+val detektInputs = listOf(
+  "app/src/main/java",
+  "app/src/test/java",
+  "app/src/testShared/java",
+  "app/src/androidTest/java",
+  "tools",
+).joinToString(",")
+
+val ktlintBaseline = layout.projectDirectory.file("config/ktlint/baseline.xml")
+val detektConfig = layout.projectDirectory.file("config/detekt/detekt.yml")
+val detektBaseline = layout.projectDirectory.file("config/detekt/baseline.xml")
+
+tasks.register<JavaExec>("ktlintCheck") {
+  group = "verification"
+  description = "Checks Kotlin code formatting with ktlint using the project baseline."
+  classpath = ktlintCli
+  mainClass.set("com.pinterest.ktlint.Main")
+  val reportDir = layout.buildDirectory.dir("reports/ktlint").get().asFile
+  doFirst { reportDir.mkdirs() }
+  args(
+    listOf(
+      "--editorconfig=${layout.projectDirectory.file(".editorconfig").asFile.absolutePath}",
+      "--baseline=${ktlintBaseline.asFile.absolutePath}",
+      "--reporter=plain",
+      "--reporter=checkstyle,output=${reportDir.resolve("ktlint-check.xml").absolutePath}",
+    ) + kotlinSourceGlobs,
+  )
+}
+
+tasks.register<JavaExec>("ktlintCheckFull") {
+  group = "verification"
+  description = "Runs a full diagnostic ktlint check without baseline (does not modify files)."
+  classpath = ktlintCli
+  mainClass.set("com.pinterest.ktlint.Main")
+  val reportDir = layout.buildDirectory.dir("reports/ktlint").get().asFile
+  doFirst { reportDir.mkdirs() }
+  args(
+    listOf(
+      "--editorconfig=${layout.projectDirectory.file(".editorconfig").asFile.absolutePath}",
+      "--reporter=plain-summary",
+      "--reporter=plain,output=${reportDir.resolve("ktlint-full.txt").absolutePath}",
+      "--reporter=checkstyle,output=${reportDir.resolve("ktlint-full.xml").absolutePath}",
+    ) + kotlinSourceGlobs,
+  )
+}
+
+tasks.register<JavaExec>("ktlintFormat") {
+  group = "formatting"
+  description = "Explicitly formats Kotlin source files with ktlint. Never run automatically."
+  classpath = ktlintCli
+  mainClass.set("com.pinterest.ktlint.Main")
+  args(
+    listOf(
+      "--format",
+      "--editorconfig=${layout.projectDirectory.file(".editorconfig").asFile.absolutePath}",
+    ) + kotlinSourceGlobs,
+  )
+}
+
+tasks.register<JavaExec>("ktlintGenerateBaseline") {
+  group = "verification"
+  description = "Explicitly generates the ktlint baseline file for existing violations."
+  classpath = ktlintCli
+  mainClass.set("com.pinterest.ktlint.Main")
+  // ktlint CLI exits with code 1 when violations exist during baseline creation; doLast verifies creation.
+  isIgnoreExitValue = true
+  doFirst {
+    ktlintBaseline.asFile.parentFile.mkdirs()
+    if (ktlintBaseline.asFile.exists()) {
+      ktlintBaseline.asFile.delete()
+    }
+  }
+  args(
+    listOf(
+      "--editorconfig=${layout.projectDirectory.file(".editorconfig").asFile.absolutePath}",
+      "--baseline=${ktlintBaseline.asFile.absolutePath}",
+      "--reporter=plain-summary",
+    ) + kotlinSourceGlobs,
+  )
+  doLast {
+    val file = ktlintBaseline.asFile
+    if (!file.exists() || file.length() == 0L) {
+      throw GradleException("ktlintGenerateBaseline failed: baseline file was not generated at ${file.absolutePath}")
+    }
+  }
+}
+
+tasks.register<JavaExec>("detektCheck") {
+  group = "verification"
+  description = "Runs detekt static analysis with Compose rules using the project baseline."
+  classpath = detektCli
+  mainClass.set("io.gitlab.arturbosch.detekt.cli.Main")
+  val reportDir = layout.buildDirectory.dir("reports/detekt").get().asFile
+  doFirst { reportDir.mkdirs() }
+  argumentProviders.add(
+    CommandLineArgumentProvider {
+      listOf(
+        "--input",
+        detektInputs,
+        "--excludes",
+        "**/build/**",
+        "--config",
+        detektConfig.asFile.absolutePath,
+        "--baseline",
+        detektBaseline.asFile.absolutePath,
+        "--plugins",
+        detektPlugins.files.joinToString(",") { pluginFile -> pluginFile.absolutePath },
+        "--report",
+        "txt:${reportDir.resolve("detekt-check.txt").absolutePath}",
+        "--report",
+        "xml:${reportDir.resolve("detekt-check.xml").absolutePath}",
+      )
+    },
+  )
+}
+
+tasks.register<JavaExec>("detektCheckFull") {
+  group = "verification"
+  description = "Runs full diagnostic detekt static analysis without baseline."
+  classpath = detektCli
+  mainClass.set("io.gitlab.arturbosch.detekt.cli.Main")
+  val reportDir = layout.buildDirectory.dir("reports/detekt").get().asFile
+  doFirst { reportDir.mkdirs() }
+  argumentProviders.add(
+    CommandLineArgumentProvider {
+      listOf(
+        "--input",
+        detektInputs,
+        "--excludes",
+        "**/build/**",
+        "--config",
+        detektConfig.asFile.absolutePath,
+        "--plugins",
+        detektPlugins.files.joinToString(",") { pluginFile -> pluginFile.absolutePath },
+        "--report",
+        "txt:${reportDir.resolve("detekt-full.txt").absolutePath}",
+        "--report",
+        "xml:${reportDir.resolve("detekt-full.xml").absolutePath}",
+      )
+    },
+  )
+}
+
+tasks.register<JavaExec>("detektGenerateBaseline") {
+  group = "verification"
+  description = "Explicitly generates the detekt baseline file for existing violations."
+  classpath = detektCli
+  mainClass.set("io.gitlab.arturbosch.detekt.cli.Main")
+  doFirst { detektBaseline.asFile.parentFile.mkdirs() }
+  argumentProviders.add(
+    CommandLineArgumentProvider {
+      listOf(
+        "--input",
+        detektInputs,
+        "--excludes",
+        "**/build/**",
+        "--config",
+        detektConfig.asFile.absolutePath,
+        "--create-baseline",
+        "--baseline",
+        detektBaseline.asFile.absolutePath,
+        "--plugins",
+        detektPlugins.files.joinToString(",") { pluginFile -> pluginFile.absolutePath },
+      )
+    },
+  )
+}
+
+tasks.register("qualityCheck") {
+  group = "verification"
+  description = "Runs non-mutating code quality checks: ktlintCheck, detektCheck, and :app:lintDebug."
+  dependsOn("ktlintCheck", "detektCheck", ":app:lintDebug")
+}

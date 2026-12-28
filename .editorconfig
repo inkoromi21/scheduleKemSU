@@ -1,0 +1,40 @@
+# EditorConfig for Kemsu Schedule (see CODE_STYLE.md)
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+
+[*.{kt,kts}]
+indent_size = 2
+continuation_indent_size = 2
+max_line_length = 100
+ktlint_code_style = android_studio
+ij_kotlin_imports_layout = *
+ij_kotlin_packages_to_use_import_on_demand =
+ij_kotlin_allow_trailing_comma = true
+ij_kotlin_allow_trailing_comma_on_call_site = true
+ktlint_function_naming_ignore_when_annotated_with = Composable
+# Trailing commas are recommended on multiline lists (not mandatory) and disallowed on single-line lists.
+ktlint_standard_trailing-comma-on-call-site = disabled
+ktlint_standard_trailing-comma-on-declaration-site = disabled
+ktlint_standard_no-wildcard-imports = enabled
+ktlint_standard_no-unused-imports = enabled
+ktlint_standard_import-ordering = enabled
+ktlint_standard_multiline-if-else = enabled
+
+[*.xml]
+indent_size = 4
+
+[*.json]
+indent_size = 2
+
+[*.py]
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false
+max_line_length = off

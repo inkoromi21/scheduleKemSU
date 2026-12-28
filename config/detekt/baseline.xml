@@ -1,0 +1,162 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>BracesOnIfStatements:AppTheme.kt$else</ID>
+    <ID>BracesOnIfStatements:AuthScreen.kt$if</ID>
+    <ID>BracesOnIfStatements:CoordinatedTransportTest.kt$CoordinatedTransportTest$if</ID>
+    <ID>BracesOnIfStatements:DesignComponents.kt$else</ID>
+    <ID>BracesOnIfStatements:DesignComponents.kt$if</ID>
+    <ID>BracesOnIfStatements:DirectoryStorageTest.kt$DirectoryStorageTest.&lt;no name provided&gt;$else</ID>
+    <ID>BracesOnIfStatements:DirectoryStorageTest.kt$DirectoryStorageTest.&lt;no name provided&gt;$if</ID>
+    <ID>BracesOnIfStatements:EiosApi.kt$EiosApi$else</ID>
+    <ID>BracesOnIfStatements:EiosApi.kt$EiosApi$if</ID>
+    <ID>BracesOnIfStatements:EiosApi.kt$EiosApi.SessionTransport$if</ID>
+    <ID>BracesOnIfStatements:EiosCookiesTest.kt$EiosCookiesTest$if</ID>
+    <ID>BracesOnIfStatements:EiosSessionManager.kt$EiosSessionManager$else</ID>
+    <ID>BracesOnIfStatements:EiosSessionManager.kt$EiosSessionManager$if</ID>
+    <ID>BracesOnIfStatements:EiosSessionManager.kt$Session$else</ID>
+    <ID>BracesOnIfStatements:EiosTransportTest.kt$EiosTransportTest$else</ID>
+    <ID>BracesOnIfStatements:EiosTransportTest.kt$EiosTransportTest$if</ID>
+    <ID>BracesOnIfStatements:LoadingComponents.kt$else</ID>
+    <ID>BracesOnIfStatements:LoadingComponents.kt$if</ID>
+    <ID>BracesOnIfStatements:LocalData.kt$LocalData$else</ID>
+    <ID>BracesOnIfStatements:LocalData.kt$LocalData$if</ID>
+    <ID>BracesOnIfStatements:MainActivity.kt$MainActivity$if</ID>
+    <ID>BracesOnIfStatements:NetworkCoordinator.kt$NetworkCoordinator$if</ID>
+    <ID>BracesOnIfStatements:NetworkFailureTest.kt$NetworkFailureTest$else</ID>
+    <ID>BracesOnIfStatements:NetworkFailureTest.kt$NetworkFailureTest$if</ID>
+    <ID>BracesOnIfStatements:OkHttpServerTest.kt$OkHttpServerTest$else</ID>
+    <ID>BracesOnIfStatements:OkHttpServerTest.kt$OkHttpServerTest$if</ID>
+    <ID>BracesOnIfStatements:OperationFailure.kt$OperationFailure$if</ID>
+    <ID>BracesOnIfStatements:OperationFailure.kt$else</ID>
+    <ID>BracesOnIfStatements:OperationFailure.kt$if</ID>
+    <ID>BracesOnIfStatements:ProfileController.kt$ProfileController$else</ID>
+    <ID>BracesOnIfStatements:ProfileController.kt$ProfileController$if</ID>
+    <ID>BracesOnIfStatements:ProfileDiagnostics.kt$ProfileDiagnostics$else</ID>
+    <ID>BracesOnIfStatements:ProfileScreen.kt$else</ID>
+    <ID>BracesOnIfStatements:ProfileScreen.kt$if</ID>
+    <ID>BracesOnIfStatements:RateLimitPolicy.kt$RateLimitPolicy$else</ID>
+    <ID>BracesOnIfStatements:RateLimitPolicy.kt$RateLimitPolicy$if</ID>
+    <ID>BracesOnIfStatements:RateLimitTransportTest.kt$RateLimitTransportTest$else</ID>
+    <ID>BracesOnIfStatements:RoomDirectoryCalendarTest.kt$RoomDirectoryCalendarTest$if</ID>
+    <ID>BracesOnIfStatements:RoomUniversityStorage.kt$RoomUniversityStorage$else</ID>
+    <ID>BracesOnIfStatements:RoomUniversityStorage.kt$RoomUniversityStorage$if</ID>
+    <ID>BracesOnIfStatements:RoomUniversityStorage.kt$if</ID>
+    <ID>BracesOnIfStatements:ScheduleCalendar.kt$else</ID>
+    <ID>BracesOnIfStatements:ScheduleCalendar.kt$if</ID>
+    <ID>BracesOnIfStatements:ScheduleData.kt$else</ID>
+    <ID>BracesOnIfStatements:ScheduleData.kt$if</ID>
+    <ID>BracesOnIfStatements:ScheduleDirectory.kt$if</ID>
+    <ID>BracesOnIfStatements:ScheduleLoadingState.kt$if</ID>
+    <ID>BracesOnIfStatements:ScheduleLoadingStateTest.kt$ScheduleLoadingStateTest$else</ID>
+    <ID>BracesOnIfStatements:ScheduleMatching.kt$if</ID>
+    <ID>BracesOnIfStatements:ScheduleMonthCalendar.kt$else</ID>
+    <ID>BracesOnIfStatements:ScheduleMonthCalendar.kt$if</ID>
+    <ID>BracesOnIfStatements:ScheduleOperationRegistry.kt$ScheduleOperations$if</ID>
+    <ID>BracesOnIfStatements:ScheduleParsing.kt$else</ID>
+    <ID>BracesOnIfStatements:ScheduleParsing.kt$if</ID>
+    <ID>BracesOnIfStatements:ScheduleRepository.kt$ScheduleRepository$else</ID>
+    <ID>BracesOnIfStatements:ScheduleRepository.kt$ScheduleRepository$if</ID>
+    <ID>BracesOnIfStatements:ScheduleRepositoryDirectoryTest.kt$ScheduleRepositoryDirectoryTest$else</ID>
+    <ID>BracesOnIfStatements:ScheduleRepositoryDirectoryTest.kt$ScheduleRepositoryDirectoryTest$if</ID>
+    <ID>BracesOnIfStatements:ScheduleScreen.kt$else</ID>
+    <ID>BracesOnIfStatements:ScheduleScreen.kt$if</ID>
+    <ID>BracesOnIfStatements:ScheduleSearchController.kt$ScheduleSearchController$else</ID>
+    <ID>BracesOnIfStatements:ScheduleSearchController.kt$ScheduleSearchController$if</ID>
+    <ID>BracesOnIfStatements:ScheduleTest.kt$ScheduleTest$else</ID>
+    <ID>BracesOnIfStatements:ScheduleTest.kt$ScheduleTest$if</ID>
+    <ID>BracesOnIfStatements:ScheduleTimetable.kt$else</ID>
+    <ID>BracesOnIfStatements:ScheduleTimetable.kt$if</ID>
+    <ID>BracesOnIfStatements:ScheduleViewModel.kt$ScheduleViewModel$else</ID>
+    <ID>BracesOnIfStatements:ScheduleViewModel.kt$ScheduleViewModel$if</ID>
+    <ID>BracesOnIfStatements:ScheduleVisitState.kt$else</ID>
+    <ID>BracesOnIfStatements:ScheduleVisitState.kt$if</ID>
+    <ID>BracesOnIfStatements:ScreenState.kt$else</ID>
+    <ID>BracesOnIfStatements:ScreenState.kt$if</ID>
+    <ID>BracesOnIfStatements:SessionRefreshTest.kt$SessionRefreshTest$if</ID>
+    <ID>BracesOnIfStatements:Stage8AuthTest.kt$Stage8AuthTest$if</ID>
+    <ID>BracesOnIfStatements:UniversityScheduleDb.kt$UniversityScheduleDb$if</ID>
+    <ID>ComposableParamOrder:ScheduleNavigation.kt$ScheduleNavHost</ID>
+    <ID>CyclomaticComplexMethod:AuthScreen.kt$@Composable internal fun LoginScreen(state: AuthUiState, model: ScheduleViewModel)</ID>
+    <ID>CyclomaticComplexMethod:DesignComponents.kt$@Composable internal fun KemsuButton( title: String, onClick: () -&gt; Unit, modifier: Modifier = Modifier, enabled: Boolean = true, secondary: Boolean = false, emphasizeDisabled: Boolean = false, destructive: Boolean = false, loading: Boolean = false )</ID>
+    <ID>CyclomaticComplexMethod:EiosApi.kt$EiosApi$private fun logResponse(path: String, json: JsonObject?)</ID>
+    <ID>CyclomaticComplexMethod:EiosApi.kt$EiosApi$private suspend fun execute( cookies: EiosCookies, url: HttpUrl, method: HttpMethod, body: String?, token: String?, diagnostic: ProfileRequest?, operation: NetworkOperation, safeGet: Boolean ): Received</ID>
+    <ID>CyclomaticComplexMethod:EiosApi.kt$EiosApi$private suspend fun send( cookies: EiosCookies, path: String, query: Map&lt;String, Int&gt;, body: JsonObject?, token: String?, allowRetry: Boolean ): EiosReply</ID>
+    <ID>CyclomaticComplexMethod:EiosApi.kt$EiosApi$suspend fun photo(url: String, token: String, sameOriginOnly: Boolean, saved: List&lt;String&gt; = emptyList()): ByteArray</ID>
+    <ID>CyclomaticComplexMethod:EiosLoginDiagnostics.kt$EiosLoginDiagnostics$private fun logResponse(request: okhttp3.Request, response: Response)</ID>
+    <ID>CyclomaticComplexMethod:EiosSessionManager.kt$EiosSessionManager$private fun rotatedSession( response: EiosReply, current: Session, transport: EiosApi.SessionTransport ): Session</ID>
+    <ID>CyclomaticComplexMethod:NetworkCoordinator.kt$NetworkCoordinator$suspend fun &lt;T&gt; exchange( operation: NetworkOperation, target: NetworkTarget, safeGet: Boolean, block: suspend ((NetworkHttpInfo) -&gt; Unit) -&gt; T ): T</ID>
+    <ID>CyclomaticComplexMethod:NetworkFailure.kt$NetworkFailure.Companion$fun classify(error: Exception): NetworkFailure</ID>
+    <ID>CyclomaticComplexMethod:OperationFailure.kt$internal fun Exception.failureFor( operation: FailedOperation, cached: Boolean, phase: EiosAuthPhase ): OperationFailure</ID>
+    <ID>CyclomaticComplexMethod:ProfileController.kt$ProfileController$fun refreshProfile(immediate: Boolean = false, userRequested: Boolean = false)</ID>
+    <ID>CyclomaticComplexMethod:ProfileScreen.kt$@Composable internal fun ProfileContent(state: ProfileUiState, model: ScheduleViewModel)</ID>
+    <ID>CyclomaticComplexMethod:ScheduleCalendar.kt$internal fun TimeTable.dayInPeriod(day: Int, selectedWeek: Int? = null): ScheduleDayData?</ID>
+    <ID>CyclomaticComplexMethod:ScheduleCalendar.kt$internal fun TimeTable.localDayDataOn(day: Int, calendar: LocalAcademicCalendar): ScheduleDayData?</ID>
+    <ID>CyclomaticComplexMethod:ScheduleCalendar.kt$internal fun parseCurrentDayInfo(body: JsonObject): ObservedAcademicWeek?</ID>
+    <ID>CyclomaticComplexMethod:ScheduleCalendar.kt$private fun ScheduleSnapshot.compatibleWith( period: AcademicPeriod?, calendarAnchor: ObservedAcademicWeek? ): Boolean</ID>
+    <ID>CyclomaticComplexMethod:ScheduleDirectory.kt$@Composable internal fun ScheduleDirectory( state: SearchUiState, model: ScheduleViewModel, modifier: Modifier, directory: DirectoryState, onChoose: (Choice) -&gt; Unit )</ID>
+    <ID>CyclomaticComplexMethod:ScheduleRepository.kt$ScheduleRepository$private suspend fun browserCalendarWeek(today: Int, account: Session): ObservedAcademicWeek?</ID>
+    <ID>CyclomaticComplexMethod:ScheduleRepository.kt$ScheduleRepository$private suspend fun readCalendar(needsWeeks: Boolean, allowDayFallback: Boolean): ScheduleCalendarData</ID>
+    <ID>CyclomaticComplexMethod:ScheduleRepository.kt$ScheduleRepository$private suspend fun requestOnce(method: String, query: Map&lt;String, Int&gt;, startedAt: Long?): ScheduleResponse</ID>
+    <ID>CyclomaticComplexMethod:ScheduleRepository.kt$ScheduleRepository$suspend fun load( choice: Choice, allowWeekFallback: Boolean = true, personal: Boolean = false, calendar: ScheduleCalendarData? = null, semesterWeekId: Int? = null, selectedDay: Int? = null ): TimeTable</ID>
+    <ID>CyclomaticComplexMethod:ScheduleRepository.kt$ScheduleRepository$suspend fun loadScheduleDirectory( catalog: Catalog, onFirstGroups: suspend () -&gt; Unit = {}, force: Boolean = false, online: () -&gt; Boolean = { true } ): Boolean</ID>
+    <ID>CyclomaticComplexMethod:ScheduleRepository.kt$ScheduleRepository$suspend fun profile( previous: UserProfile?, refreshOwnGroups: Boolean, onPartFinished: (ProfileRequest) -&gt; Unit, stillCurrent: () -&gt; Boolean = { true }, onPart: suspend (updated: UserProfile) -&gt; Unit ): UserProfile</ID>
+    <ID>CyclomaticComplexMethod:ScheduleRepository.kt$ScheduleRepository$suspend fun refreshSchedules( selected: Choice?, onUnavailable: (Choice, Exception) -&gt; Unit = { _, _ -&gt; }, onTable: suspend (TimeTable) -&gt; Unit = {}, shouldContinue: () -&gt; Boolean = { true } ): List&lt;TimeTable&gt;</ID>
+    <ID>CyclomaticComplexMethod:ScheduleRepository.kt$ScheduleRepository$suspend fun saveSchedules( fresh: List&lt;TimeTable&gt;, stillCurrent: () -&gt; Boolean = { true }, canWrite: () -&gt; Boolean = { true } ): List&lt;TimeTable&gt;</ID>
+    <ID>CyclomaticComplexMethod:ScheduleScreen.kt$@Composable @OptIn(ExperimentalMaterial3Api::class) private fun ScheduleContent( state: ScheduleUiState, model: ScheduleViewModel, modifier: Modifier, selectedDay: Int, onDaySelected: (Int) -&gt; Unit, daysState: LazyListState, listState: LazyListState, firstDay: Int, onManualRefresh: () -&gt; Unit, onReturnToOwn: () -&gt; Unit, isActive: Boolean )</ID>
+    <ID>CyclomaticComplexMethod:ScheduleScreen.kt$@Composable private fun ScheduleStatus(state: ScheduleUiState)</ID>
+    <ID>CyclomaticComplexMethod:ScheduleSearchController.kt$ScheduleSearchController$@Synchronized fun loadDirectory( catalog: Catalog, priority: NetworkPriority = NetworkPriority.INTERACTIVE, force: Boolean = false, restored: Boolean = false, participant: Boolean = false ): Job?</ID>
+    <ID>CyclomaticComplexMethod:ScheduleTimetable.kt$@Composable private fun ColumnScope.DayAgenda( day: TimetableDay, owner: Choice, academicWeek: ObservedAcademicWeek?, refreshFailed: Boolean, onRetry: () -&gt; Unit, onParticipantClick: (String, ScheduleKind) -&gt; Unit )</ID>
+    <ID>CyclomaticComplexMethod:ScheduleTimetable.kt$@Composable private fun LessonSummary(lesson: Lesson, owner: Choice, onParticipantClick: (String, ScheduleKind) -&gt; Unit)</ID>
+    <ID>CyclomaticComplexMethod:ScheduleViewModel.kt$ScheduleViewModel$fun saveProfileSubgroup(groupId: Int, subgroupId: Int?)</ID>
+    <ID>CyclomaticComplexMethod:ScheduleViewModel.kt$ScheduleViewModel$private fun readOpenedSchedule(choice: Choice)</ID>
+    <ID>CyclomaticComplexMethod:ScheduleViewModel.kt$ScheduleViewModel$private fun requestScheduleRefresh( choice: Choice, selectedDay: Int, missingDay: ScheduleDayRequest? = null, userRequested: Boolean = missingDay == null )</ID>
+    <ID>CyclomaticComplexMethod:ScheduleViewModel.kt$ScheduleViewModel$private fun restoreSessionForRefresh(resume: suspend () -&gt; Unit): Boolean</ID>
+    <ID>CyclomaticComplexMethod:ScheduleViewModel.kt$ScheduleViewModel$private fun synchronizeInBackground(userRequested: Boolean = false)</ID>
+    <ID>CyclomaticComplexMethod:ScheduleViewModel.kt$ScheduleViewModel$private fun warmOpenedSemester(choice: Choice, selectedDay: Int)</ID>
+    <ID>CyclomaticComplexMethod:UniversityScheduleDb.kt$UniversityScheduleDb$private fun SQLiteDatabase.saveTable(table: TimeTable)</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Back : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Calendar : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Clock : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Close : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Down : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Eye : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$EyeOff : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Filter : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Grid : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Groups : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Institute : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$List : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Location : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Lock : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Mail : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Next : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Ok : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Previous : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Profile : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Search : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Settings : KemsuIcon</ID>
+    <ID>EnumNaming:DesignNavigation.kt$KemsuIcon$Teachers : KemsuIcon</ID>
+    <ID>ModifierClickableOrder:DesignComponents.kt$selectable(selected, role = Role.Tab, onClick = onClick)</ID>
+    <ID>ModifierWithoutDefault:LoadingComponents.kt$modifier</ID>
+    <ID>ModifierWithoutDefault:ProfileScreen.kt$modifier</ID>
+    <ID>ModifierWithoutDefault:ScheduleDirectory.kt$modifier</ID>
+    <ID>ModifierWithoutDefault:ScheduleMonthCalendar.kt$modifier</ID>
+    <ID>ModifierWithoutDefault:ScheduleScreen.kt$modifier</ID>
+    <ID>ModifierWithoutDefault:ScheduleTimetable.kt$modifier</ID>
+    <ID>TopLevelPropertyNaming:DesignTokens.kt$// Material text actions and focus use link. Filled actions use secondary. internal val KemsuLightScheme = with(KemsuLightColors) { lightColorScheme( primary = link, onPrimary = Color.White, primaryContainer = roomContainer, onPrimaryContainer = link, secondary = action, onSecondary = Color.White, secondaryContainer = action, onSecondaryContainer = Color.White, tertiary = Color(0xFF51691D), onTertiary = Color.White, tertiaryContainer = roomContainer, onTertiaryContainer = ink, background = background, onBackground = ink, surface = card, onSurface = ink, surfaceVariant = fill, onSurfaceVariant = sub, surfaceContainerLowest = card, surfaceContainerLow = fill, surfaceContainer = fill, surfaceContainerHigh = roomContainer, surfaceContainerHighest = Color(0xFFCDDFF0), outline = sub, outlineVariant = edge, inverseSurface = ink, inverseOnSurface = fill, inversePrimary = KemsuDarkColors.link, surfaceTint = action, scrim = Color(0xFF0A1017), error = Color(0xFFB3261E), onError = Color.White, errorContainer = Color(0xFFFCE6E4), onErrorContainer = Color(0xFF81201C) ) }</ID>
+    <ID>TopLevelPropertyNaming:DesignTokens.kt$internal val KemsuDarkColors = KemsuColors( background = Color(0xFF191B1F), card = Color(0xFF25282D), header = Color(0xFF304461), action = Color(0xFF486C98), ink = Color(0xFFE6E6E9), sub = Color(0xFFACADB5), fill = Color(0xFF25282D), edge = Color(0x00FFFFFF), roomContainer = Color(0xFF304461), link = Color(0xFFA3BFE4), todayContainer = Color(0xFF374656), logoutContainer = Color(0xFF432C30), logoutContent = Color(0xFFFFACA5), practice = lessonColors(Color(0xFF83C2BA)), lecture = lessonColors(Color(0xFFBAABD6)), lessonProgress = Color(0xFF303B49), coursework = lessonColors(Color(0xFFA3C73B), content = Color(0xFFFFDB99), background = Color(0xFF42321C)), logo = Color(0xFFE6E6E6), warning = Color(0xFFFFDB99), selectorContainer = Color(0xFF30343B), selectorOutline = Color(0xFF49515C) )</ID>
+    <ID>TopLevelPropertyNaming:DesignTokens.kt$internal val KemsuDarkScheme = with(KemsuDarkColors) { darkColorScheme( primary = link, onPrimary = background, primaryContainer = roomContainer, onPrimaryContainer = link, secondary = action, onSecondary = Color.White, secondaryContainer = action, onSecondaryContainer = Color.White, tertiary = Color(0xFFC7E57D), onTertiary = Color(0xFF263509), tertiaryContainer = roomContainer, onTertiaryContainer = ink, background = background, onBackground = ink, surface = card, onSurface = ink, surfaceVariant = fill, onSurfaceVariant = sub, surfaceContainerLowest = background, surfaceContainerLow = fill, surfaceContainer = card, surfaceContainerHigh = roomContainer, surfaceContainerHighest = Color(0xFF435A78), outline = sub, outlineVariant = edge, inverseSurface = ink, inverseOnSurface = card, inversePrimary = KemsuLightColors.link, surfaceTint = action, scrim = Color(0xFF060A10), error = Color(0xFFFFB4AB), onError = Color(0xFF601410), errorContainer = Color(0xFF53221E), onErrorContainer = Color(0xFFFFDAD6) ) }</ID>
+    <ID>TopLevelPropertyNaming:DesignTokens.kt$internal val KemsuLightColors = KemsuColors( background = Color(0xFFF9F7F8), card = Color(0xFFFFFFFF), header = Color(0xFF4073AB), action = Color(0xFF4073AB), ink = Color(0xFF19334C), sub = Color(0xFF53677B), fill = Color(0xFFECF1F8), edge = Color(0xFFCFDCED), roomContainer = Color(0xFFDBE4EF), link = Color(0xFF346699), todayContainer = Color(0xFFBBD5EF), logoutContainer = Color(0xFFFBE6E4), logoutContent = Color(0xFFA32621), practice = lessonColors(Color(0xFF126779)), lecture = lessonColors(Color(0xFF69538A)), lessonProgress = Color(0xFFDCEBFA), coursework = lessonColors(Color(0xFFA3C73B), content = Color(0xFF6C4912), background = Color(0xFFF9ECD2)), logo = Color(0xFF123256), warning = Color(0xFF6C4912), selectorContainer = Color(0xFFECF1F8), selectorOutline = Color(0xFFCFDCED) )</ID>
+    <ID>TopLevelPropertyNaming:DesignTokens.kt$internal val KemsuShapes = Shapes( extraSmall = KemsuShape.Segment, small = KemsuShape.Compact, medium = KemsuShape.Card, large = KemsuShape.Panel, extraLarge = KemsuShape.Dialog )</ID>
+    <ID>TopLevelPropertyNaming:DesignTokens.kt$internal val KemsuTypography = with(KemsuText) { Typography( displayLarge = Brand, displayMedium = textStyle(32), displaySmall = textStyle(28), headlineLarge = Brand, headlineMedium = Header, headlineSmall = DetailTitle, titleLarge = CalendarTitle, titleMedium = ProfileHeading, titleSmall = LessonTitle, bodyLarge = Body, bodyMedium = Body, bodySmall = Meta, labelLarge = Body, labelMedium = ChoiceLabel, labelSmall = Badge ) }</ID>
+    <ID>TopLevelPropertyNaming:DesignTokens.kt$private val MediumWeight = FontWeight(550)</ID>
+    <ID>TopLevelPropertyNaming:DesignTokens.kt$private val NunitoSans = FontFamily( Font(R.font.nunito_sans_400, FontWeight.Normal), Font(R.font.nunito_sans_550, MediumWeight), Font(R.font.nunito_sans_700, FontWeight.Bold) )</ID>
+    <ID>VariableMinLength:RoomDirectoryCalendarTest.kt$RoomDirectoryCalendarTest$val p = entry(41, "Г-41").copy(programName = "Одно имя")</ID>
+    <ID>VariableMinLength:RoomDirectoryCalendarTest.kt$RoomDirectoryCalendarTest$val t = entry(11, "Тест", ScheduleKind.TEACHER)</ID>
+    <ID>VariableMinLength:RoomScheduleCacheTest.kt$RoomScheduleCacheTest$val g = table()</ID>
+    <ID>VariableMinLength:RoomScheduleCacheTest.kt$RoomScheduleCacheTest$val t = table(teacher, week = null)</ID>
+    <ID>VariableMinLength:RoomUniversityStorage.kt$RoomUniversityStorage$val s = table.snapshot</ID>
+  </CurrentIssues>
+</SmellBaseline>
