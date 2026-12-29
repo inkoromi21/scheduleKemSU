@@ -25,6 +25,7 @@ internal class EiosLoginDiagnostics(
             "/api/schedule/integration/teacherList2",
             "/api/schedule/integration/facultyList",
             "/api/schedule/integration/groupList",
+      "/api/schedule/integration/currentDayInfo",
             "/api/security/users/photo",
             EiosApi.OWN_SCHEDULE, EiosApi.WEB_PROFILE, "/api/security/auth/auth-by-code",
             "/api/security/auth/refresh-token", "/api/security/auth/clear-tokens" -> request.url.encodedPath
@@ -32,7 +33,8 @@ internal class EiosLoginDiagnostics(
             "/api/auth-by-code" -> "/api/auth-by-code"
             "/api/refresh-token" -> "/api/refresh-token"
             "/api/security/users" -> "/api/security/users"
-            else -> if (response.code == 403) "other" else return
+
+      else -> fallbackRoute(request.url.encodedPath, response.code) ?: return
         }
         val values = request.headers.values("User-Agent")
         val ua = values.singleOrNull().orEmpty()
@@ -76,9 +78,18 @@ internal class EiosLoginDiagnostics(
             "tokenHeader=${request.header("x-access-token") != null}")
 
         val source = if (identity.usesFallback) "fallback" else "system"
+    val origin = if (request.headers.values("Origin").isEmpty()) "absent" else "present"
         val method = if (request.method == "POST") "POST" else "GET"
-        emit("$method $route status=${response.code} source=$source ua=$kind count=${values.size} " +
-            "matches=${values == listOf(identity.userAgent)} type=$type server=$product present=$flags " +
-            "protocol=${response.protocol}")
-    }
+    emit(
+      "$method $route status=${response.code} source=$source ua=$kind count=${values.size} " +
+        "matches=${values == listOf(identity.userAgent)} origin=$origin type=$type " +
+        "server=$product present=$flags protocol=${response.protocol}",
+    )
+  }
+
+  private fun fallbackRoute(path: String, status: Int): String? = when {
+    path.startsWith("/api/storage/") -> "/api/storage/{photoPath}"
+    status == 403 -> "other"
+    else -> null
+  }
 }

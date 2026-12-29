@@ -454,9 +454,10 @@ internal class EiosApi(
   }
 
   /**
-   * Preserves temporary Debug `Origin`/`Referer` compatibility headers unchanged for `I.4.3`/`I.4.4`.
-   * The historical Safari `User-Agent` is retained strictly as an explicit opt-in diagnostic baseline
-   * ([diagnosticSafariReference]) and is never used automatically or as a fallback on failures.
+   * Preserves temporary Debug `Referer` compatibility header unchanged for `I.4.4` (`Origin` was
+   * removed in `I.4.3`). The historical Safari `User-Agent` is retained strictly as an explicit
+   * opt-in diagnostic baseline ([diagnosticSafariReference]) and is never used automatically or
+   * as a fallback on failures.
    */
   private fun applyTemporaryDebugBrowserHeaders(headers: HeadersBuilder, url: HttpUrl) {
     if (!BuildConfig.DEBUG) return
@@ -464,7 +465,6 @@ internal class EiosApi(
     if (diagnosticSafariReference) {
       headers[HttpHeaders.UserAgent] = DIAGNOSTIC_SAFARI_USER_AGENT
     }
-    headers["Origin"] = TEMP_DEBUG_ORIGIN
     headers["Referer"] = TEMP_DEBUG_REFERER
   }
 
@@ -587,7 +587,6 @@ internal class EiosApi(
 
     private const val EIOS_API_HOST = "api-next.kemsu.ru"
     private const val HTTPS_PORT = 443
-    private const val TEMP_DEBUG_ORIGIN = "https://eios.kemsu.ru"
     private const val TEMP_DEBUG_REFERER = "https://eios.kemsu.ru/"
     private const val DIAGNOSTIC_SAFARI_USER_AGENT =
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 " +

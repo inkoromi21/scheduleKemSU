@@ -14,6 +14,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -220,55 +226,61 @@ internal class EiosClientIdentityTest {
   }
 
   @Test
-  fun apiNextBrowserModeUsesDynamicSystemUserAgentAndNeverFallsBackToSafariOn403() = runBlocking {
-    val seenAgents = mutableListOf<String?>()
-    val seenOrigins = mutableListOf<String?>()
-    val seenReferers = mutableListOf<String?>()
-    val client = HttpClient(MockEngine) {
-      configureEiosHttp()
-      engine {
-        addHandler { request ->
-          seenAgents += request.headers[HttpHeaders.UserAgent]
-          seenOrigins += request.headers["Origin"]
-          seenReferers += request.headers["Referer"]
-          when (request.url.encodedPath) {
-            "/api/security/auth/auth" -> respond("", HttpStatusCode.Forbidden)
+  fun apiNextBrowserModeOmitsOriginKeepsDynamicUserAgentAndRefererAndNeverSwitchesToSafariOn403() =
+    runBlocking {
+      val seenAgents = mutableListOf<String?>()
+      val seenOrigins = mutableListOf<String?>()
+      val seenReferers = mutableListOf<String?>()
+      val client = HttpClient(MockEngine) {
+        configureEiosHttp()
+        engine {
+          addHandler { request ->
+            seenAgents += request.headers[HttpHeaders.UserAgent]
+            seenOrigins += request.headers["Origin"]
+            seenReferers += request.headers["Referer"]
+            when (request.url.encodedPath) {
+              "/api/security/auth/auth" -> respond("", HttpStatusCode.Forbidden)
 
-            "/api/storage/private/user-photos/sample.png" -> respond(
-              byteArrayOf(1),
-              headers = headersOf(HttpHeaders.ContentType, "image/png"),
-            )
+              "/api/storage/private/user-photos/sample.png" -> respond(
+                byteArrayOf(1),
+                headers = headersOf(HttpHeaders.ContentType, "image/png"),
+              )
 
-            else -> respond("{}", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+              else -> respond(
+                "{}",
+                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+              )
+            }
           }
         }
       }
-    }
-    val api = EiosApi(
-      androidVersion = "15",
-      version = "1.0.0",
-      baseUrl = "https://api-next.kemsu.ru/".toHttpUrl(),
-      client = client,
-      photoLog = {},
-      systemUserAgent = { systemWebViewSample },
-      browser = true,
-    )
-    try {
-      val transport = api.SessionTransport()
-      val denied = transport.send(EiosApi.WEB_AUTH + "auth", body = buildJsonObject {})
-      assertEquals(403, denied.status)
-      transport.send(EiosApi.WEB_PROFILE)
-      api.photo("/api/storage/private/user-photos/sample.png", "token", sameOriginOnly = true)
+      val api = EiosApi(
+        androidVersion = "15",
+        version = "1.0.0",
+        baseUrl = "https://api-next.kemsu.ru/".toHttpUrl(),
+        client = client,
+        photoLog = {},
+        systemUserAgent = { systemWebViewSample },
+        browser = true,
+      )
+      try {
+        val transport = api.SessionTransport()
+        val denied = transport.send(EiosApi.WEB_AUTH + "auth", body = buildJsonObject {})
+        assertEquals(403, denied.status)
+        transport.send(EiosApi.WEB_PROFILE)
+        transport.send(EiosApi.OWN_SCHEDULE)
+        api.photo("/api/storage/private/user-photos/sample.png", "token", sameOriginOnly = true)
+        transport.send(EiosApi.WEB_AUTH + "refresh-token", body = buildJsonObject {})
+        transport.send(EiosApi.WEB_AUTH + "clear-tokens", body = buildJsonObject {})
 
-      assertEquals(List(3) { systemWebViewSample }, seenAgents)
-      val expectedOrigin = if (BuildConfig.DEBUG) "https://eios.kemsu.ru" else null
-      val expectedReferer = if (BuildConfig.DEBUG) "https://eios.kemsu.ru/" else null
-      assertEquals(List(3) { expectedOrigin }, seenOrigins)
-      assertEquals(List(3) { expectedReferer }, seenReferers)
-    } finally {
-      api.close()
+        assertEquals(List(6) { systemWebViewSample }, seenAgents)
+        assertEquals(List(6) { null }, seenOrigins)
+        val expectedReferer = if (BuildConfig.DEBUG) "https://eios.kemsu.ru/" else null
+        assertEquals(List(6) { expectedReferer }, seenReferers)
+      } finally {
+        api.close()
+      }
     }
-  }
 
   @Test
   fun unavailableWebViewOnApiNextKeepsNativeFallbackAfter403WithoutSafariSwitch() = runBlocking {
@@ -305,12 +317,14 @@ internal class EiosClientIdentityTest {
   fun diagnosticSafariReferenceAppliesOnlyWhenExplicitlyEnabledInDebugBrowserMode() = runBlocking {
     val seenAgents = mutableListOf<String?>()
     val seenOrigins = mutableListOf<String?>()
+    val seenReferers = mutableListOf<String?>()
     val client = HttpClient(MockEngine) {
       configureEiosHttp()
       engine {
         addHandler { request ->
           seenAgents += request.headers[HttpHeaders.UserAgent]
           seenOrigins += request.headers["Origin"]
+          seenReferers += request.headers["Referer"]
           respond("{}", headers = headersOf(HttpHeaders.ContentType, "application/json"))
         }
       }
@@ -341,16 +355,67 @@ internal class EiosClientIdentityTest {
 
       if (BuildConfig.DEBUG) {
         assertTrue(seenAgents[0].orEmpty().contains("Version/27.2 Safari/605.1.15"))
-        assertEquals("https://eios.kemsu.ru", seenOrigins[0])
+        assertEquals("https://eios.kemsu.ru/", seenReferers[0])
       } else {
         assertEquals(systemWebViewSample, seenAgents[0])
-        assertNull(seenOrigins[0])
+        assertNull(seenReferers[0])
       }
+      assertNull(seenOrigins[0])
       assertEquals(systemWebViewSample, seenAgents[1])
       assertNull(seenOrigins[1])
+      assertNull(seenReferers[1])
     } finally {
       diagnosticApi.close()
       releaseStyleApi.close()
+    }
+  }
+
+  @Test
+  fun wireDiagnosticsReportsOriginAbsenceWithoutLeakingHeaderValues() {
+    val emitted = mutableListOf<String>()
+    val identity = EiosClientIdentity("15", "1.0.0") { systemWebViewSample }
+    val interceptor = EiosLoginDiagnostics(identity) { emitted += it }
+    val client = OkHttpClient.Builder()
+      .addInterceptor(interceptor)
+      .addInterceptor { chain ->
+        Response.Builder()
+          .request(chain.request())
+          .protocol(Protocol.HTTP_2)
+          .code(200)
+          .message("OK")
+          .body("{}".toResponseBody())
+          .build()
+      }
+      .build()
+
+    client.newCall(
+      Request.Builder()
+        .url("https://api-next.kemsu.ru/api/security/auth/auth")
+        .header("User-Agent", systemWebViewSample)
+        .post("{}".toRequestBody())
+        .build(),
+    ).execute().close()
+
+    client.newCall(
+      Request.Builder()
+        .url("https://api-next.kemsu.ru/api/storage/private/user-photos/secret-name.jpg")
+        .header("User-Agent", systemWebViewSample)
+        .header("Origin", "https://should-not-leak.example")
+        .get()
+        .build(),
+    ).execute().close()
+
+    if (BuildConfig.DEBUG) {
+      val wireLogs = emitted.filter { line -> !line.startsWith("SESSION ") }
+      assertEquals(2, wireLogs.size)
+      assertTrue(wireLogs[0].contains("POST /api/security/auth/auth"))
+      assertTrue(wireLogs[0].contains("origin=absent"))
+      assertTrue(wireLogs[0].contains("source=system ua=webview"))
+      assertTrue(wireLogs[0].contains("matches=true"))
+      assertTrue(wireLogs[1].contains("GET /api/storage/{photoPath}"))
+      assertTrue(wireLogs[1].contains("origin=present"))
+      assertFalse(wireLogs[1].contains("secret-name.jpg"))
+      assertFalse(wireLogs[1].contains("should-not-leak.example"))
     }
   }
 
@@ -377,6 +442,7 @@ internal class EiosClientIdentityTest {
             listOf(expected),
             request.headers.getAll(HttpHeaders.UserAgent),
           )
+          assertNull(request.headers["Origin"])
           when (path) {
             "/photo" -> respond(
               byteArrayOf(1),
