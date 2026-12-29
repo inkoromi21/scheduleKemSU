@@ -9,7 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +30,6 @@ import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.domain.model.AccountIdentity
-import ru.schedulekemsu.app.domain.model.AuthSessionState
 import ru.schedulekemsu.app.failureFor
 
 /**
@@ -43,24 +41,25 @@ import ru.schedulekemsu.app.failureFor
  */
 internal class AuthViewModel(
   private val authRepository: AuthRepository,
-  private val networkStatus: NetworkStatusProvider,
-  coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-) : ViewModel(coroutineScope) {
-  private enum class OperationKind {
-    LOGIN,
-    RECOVERY,
-  }
-
-  private class ActiveOperation(val kind: OperationKind, val ownerGeneration: Long?) {
+  networkStatus: NetworkStatusProvider,
+  coroutineScope: CoroutineScope? = null,
+) : ViewModel(coroutineScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) {
+  // A null owner denotes a signed-out login, including its initial challenge.
+  private class ActiveOperation(val owner: AccountIdentity?) {
     lateinit var job: Job
+
+    fun matches(account: AccountIdentity?): Boolean =
+      owner == account || owner?.matchesScheduleAccount(account) == true
   }
 
   private val state = MutableStateFlow(
-    AuthUiState(
-      authorization = authRepository.state.value.authorization,
-      account = authRepository.state.value.account,
-      offline = !networkStatus.current().online,
-    ),
+    authRepository.state.value.let { session ->
+      AuthUiState(
+        authorization = session.authorization,
+        account = session.account,
+        offline = !networkStatus.current().online,
+      )
+    },
   )
   val uiState: StateFlow<AuthUiState> = state.asStateFlow()
 
@@ -68,7 +67,7 @@ internal class AuthViewModel(
   private val authSubmissions = Mutex()
   private var activeOperation: ActiveOperation? = null
 
-  // Held transiently in memory only for an active initial 2FA step; never persisted in UiState.
+  // Only the active initial challenge needs this value. Never persist it in UI state.
   @Volatile
   private var pendingPassword: String? = null
 
@@ -76,571 +75,302 @@ internal class AuthViewModel(
   val recoveryNotices: Flow<String> = recoveryNoticeChannel.receiveAsFlow()
 
   init {
-    observeSessionState()
-    observeNetworkStatus()
+    viewModelScope.launch {
+      authRepository.state.collect { handleSessionTransition() }
+    }
+    viewModelScope.launch {
+      networkStatus.connections.collect { connection ->
+        state.update { it.copy(offline = !connection.online) }
+      }
+    }
   }
 
   fun setLogin(login: String) {
-    updateState { current -> current.copy(login = login) }
+    state.update { it.copy(login = login) }
   }
 
   fun login(password: String) {
     val current = state.value
-    val trimmedLogin = current.login.trim()
-    if (authRepository.currentAccount() != null || current.pendingLogin != null ||
-      trimmedLogin.isEmpty() || password.isEmpty()
-    ) {
-      return
-    }
-    launchOperation(OperationKind.LOGIN, ownerGeneration = null) { operation ->
-      val session = authRepository.login(trimmedLogin, password)
-      if (!isCurrentOperation(operation)) {
-        return@launchOperation
-      }
-      if (session == null) {
-        pendingPassword = password
-        updateState { currentState ->
-          currentState.copy(
-            pendingLogin = trimmedLogin,
-            message = null,
-            codeError = null,
-            codeExpired = false,
-          )
+    val login = current.login.trim()
+    if (current.pendingLogin != null || login.isEmpty() || password.isEmpty()) return
+    submit {
+      if (authRepository.login(login, password) == null) {
+        publish {
+          pendingPassword = password
+          it.copy(pendingLogin = login, codeError = null, codeExpired = false)
         }
-      } else {
-        completeLoginUi()
       }
     }
   }
 
   fun confirm(code: String) {
-    val pendingLogin = state.value.pendingLogin ?: return
+    val current = state.value
+    val login = current.pendingLogin ?: return
     val password = pendingPassword ?: return
-    val trimmedCode = code.trim()
-    if (trimmedCode.isEmpty() || state.value.codeExpired) {
-      return
-    }
-    launchCodeOperation(OperationKind.LOGIN, ownerGeneration = null) { operation ->
-      val session = try {
-        authRepository.confirm(pendingLogin, trimmedCode, password)
+    val trimmed = code.trim()
+    if (trimmed.isEmpty() || current.codeExpired) return
+    submit(codeStep = true) {
+      try {
+        authRepository.confirm(login, trimmed, password)
       } catch (error: AuthStorageUnavailable) {
-        if (isCurrentOperation(operation)) {
-          clearPendingLogin()
+        publish {
+          pendingPassword = null
+          it.withoutChallenge()
         }
         throw error
       }
-      if (isCurrentOperation(operation)) {
-        completeLoginUi()
-      }
-      checkNotNull(session)
     }
   }
 
   fun resendCode() {
-    if (authRepository.authorization.value.resendSecondsRemaining > 0L) {
-      return
-    }
-    val pendingLogin = state.value.pendingLogin ?: return
+    if (authRepository.authorization.value.resendSecondsRemaining > 0L) return
+    val login = state.value.pendingLogin ?: return
     val password = pendingPassword ?: return
-    launchCodeOperation(OperationKind.LOGIN, ownerGeneration = null) { operation ->
-      val session = authRepository.login(pendingLogin, password)
-      if (!isCurrentOperation(operation)) {
-        return@launchCodeOperation
-      }
-      if (session != null) {
-        completeLoginUi()
-      } else {
-        updateState { currentState -> currentState.copy(codeExpired = false) }
+    submit(codeStep = true) {
+      if (authRepository.login(login, password) == null) {
+        publish { it.copy(codeExpired = false) }
       }
     }
   }
 
   fun cancelCode() {
-    val hadActiveLogin = cancelOperation(OperationKind.LOGIN)
-    val hadPendingLogin = state.value.pendingLogin != null || pendingPassword != null
-    if (!hadActiveLogin && !hadPendingLogin) {
-      return
-    }
-    clearPendingLogin()
-    launchOperation(OperationKind.LOGIN, ownerGeneration = null) { operation ->
-      authRepository.cancelLogin()
-      if (isCurrentOperation(operation)) {
-        clearPendingLogin()
-      }
-    }
+    submit(cancelLogin = true) { authRepository.cancelLogin() }
   }
 
   fun startRecovery() {
-    val account = authRepository.currentAccount() ?: return
-    val phase = authRepository.authorization.value.phase
-    if (!phase.waitsForUser) {
-      return
-    }
+    handleSessionTransition()
     val current = state.value
-    if (current.recoveryDialogVisible || current.passwordDialogVisible || current.busy) {
-      return
-    }
-    when (phase) {
-      EiosAuthPhase.CODE_REQUIRED -> {
-        updateState { currentState ->
-          currentState.copy(
-            recoveryDialogVisible = true,
-            passwordDialogVisible = false,
+    val owner = current.account ?: return
+    if (current.recoveryDialogVisible || current.passwordDialogVisible || current.busy) return
+    when (current.authorization.phase) {
+      EiosAuthPhase.CODE_REQUIRED, EiosAuthPhase.PASSWORD_REQUIRED -> state.update { form ->
+        val phase = form.authorization.phase
+        if (form.account != owner || form.busy) {
+          form
+        } else {
+          form.copy(
+            recoveryDialogVisible = phase == EiosAuthPhase.CODE_REQUIRED,
+            passwordDialogVisible = phase == EiosAuthPhase.PASSWORD_REQUIRED,
             message = null,
           )
         }
       }
 
-      EiosAuthPhase.PASSWORD_REQUIRED -> openPasswordDialog()
-
-      EiosAuthPhase.RECOVERY_REQUIRED -> startAutomaticRecovery(account.sessionGeneration)
+      EiosAuthPhase.RECOVERY_REQUIRED -> submit(owner, notifyRecovery = true) { sendRecoveryCode() }
 
       else -> Unit
     }
   }
 
   fun confirmRecovery(code: String) {
-    val trimmedCode = code.trim()
-    val ownerGeneration = authRepository.currentAccount()?.sessionGeneration ?: return
-    if (!state.value.recoveryDialogVisible ||
-      state.value.codeExpired ||
-      trimmedCode.isEmpty() ||
-      authRepository.authorization.value.phase != EiosAuthPhase.CODE_REQUIRED
-    ) {
-      return
-    }
-    launchCodeOperation(OperationKind.RECOVERY, ownerGeneration = ownerGeneration) { operation ->
-      authRepository.confirmRecovery(trimmedCode)
-      if (isCurrentForSession(operation)) {
-        completeRecoveryUi()
-      }
+    val trimmed = code.trim()
+    if (trimmed.isEmpty() || state.value.codeExpired) return
+    val owner = recoveryCodeOwner() ?: return
+    submit(owner, codeStep = true) {
+      authRepository.confirmRecovery(trimmed)
+      showRecoveryResult(needsCode = false)
     }
   }
 
   fun requestRecoveryCode() {
-    val authorization = authRepository.authorization.value
-    val ownerGeneration = authRepository.currentAccount()?.sessionGeneration ?: return
-    if (!state.value.recoveryDialogVisible ||
-      authorization.phase != EiosAuthPhase.CODE_REQUIRED ||
-      authorization.resendSecondsRemaining > 0L
-    ) {
-      return
-    }
-    launchCodeOperation(OperationKind.RECOVERY, ownerGeneration = ownerGeneration) { operation ->
-      sendRecoveryCode(operation)
+    val owner = recoveryCodeOwner() ?: return
+    if (authRepository.authorization.value.resendSecondsRemaining > 0L) return
+    submit(owner, codeStep = true) { sendRecoveryCode() }
+  }
+
+  private fun recoveryCodeOwner(): AccountIdentity? {
+    val current = state.value
+    return current.account?.takeIf {
+      current.recoveryDialogVisible &&
+        authRepository.authorization.value.phase == EiosAuthPhase.CODE_REQUIRED
     }
   }
 
   fun submitNewPassword(password: String) {
-    val ownerGeneration = authRepository.currentAccount()?.sessionGeneration ?: return
-    if (password.isEmpty() || !state.value.passwordDialogVisible ||
+    val current = state.value
+    val owner = current.account ?: return
+    if (password.isEmpty() || !current.passwordDialogVisible ||
       authRepository.authorization.value.phase != EiosAuthPhase.PASSWORD_REQUIRED
     ) {
       return
     }
-    launchOperation(OperationKind.RECOVERY, ownerGeneration = ownerGeneration) { operation ->
-      val session = authRepository.replacePassword(password)
-      if (!isCurrentForSession(operation)) {
-        return@launchOperation
-      }
-      if (session == null) {
-        openRecoveryCodeDialog()
-      } else {
-        completeRecoveryUi()
-      }
+    submit(owner) {
+      showRecoveryResult(needsCode = authRepository.replacePassword(password) == null)
     }
   }
 
   fun closeRecoveryDialog() {
-    updateState { current ->
-      if (current.busy) current else current.copy(recoveryDialogVisible = false)
-    }
+    state.update { if (it.busy) it else it.copy(recoveryDialogVisible = false) }
   }
 
   fun closePasswordDialog() {
-    updateState { current ->
-      if (current.busy) current else current.copy(passwordDialogVisible = false, message = null)
-    }
+    state.update { if (it.busy) it else it.copy(passwordDialogVisible = false, message = null) }
   }
 
   override fun onCleared() {
-    cancelAllOperations()
-    pendingPassword = null
+    val job = synchronized(operationLock) {
+      pendingPassword = null
+      state.update { it.withoutChallenge().copy(busy = false) }
+      detachOperation()
+    }
+    job?.cancel()
     super.onCleared()
   }
 
-  private fun observeNetworkStatus() {
-    viewModelScope.launch {
-      networkStatus.connections.collect { connection ->
-        state.update { current -> current.copy(offline = !connection.online) }
-      }
-    }
-  }
+  private fun AuthUiState.withoutChallenge() = copy(
+    pendingLogin = null,
+    message = null,
+    codeError = null,
+    codeExpired = false,
+    recoveryDialogVisible = false,
+    passwordDialogVisible = false,
+  )
 
-  private fun observeSessionState() {
-    viewModelScope.launch {
-      var observedAccount: AccountIdentity? = authRepository.state.value.account
-      authRepository.state.collect { sessionState ->
-        val previousAccount = observedAccount
-        val currentAccount = sessionState.account
-        val phase = sessionState.authorization.phase
-        val accountCleared = previousAccount != null && currentAccount == null
-        val accountSwitched = previousAccount != null &&
-          currentAccount != null &&
-          previousAccount.sessionGeneration != currentAccount.sessionGeneration
-        val externalSignIn = previousAccount == null && currentAccount != null
-        observedAccount = currentAccount
-        handleSessionTransition(
-          sessionState = sessionState,
-          accountCleared = accountCleared,
-          accountSwitched = accountSwitched,
-          externalSignIn = externalSignIn,
-          phase = phase,
-        )
-      }
-    }
-  }
-
-  private fun handleSessionTransition(
-    sessionState: AuthSessionState,
-    accountCleared: Boolean,
-    accountSwitched: Boolean,
-    externalSignIn: Boolean,
-    phase: EiosAuthPhase,
-  ) {
-    val resetAccount = accountCleared || accountSwitched
-    val clearExternalLogin = !resetAccount &&
-      externalSignIn &&
-      !hasActiveOperation(OperationKind.LOGIN)
-    if (resetAccount) {
-      cancelOperation(OperationKind.RECOVERY)
-      pendingPassword = null
-    } else if (clearExternalLogin) {
-      pendingPassword = null
-    }
-    state.update { current ->
-      val synced = current.copy(
-        authorization = sessionState.authorization,
-        account = sessionState.account,
-      )
-      when {
-        resetAccount -> synced.copy(
-          pendingLogin = null,
-          message = null,
-          codeError = null,
-          codeExpired = false,
-          recoveryDialogVisible = false,
-          passwordDialogVisible = false,
-        )
-
-        clearExternalLogin -> synced.copy(
-          login = "",
-          pendingLogin = null,
-          message = null,
-          codeError = null,
-          codeExpired = false,
-          recoveryDialogVisible = synced.recoveryDialogVisible &&
-            phase == EiosAuthPhase.CODE_REQUIRED,
-          passwordDialogVisible = synced.passwordDialogVisible &&
-            phase == EiosAuthPhase.PASSWORD_REQUIRED,
-        )
-
-        else -> synced.copy(
-          recoveryDialogVisible = synced.recoveryDialogVisible &&
-            phase == EiosAuthPhase.CODE_REQUIRED,
-          passwordDialogVisible = synced.passwordDialogVisible &&
-            phase == EiosAuthPhase.PASSWORD_REQUIRED,
-        )
-      }
-    }
-  }
-
-  private fun startAutomaticRecovery(ownerGeneration: Long) {
-    launchOperation(
-      kind = OperationKind.RECOVERY,
-      ownerGeneration = ownerGeneration,
-      emitRecoveryNotice = true,
-    ) { operation ->
-      sendRecoveryCode(operation)
-    }
-  }
-
-  private suspend fun sendRecoveryCode(operation: ActiveOperation) {
-    val session = try {
-      authRepository.requestRecoveryCode()
-    } catch (error: EiosAuthFailure) {
-      if (authRepository.authorization.value.phase != EiosAuthPhase.PASSWORD_REQUIRED) {
-        throw error
-      }
-      if (isCurrentForSession(operation)) {
-        openPasswordDialog()
-      }
-      return
-    }
-    if (!isCurrentForSession(operation)) {
-      return
-    }
-    if (session == null) {
-      openRecoveryCodeDialog()
-    } else {
-      completeRecoveryUi()
-    }
-  }
-
-  private fun launchCodeOperation(
-    kind: OperationKind,
-    ownerGeneration: Long?,
-    action: suspend (ActiveOperation) -> Unit,
-  ) {
-    launchOperation(kind, ownerGeneration) { operation ->
-      updateState { currentState -> currentState.copy(codeError = null) }
-      try {
-        action(operation)
-      } catch (error: EiosAuthFailure) {
-        handleCodeAuthFailure(operation, error)
-      } catch (error: AuthStorageUnavailable) {
-        handleCodeStorageFailure(operation, error)
-      } catch (error: EiosError) {
-        handleCodeEiosFailure(operation, error)
-      }
-    }
-  }
-
-  private fun handleCodeAuthFailure(operation: ActiveOperation, error: EiosAuthFailure) {
-    if (!isCurrentForSession(operation)) {
-      return
-    }
-    val notice = error.authNotice()
-    updateState { currentState ->
-      currentState.copy(
-        codeExpired = currentState.codeExpired || error.problem == EiosAuthProblem.CODE_EXPIRED,
-        codeError = notice,
-      )
-    }
-  }
-
-  private fun handleCodeStorageFailure(operation: ActiveOperation, error: AuthStorageUnavailable) {
-    if (!isCurrentForSession(operation)) {
-      return
-    }
-    if (state.value.pendingLogin != null || state.value.recoveryDialogVisible) {
-      updateState { currentState -> currentState.copy(codeError = error.message) }
-    } else {
-      throw error
-    }
-  }
-
-  private fun handleCodeEiosFailure(operation: ActiveOperation, error: EiosError) {
-    if (error is EiosRecoveryCodeRequired) {
-      throw error
-    }
-    if (!isCurrentForSession(operation)) {
-      return
-    }
-    if (state.value.pendingLogin != null || state.value.recoveryDialogVisible) {
-      updateState { currentState -> currentState.copy(codeError = error.authNotice()) }
-    } else {
-      throw error
-    }
-  }
-
-  private fun launchOperation(
-    kind: OperationKind,
-    ownerGeneration: Long?,
-    emitRecoveryNotice: Boolean = false,
-    action: suspend (ActiveOperation) -> Unit,
-  ) {
-    val operation = ActiveOperation(kind, ownerGeneration)
-    val job = viewModelScope.launch(
-      context = NetworkWork(NetworkPriority.AUTH),
-      start = CoroutineStart.LAZY,
-    ) {
-      var errorMessage: String? = null
-      try {
-        authSubmissions.withLock {
-          coroutineContext.ensureActive()
-          if (!isCurrentForSession(operation)) {
-            return@withLock
-          }
-          action(operation)
+  /** Read the latest atomic snapshot even when a collector resumes after another submission. */
+  private fun handleSessionTransition() {
+    val cancelled = synchronized(operationLock) {
+      val session = authRepository.state.value
+      val previous = state.value.account
+      val changed = previous != session.account &&
+        previous?.matchesScheduleAccount(session.account) != true
+      val job = if (changed && previous != null) detachOperation() else null
+      if (changed) pendingPassword = null
+      state.update { current ->
+        val synced = current.copy(account = session.account, authorization = session.authorization)
+        val phase = session.authorization.phase
+        if (changed) {
+          synced.withoutChallenge().copy(login = "", busy = activeOperation != null)
+        } else {
+          synced.copy(
+            recoveryDialogVisible =
+              current.recoveryDialogVisible && phase == EiosAuthPhase.CODE_REQUIRED,
+            passwordDialogVisible =
+              current.passwordDialogVisible && phase == EiosAuthPhase.PASSWORD_REQUIRED,
+          )
         }
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (_: EiosRecoveryCodeRequired) {
-        // Recovery code flow opens explicitly when required.
-      } catch (error: EiosError) {
-        errorMessage = error.authNotice()
-      } catch (error: AuthStorageUnavailable) {
-        errorMessage = error.message
-      } catch (_: Exception) {
-        errorMessage = "Не удалось прочитать или сохранить данные."
-      } finally {
-        finishOperation(operation, errorMessage, emitRecoveryNotice)
       }
+      job
     }
-    operation.job = job
-    val started = synchronized(operationLock) {
-      if (activeOperation?.job?.isActive == true || state.value.busy) {
-        false
-      } else {
-        activeOperation = operation
-        updateState { currentState -> currentState.copy(busy = true, message = null) }
-        true
+    cancelled?.cancel()
+  }
+
+  private suspend fun ActiveOperation.sendRecoveryCode() {
+    try {
+      showRecoveryResult(needsCode = authRepository.requestRecoveryCode() == null)
+    } catch (error: EiosAuthFailure) {
+      if (authRepository.authorization.value.phase != EiosAuthPhase.PASSWORD_REQUIRED) throw error
+      publish {
+        it.copy(passwordDialogVisible = true, recoveryDialogVisible = false, message = null)
       }
-    }
-    if (started) {
-      job.start()
-    } else {
-      job.cancel()
     }
   }
 
-  private fun finishOperation(
-    operation: ActiveOperation,
-    errorMessage: String?,
-    emitRecoveryNotice: Boolean,
+  private fun ActiveOperation.showRecoveryResult(needsCode: Boolean) {
+    publish { it.withoutChallenge().copy(recoveryDialogVisible = needsCode) }
+  }
+
+  private fun ActiveOperation.current(): Boolean =
+    activeOperation === this && job.isActive && matches(authRepository.currentAccount())
+
+  private inline fun ActiveOperation.publish(change: (AuthUiState) -> AuthUiState) {
+    synchronized(operationLock) {
+      if (current()) state.update(change)
+    }
+  }
+
+  private fun submit(
+    owner: AccountIdentity? = null,
+    codeStep: Boolean = false,
+    notifyRecovery: Boolean = false,
+    cancelLogin: Boolean = false,
+    action: suspend ActiveOperation.() -> Unit,
   ) {
-    val released = synchronized(operationLock) {
-      if (activeOperation === operation) {
-        activeOperation = null
-        true
-      } else {
-        false
+    val operation = ActiveOperation(owner)
+    var previous: Job? = null
+    val job = synchronized(operationLock) {
+      if (owner == null && !cancelLogin && codeStep != (state.value.pendingLogin != null)) return
+      if (!operation.matches(authRepository.currentAccount())) return
+      if (cancelLogin) {
+        if (activeOperation?.owner != null) return
+        if (activeOperation == null && state.value.pendingLogin == null) return
+        previous = activeOperation?.job
+        pendingPassword = null
+      } else if (activeOperation != null) {
+        return
       }
+      val submission = viewModelScope.launch(
+        context = NetworkWork(NetworkPriority.AUTH),
+        start = CoroutineStart.LAZY,
+      ) {
+        operation.execute(codeStep, notifyRecovery, action)
+      }
+      operation.job = submission
+      activeOperation = operation
+      state.update { current ->
+        val form = if (cancelLogin) current.withoutChallenge() else current
+        form.copy(busy = true, message = null, codeError = form.codeError.takeUnless { codeStep })
+      }
+      submission
     }
-    if (!released) {
-      return
+    previous?.cancel()
+    job.invokeOnCompletion { cause ->
+      if (cause != null) finish(operation, null, false)
     }
-    val sessionStillMatches = matchesSessionForResult(operation)
-    val effectiveError = errorMessage.takeIf { sessionStillMatches }
-    updateState { currentState ->
-      currentState.copy(
-        busy = false,
-        message = effectiveError ?: currentState.message,
-      )
-    }
-    if (emitRecoveryNotice && effectiveError != null) {
-      recoveryNoticeChannel.trySend(effectiveError)
+    job.start()
+  }
+
+  private suspend fun ActiveOperation.execute(
+    codeStep: Boolean,
+    notifyRecovery: Boolean,
+    action: suspend ActiveOperation.() -> Unit,
+  ) {
+    var message: String? = null
+    try {
+      authSubmissions.withLock {
+        if (synchronized(operationLock) { current() }) action()
+      }
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: EiosRecoveryCodeRequired) {
+      // Only a user action can open recovery.
+    } catch (error: Exception) {
+      val notice = when (error) {
+        is EiosError -> error.authNotice()
+        is AuthStorageUnavailable -> error.message
+        else -> "Не удалось прочитать или сохранить данные."
+      }
+      if (!codeStep || !publishCodeError(error, notice)) message = notice
+    } finally {
+      handleSessionTransition()
+      finish(this, message, notifyRecovery)
     }
   }
 
-  private fun matchesSessionForResult(operation: ActiveOperation): Boolean {
-    val currentGeneration = authRepository.currentAccount()?.sessionGeneration
-    return when (operation.kind) {
-      OperationKind.LOGIN -> currentGeneration == null
-      OperationKind.RECOVERY -> currentGeneration == operation.ownerGeneration
-    }
-  }
-
-  private fun isCurrentOperation(operation: ActiveOperation): Boolean =
-    synchronized(operationLock) { activeOperation === operation }
-
-  private fun isCurrentForSession(operation: ActiveOperation): Boolean {
-    if (!isCurrentOperation(operation)) {
+  private fun ActiveOperation.publishCodeError(error: Exception, notice: String?): Boolean {
+    if (error !is EiosError && error !is AuthStorageUnavailable) return false
+    val form = state.value
+    if (form.pendingLogin == null && !form.recoveryDialogVisible && error !is EiosAuthFailure) {
       return false
     }
-    return when (operation.kind) {
-      OperationKind.LOGIN -> true
-
-      OperationKind.RECOVERY ->
-        authRepository.currentAccount()?.sessionGeneration == operation.ownerGeneration
-    }
+    val expired = error is EiosAuthFailure && error.problem == EiosAuthProblem.CODE_EXPIRED
+    publish { it.copy(codeError = notice, codeExpired = it.codeExpired || expired) }
+    return true
   }
 
-  private fun hasActiveOperation(kind: OperationKind): Boolean = synchronized(operationLock) {
-    activeOperation?.let { current -> current.kind == kind && current.job.isActive } == true
-  }
-
-  private fun cancelOperation(kind: OperationKind): Boolean {
-    val cancelledJob = synchronized(operationLock) {
-      val current = activeOperation
-      if (current != null && current.kind == kind) {
-        activeOperation = null
-        updateState { currentState -> currentState.copy(busy = false) }
-        current.job
-      } else {
-        null
-      }
-    }
-    cancelledJob?.cancel()
-    return cancelledJob != null
-  }
-
-  private fun cancelAllOperations() {
-    val cancelledJob = synchronized(operationLock) {
-      val current = activeOperation
+  private fun finish(operation: ActiveOperation, message: String?, notifyRecovery: Boolean) {
+    synchronized(operationLock) {
+      if (activeOperation !== operation) return
+      val error = message?.takeIf { operation.current() }
       activeOperation = null
-      updateState { currentState -> currentState.copy(busy = false) }
-      current?.job
-    }
-    cancelledJob?.cancel()
-  }
-
-  private fun openPasswordDialog() {
-    updateState { current ->
-      if (authRepository.authorization.value.phase == EiosAuthPhase.PASSWORD_REQUIRED) {
-        current.copy(passwordDialogVisible = true, recoveryDialogVisible = false, message = null)
-      } else {
-        current
-      }
+      state.update { current -> current.copy(busy = false, message = error ?: current.message) }
+      if (notifyRecovery && error != null) recoveryNoticeChannel.trySend(error)
     }
   }
 
-  private fun openRecoveryCodeDialog() {
-    updateState { current ->
-      current.copy(
-        recoveryDialogVisible = true,
-        passwordDialogVisible = false,
-        codeError = null,
-        codeExpired = false,
-      )
-    }
-  }
-
-  private fun clearPendingLogin() {
-    pendingPassword = null
-    updateState { current ->
-      current.copy(pendingLogin = null, message = null, codeError = null, codeExpired = false)
-    }
-  }
-
-  private fun completeLoginUi() {
-    pendingPassword = null
-    updateState { current ->
-      current.copy(
-        login = "",
-        pendingLogin = null,
-        message = null,
-        codeError = null,
-        codeExpired = false,
-        recoveryDialogVisible = false,
-        passwordDialogVisible = false,
-      )
-    }
-  }
-
-  private fun completeRecoveryUi() {
-    updateState { current ->
-      current.copy(
-        recoveryDialogVisible = false,
-        passwordDialogVisible = false,
-        message = null,
-        codeError = null,
-        codeExpired = false,
-      )
-    }
-  }
-
-  private inline fun updateState(transform: (AuthUiState) -> AuthUiState) {
-    val sessionState = authRepository.state.value
-    state.update { current ->
-      transform(
-        current.copy(
-          authorization = sessionState.authorization,
-          account = sessionState.account,
-        ),
-      )
-    }
+  private fun detachOperation(): Job? {
+    val job = activeOperation?.job
+    activeOperation = null
+    return job
   }
 
   private fun Exception.authNotice(): String = failureFor(

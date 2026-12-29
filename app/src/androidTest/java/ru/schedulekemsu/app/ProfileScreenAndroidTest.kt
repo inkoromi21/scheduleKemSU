@@ -35,8 +35,10 @@ import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.profile.SubgroupViewModel
 import ru.schedulekemsu.app.ui.design.ScheduleAppTheme
 import ru.schedulekemsu.app.ui.profile.ProfileContent
+import ru.schedulekemsu.app.ui.profile.ProfileSubgroupSettings
 
 @RunWith(AndroidJUnit4::class)
 internal class ProfileScreenAndroidTest {
@@ -70,6 +72,9 @@ internal class ProfileScreenAndroidTest {
       val viewModel = ViewModelProvider(store, container.profileViewModelFactory)[
         ProfileViewModel::class.java,
       ]
+      val choices = ViewModelProvider(store, container.subgroupViewModelFactory)[
+        SubgroupViewModel::class.java,
+      ]
       viewModel.onProfileScreenVisible(true)
 
       compose.setContent {
@@ -78,7 +83,12 @@ internal class ProfileScreenAndroidTest {
           ProfileContent(
             state = state,
             onRetry = viewModel::retryProfile,
-            onSelectSubgroup = viewModel::selectSubgroup,
+            subgroups = {
+              val selection by choices.uiState.collectAsStateWithLifecycle()
+              ProfileSubgroupSettings(selection, false, false) { group, id ->
+                choices.selectSubgroup(checkNotNull(selection.account), group, id)
+              }
+            },
           )
         }
       }
@@ -93,9 +103,10 @@ internal class ProfileScreenAndroidTest {
       compose.onNodeWithText("2 подгруппа").performClick()
 
       compose.waitUntil(timeoutMillis = 5_000L) {
-        container.settingsRepository.selectedSubgroups.value[GROUP_ID] == 102
+        container.settingsRepository.selectedSubgroups.value[GROUP_ID] == 102 &&
+          choices.uiState.value.savedSubgroups[GROUP_ID] == 102
       }
-      assertEquals(102, viewModel.uiState.value.savedSubgroups[GROUP_ID])
+      assertEquals(102, choices.uiState.value.savedSubgroups[GROUP_ID])
       compose.onNodeWithText("Выбор подгруппы сохранён.").assertIsDisplayed()
     } finally {
       store.clear()
@@ -136,6 +147,9 @@ internal class ProfileScreenAndroidTest {
       val viewModel = ViewModelProvider(store, container.profileViewModelFactory)[
         ProfileViewModel::class.java,
       ]
+      val choices = ViewModelProvider(store, container.subgroupViewModelFactory)[
+        SubgroupViewModel::class.java,
+      ]
       viewModel.onProfileScreenVisible(true)
 
       compose.setContent {
@@ -144,7 +158,12 @@ internal class ProfileScreenAndroidTest {
           ProfileContent(
             state = state,
             onRetry = viewModel::retryProfile,
-            onSelectSubgroup = viewModel::selectSubgroup,
+            subgroups = {
+              val selection by choices.uiState.collectAsStateWithLifecycle()
+              ProfileSubgroupSettings(selection, false, false) { group, id ->
+                choices.selectSubgroup(checkNotNull(selection.account), group, id)
+              }
+            },
           )
         }
       }

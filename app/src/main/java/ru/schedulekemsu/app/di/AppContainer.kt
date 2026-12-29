@@ -53,6 +53,7 @@ import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.profile.SubgroupViewModel
 import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleViewModel
 import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
@@ -223,20 +224,11 @@ internal class AppContainer internal constructor(
       require(modelClass.isAssignableFrom(AuthViewModel::class.java)) {
         "Unsupported ViewModel class: ${modelClass.name}"
       }
-      val injectedScope = viewModelScopeFactory?.invoke()
-      val viewModel = if (injectedScope != null) {
-        AuthViewModel(
-          authRepository = authRepository,
-          networkStatus = networkStatus,
-          coroutineScope = injectedScope,
-        )
-      } else {
-        AuthViewModel(
-          authRepository = authRepository,
-          networkStatus = networkStatus,
-        )
-      }
-      return viewModel as Model
+      return AuthViewModel(
+        authRepository = authRepository,
+        networkStatus = networkStatus,
+        coroutineScope = viewModelScopeFactory?.invoke(),
+      ) as Model
     }
   }
 
@@ -246,32 +238,31 @@ internal class AppContainer internal constructor(
       require(modelClass.isAssignableFrom(ProfileViewModel::class.java)) {
         "Unsupported ViewModel class: ${modelClass.name}"
       }
-      val injectedScope = viewModelScopeFactory?.invoke()
-      val viewModel = if (injectedScope != null) {
-        ProfileViewModel(
-          studyRepository = studyRepository,
-          profileRepository = profileRepository,
-          authRepository = authRepository,
-          settingsRepository = settingsRepository,
-          scheduleCache = cacheStore.localCache,
-          network = network,
-          networkStatus = networkStatus,
-          accountStorageContextProvider = { accountStorageContext },
-          coroutineScope = injectedScope,
-        )
-      } else {
-        ProfileViewModel(
-          studyRepository = studyRepository,
-          profileRepository = profileRepository,
-          authRepository = authRepository,
-          settingsRepository = settingsRepository,
-          scheduleCache = cacheStore.localCache,
-          network = network,
-          networkStatus = networkStatus,
-          accountStorageContextProvider = { accountStorageContext },
-        )
+      return ProfileViewModel(
+        studyRepository = studyRepository,
+        profileRepository = profileRepository,
+        authRepository = authRepository,
+        network = network,
+        networkStatus = networkStatus,
+        accountStorageContextProvider = { accountStorageContext },
+        coroutineScope = viewModelScopeFactory?.invoke(),
+      ) as Model
+    }
+  }
+
+  val subgroupViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <Model : ViewModel> create(modelClass: Class<Model>): Model {
+      require(modelClass.isAssignableFrom(SubgroupViewModel::class.java)) {
+        "Unsupported ViewModel class: ${modelClass.name}"
       }
-      return viewModel as Model
+      return SubgroupViewModel(
+        authRepository = authRepository,
+        settingsRepository = settingsRepository,
+        ownScheduleRepository = ownScheduleRepository,
+        accountStorageContextProvider = { accountStorageContext },
+        coroutineScope = viewModelScopeFactory?.invoke(),
+      ) as Model
     }
   }
 
@@ -281,28 +272,15 @@ internal class AppContainer internal constructor(
       require(modelClass.isAssignableFrom(SearchViewModel::class.java)) {
         "Unsupported ViewModel class: ${modelClass.name}"
       }
-      val injectedScope = viewModelScopeFactory?.invoke()
-      val viewModel = if (injectedScope != null) {
-        SearchViewModel(
-          directoryRepository = directoryRepository,
-          authRepository = authRepository,
-          network = network,
-          networkStatus = networkStatus,
-          cacheClearState = settingsRepository.cacheClearState,
-          accountStorageContextProvider = { accountStorageContext },
-          coroutineScope = injectedScope,
-        )
-      } else {
-        SearchViewModel(
-          directoryRepository = directoryRepository,
-          authRepository = authRepository,
-          network = network,
-          networkStatus = networkStatus,
-          cacheClearState = settingsRepository.cacheClearState,
-          accountStorageContextProvider = { accountStorageContext },
-        )
-      }
-      return viewModel as Model
+      return SearchViewModel(
+        directoryRepository = directoryRepository,
+        authRepository = authRepository,
+        network = network,
+        networkStatus = networkStatus,
+        cacheClearState = settingsRepository.cacheClearState,
+        accountStorageContextProvider = { accountStorageContext },
+        coroutineScope = viewModelScopeFactory?.invoke(),
+      ) as Model
     }
   }
 

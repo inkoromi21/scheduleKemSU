@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.profile.SubgroupViewModel
 import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
@@ -37,6 +38,10 @@ class MainActivity : ComponentActivity() {
   private val authModel by lazy {
     ViewModelProvider(this, appContainer.authViewModelFactory)[AuthViewModel::class.java]
   }
+  private val subgroupModel by lazy {
+    ViewModelProvider(this, appContainer.subgroupViewModelFactory)[SubgroupViewModel::class.java]
+  }
+
   private val profileModel by lazy {
     ViewModelProvider(this, appContainer.profileViewModelFactory)[ProfileViewModel::class.java]
   }
@@ -93,6 +98,7 @@ class MainActivity : ComponentActivity() {
                 settingsModel,
                 controller,
                 account,
+                subgroups = { subgroupModel },
                 externalFactory = appContainer::externalScheduleViewModelFactory,
                 notices = authModel.recoveryNotices,
                 onNotice = shell::showRecoveryNotice,

@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModelStore
 import io.ktor.utils.io.ByteReadChannel
 import java.io.IOException
 import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.minutes
@@ -15,45 +14,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.AccountType
-import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.FakeNetworkClock
-import ru.schedulekemsu.app.Lesson
-import ru.schedulekemsu.app.LessonAudience
-import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.Response
 import ru.schedulekemsu.app.ScheduleConnection
-import ru.schedulekemsu.app.ScheduleDay
-import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.ScheduleSnapshot
 import ru.schedulekemsu.app.Session
-import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UserProfile
-import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.data.profile.PhotoCodec
 import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.di.AppContainer
-import ru.schedulekemsu.app.kemerovoDay
-import ru.schedulekemsu.app.mondayOf
-import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
-import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
 internal class ProfileViewModelTest : EiosApiTestSupport() {
@@ -259,73 +243,30 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun selectingSubgroupPropagatesToOwnScheduleViewModelWithoutViewModelCoupling() = runBlocking {
-    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val storage = InMemorySettingsStorage()
-    val api = testApi(coordinator = testCoordinator(clock)) { request ->
-      request.reply(404, "{}")
+  fun sameRoleSwitchAndReloginDiscardThePreviousProfile() = runBlocking {
+    val api = testApi(coordinator = testCoordinator(FakeNetworkClock(FIXED_NOW_MILLIS))) {
+      it.reply(404, "{}")
     }
-    val container = createContainer(
-      api = api,
-      clock = clock,
-      settingsStorage = storage,
-      readStoredSession = { studentSession("student-subgroup") },
-    )
+    val container = createContainer(api)
     val store = ViewModelStore()
     try {
-      val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
-        AppSessionViewModel::class.java,
-      ]
-      val scheduleModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
-        OwnScheduleViewModel::class.java,
-      ]
-      val profileModel = ViewModelProvider(store, container.profileViewModelFactory)[
-        ProfileViewModel::class.java,
-      ]
-
-      withTimeout(5_000L) {
-        shell.appState.first { app -> app.ready && app.hasSession }
+      val auth = container.authRepository
+      auth.session = studentSession("a")
+      val model = ViewModelProvider(
+        store,
+        container.profileViewModelFactory
+      )[ProfileViewModel::class.java]
+      for (login in listOf("b", "b")) {
+        val previous = auth.currentAccount()
+        container.profileRepository.saveProfile(UserProfile(AccountType.STUDENT, "Старый профиль"))
+        model.awaitState { it.account == previous && it.profile != null }
+        auth.session = studentSession(login)
+        val next = auth.currentAccount()
+        assertTrue(previous?.sessionGeneration != next?.sessionGeneration)
+        val changed = model.awaitState { it.account == next }
+        assertNull(changed.profile)
+        assertTrue(changed.profileStudies.isNullOrEmpty())
       }
-      val anchorMonday = mondayOf(kemerovoDay(FIXED_NOW_MILLIS))
-      container.cacheStore.seedLocalCache(
-        listOf(personalGroupWithSubgroups(anchorMonday)),
-        LocalAcademicCalendar(null, emptyMap()),
-      )
-      scheduleModel.onScreenStarted()
-
-      val readyProfile = profileModel.awaitState { state ->
-        state.personalSchedules.any { table -> table.choice.id == GROUP_ID }
-      }
-      assertEquals(
-        mapOf(101 to "1 подгруппа", 102 to "2 подгруппа"),
-        readyProfile.personalSchedules.single().subgroupNamesById,
-      )
-
-      // Selecting subgroup 102 via ProfileViewModel updates BOTH ProfileUiState AND ScheduleDisplay!
-      profileModel.selectSubgroup(GROUP_ID, 102)
-      val savedProfile = profileModel.awaitState { state ->
-        state.savedSubgroups[GROUP_ID] == 102 && state.subgroupWrites.isEmpty()
-      }
-      assertEquals("Выбор подгруппы сохранён.", savedProfile.subgroupMessage)
-
-      val reflectedSchedule = withTimeout(5_000L) {
-        scheduleModel.uiState.map { it.schedule }.first { state ->
-          state.savedSubgroups[GROUP_ID] ==
-            102
-        }
-      }
-      assertEquals(102, reflectedSchedule.savedSubgroups[GROUP_ID])
-      assertEquals(mapOf(GROUP_ID to 102), storage.byLogin["student-subgroup"])
-
-      // Resetting back to all lessons (null) clears subgroup across both ViewModels.
-      profileModel.selectSubgroup(GROUP_ID, null)
-      val clearedSchedule = withTimeout(5_000L) {
-        scheduleModel.uiState.map {
-          it.schedule
-        }.first { state -> GROUP_ID !in state.savedSubgroups }
-      }
-      assertNull(clearedSchedule.savedSubgroups[GROUP_ID])
-      assertNull(profileModel.uiState.value.savedSubgroups[GROUP_ID])
     } finally {
       store.clear()
       container.close()
@@ -370,7 +311,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
       val signedOut = viewModel.awaitState { state -> !state.hasSession && !state.profileLoading }
       assertNull(signedOut.profile)
       assertNull(signedOut.profileStudies)
-      assertTrue(signedOut.savedSubgroups.isEmpty())
+      assertTrue(container.settingsRepository.selectedSubgroups.value.isEmpty())
 
       // Switching to account B must never leak account A's profile or subgroups.
       container.authRepository.session = Session(
@@ -383,7 +324,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
       val accountB = viewModel.awaitState { state ->
         state.hasSession && state.accountType == AccountType.TEACHER
       }
-      assertTrue(accountB.savedSubgroups.isEmpty())
+      assertTrue(container.settingsRepository.selectedSubgroups.value.isEmpty())
       assertNull(accountB.profileStudies)
     } finally {
       releaseLoad.complete(Unit)
@@ -460,36 +401,6 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
     accountType = AccountType.STUDENT,
   )
 
-  private fun personalGroupWithSubgroups(anchorMonday: Int): TimeTable {
-    val snapshot = ScheduleSnapshot(
-      id = GROUP_ID,
-      name = "ПИ-251",
-      kind = ScheduleKind.GROUP,
-      week = Week.ODD,
-      body = JsonObject(emptyMap()),
-      savedAt = "2026-12-01T10:00:00.000",
-      personal = true,
-      referenceDay = anchorMonday,
-      referenceWeek = 1,
-      firstDay = anchorMonday,
-      lastDay = anchorMonday + 6,
-      receivedAt = FIXED_NOW_MILLIS,
-    )
-    val lessons = listOf(
-      Lesson(
-        number = 1,
-        time = "08:30–10:00",
-        week = Week.BOTH,
-        subject = "Информатика",
-        audience = LessonAudience.Subgroups(mapOf(101 to "1 подгруппа", 102 to "2 подгруппа")),
-      ),
-    )
-    return TimeTable(
-      snapshot = snapshot,
-      days = listOf(ScheduleDay(name = "Понедельник", lessons = lessons, number = 1)),
-    )
-  }
-
   private fun createContainer(
     api: EiosApi,
     clock: FakeNetworkClock = FakeNetworkClock(FIXED_NOW_MILLIS),
@@ -524,28 +435,6 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
     fun setOnline(online: Boolean) {
       state.value = ScheduleConnection(online = online)
     }
-  }
-
-  private class InMemorySettingsStorage : SettingsStorage {
-    val byLogin = ConcurrentHashMap<String, Map<Int, Int>>()
-
-    override suspend fun selectedSubgroups(login: String): Map<Int, Int> = byLogin[login].orEmpty()
-
-    override suspend fun setSelectedSubgroup(
-      login: String,
-      groupId: Int,
-      subgroupId: Int?,
-    ): Map<Int, Int> {
-      val updated = byLogin[login].orEmpty().let { existing ->
-        if (subgroupId == null) existing - groupId else existing + (groupId to subgroupId)
-      }
-      byLogin[login] = updated
-      return updated
-    }
-
-    override suspend fun cacheUsage(login: String): CacheUsage = CacheUsage(0L, 0L, 0L, 0L)
-
-    override suspend fun clearCachedData(login: String) = Unit
   }
 
   private object ValidPngPhotoCodec : PhotoCodec {

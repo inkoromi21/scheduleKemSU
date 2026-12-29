@@ -89,8 +89,8 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
   )
 
   private suspend fun SearchViewModel.finish() {
-    while (activeRequests().isNotEmpty()) {
-      activeRequests().forEach { job -> job.join() }
+    while (requests.activeRequests().isNotEmpty()) {
+      requests.activeRequests().forEach { job -> job.join() }
       yield()
     }
     awaitUi { state -> state.directoryLoading.isEmpty() }
@@ -113,7 +113,7 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
     }
     try {
       val viewModel = createSearch(vmScope, appContainer)
-      val producer = viewModel.loadDirectory(Catalog.TEACHERS, NetworkPriority.SYNC)!!
+      val producer = viewModel.requests.loadDirectory(Catalog.TEACHERS, NetworkPriority.SYNC)!!
       entered.await()
       val waiting = CompletableDeferred<Unit>()
       val lookup = async(timer) {
@@ -158,7 +158,7 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
     }
     try {
       val viewModel = createSearch(vmScope, appContainer)
-      val job = viewModel.loadDirectory(Catalog.GROUPS)!!
+      val job = viewModel.requests.loadDirectory(Catalog.GROUPS)!!
       blocked.await()
       timer.advanceBy(59_999)
       assertTrue(job.isActive)
@@ -167,13 +167,13 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
       viewModel.finish()
       assertEquals(
         NetworkFailureKind.TIMEOUT,
-        NetworkFailure.classify(viewModel.lastFailure(Catalog.GROUPS)!!).kind,
+        NetworkFailure.classify(viewModel.requests.lastFailure(Catalog.GROUPS)!!).kind,
       )
       assertTrue(
         viewModel.uiState.value.directories.getValue(Catalog.GROUPS)
           .any { entry -> entry.choice.id == 1 },
       )
-      viewModel.loadDirectory(Catalog.GROUPS)!!.join()
+      viewModel.requests.loadDirectory(Catalog.GROUPS)!!.join()
       viewModel.finish()
       assertEquals(1, calls.count { id -> id == 1 })
       assertEquals(2, calls.count { id -> id == 5 })
@@ -181,6 +181,43 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
       assertFalse(appContainer.directoryRepository.loadScheduleDirectory(Catalog.GROUPS))
     } finally {
       vmScope.cancel()
+    }
+  }
+
+  @Test
+  fun manualRetryPromotesExistingWorkAndSharesOneWaiter() = runBlocking {
+    val scope = detachedScope(coroutineContext)
+    val entered = CompletableDeferred<NetworkWork>()
+    val release = CompletableDeferred<Unit>()
+    val calls = AtomicInteger()
+    val graph = container {
+      calls.incrementAndGet()
+      Response(200, """{"teacherList":[]}""")
+    }
+    try {
+      val model = createSearch(scope, graph) { kind ->
+        entered.complete(checkNotNull(kotlinx.coroutines.currentCoroutineContext()[NetworkWork]))
+        release.await()
+        graph.directoryRepository.scheduleDirectory(kind)
+      }
+      val requests = model.requests
+      val producer = checkNotNull(requests.loadDirectory(Catalog.TEACHERS, NetworkPriority.SYNC))
+      val work = withTimeout(5_000L) { entered.await() }
+      assertEquals(NetworkPriority.SYNC, work.priority)
+      model.retry(ScheduleSearchCategory.TEACHERS)
+      assertEquals(NetworkPriority.INTERACTIVE, work.priority)
+      val waiter = checkNotNull(requests.loadDirectory(Catalog.TEACHERS))
+      assertTrue(waiter !== producer)
+      assertSame(waiter, requests.loadDirectory(Catalog.TEACHERS))
+      release.complete(Unit)
+      waiter.join()
+      model.finish()
+      assertEquals(1, calls.get())
+      assertTrue(model.uiState.value.directoryErrors.isEmpty())
+    } finally {
+      release.complete(Unit)
+      scope.cancel()
+      graph.close()
     }
   }
 
@@ -197,9 +234,9 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
     }
     try {
       val viewModel = createSearch(vmScope, appContainer)
-      val producer = viewModel.loadDirectory(Catalog.TEACHERS, NetworkPriority.SYNC)!!
+      val producer = viewModel.requests.loadDirectory(Catalog.TEACHERS, NetworkPriority.SYNC)!!
       entered.await()
-      val waiter = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      val waiter = viewModel.requests.loadDirectory(Catalog.TEACHERS)!!
       yield()
       timer.advanceBy(60_000)
       waiter.join()
@@ -214,9 +251,9 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
       assertEquals(1, calls.get())
       assertEquals(
         NetworkFailureKind.TIMEOUT,
-        NetworkFailure.classify(viewModel.lastFailure(Catalog.TEACHERS)!!).kind,
+        NetworkFailure.classify(viewModel.requests.lastFailure(Catalog.TEACHERS)!!).kind,
       )
-      assertTrue(viewModel.activeRequests().isEmpty())
+      assertTrue(viewModel.requests.activeRequests().isEmpty())
     } finally {
       vmScope.cancel()
     }
@@ -275,12 +312,12 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
       )
       viewModel.openSearch()
       publishing.await()
-      val first = viewModel.activeRequests()
+      val first = viewModel.requests.activeRequests()
       online = true
       repeat(2) { viewModel.refreshVisibleDirectories() }
       assertEquals(1, calls.get())
       if (switchAccount) {
-        viewModel.cancelDirectories()
+        viewModel.requests.cancelIf { true }
         appContainer.authRepository.session =
           Session("other", "next", null, null, accountType = AccountType.STUDENT)
       }
@@ -308,20 +345,20 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
     try {
       val viewModel = createSearch(vmScope, appContainer)
       val catalog = Catalog.TEACHERS
-      viewModel.loadDirectory(catalog)!!.join()
-      viewModel.loadDirectory(catalog, force = true)!!.join()
+      viewModel.requests.loadDirectory(catalog)!!.join()
+      viewModel.requests.loadDirectory(catalog, force = true)!!.join()
       viewModel.finish()
       val warning = viewModel.uiState.value.directoryErrors.getValue(catalog)
       assertEquals("Не удалось получить данные ЭИОС.", warning)
       assertEquals(7, viewModel.uiState.value.directories.getValue(catalog).single().choice.id)
       clock.advanceBy(1.hours)
-      viewModel.loadDirectory(catalog)!!.join()
+      viewModel.requests.loadDirectory(catalog)!!.join()
       viewModel.finish()
       assertEquals(2, calls.get())
       assertEquals(warning, viewModel.uiState.value.directoryErrors[catalog])
       viewModel.retry(ScheduleSearchCategory.TEACHERS)
       viewModel.finish()
-      assertNull(viewModel.lastFailure(catalog))
+      assertNull(viewModel.requests.lastFailure(catalog))
       assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
       assertEquals(3, calls.get())
     } finally {
@@ -348,18 +385,18 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
     }
     try {
       val viewModel = createSearch(vmScope, appContainer)
-      viewModel.loadDirectory(Catalog.GROUPS)!!.join()
+      viewModel.requests.loadDirectory(Catalog.GROUPS)!!.join()
       viewModel.finish()
       val partial = viewModel.uiState.value.directories.getValue(Catalog.GROUPS)
       assertEquals(setOf(1, 3, 4, 5), partial.map { entry -> entry.choice.id }.toSet())
       assertTrue(partial.all { entry -> entry.faculty == "И-${entry.choice.id}" })
-      assertTrue(viewModel.lastFailure(Catalog.GROUPS)?.cause is SerializationException)
+      assertTrue(viewModel.requests.lastFailure(Catalog.GROUPS)?.cause is SerializationException)
       assertTrue(Catalog.GROUPS in viewModel.uiState.value.directoryErrors)
       viewModel.retry(ScheduleSearchCategory.GROUPS)
       viewModel.finish()
       assertEquals(listOf(1, 2, 2, 3, 4, 5), calls.sorted())
       assertEquals(5, viewModel.uiState.value.directories.getValue(Catalog.GROUPS).size)
-      assertNull(viewModel.lastFailure(Catalog.GROUPS))
+      assertNull(viewModel.requests.lastFailure(Catalog.GROUPS))
       assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
       assertFalse(appContainer.directoryRepository.loadScheduleDirectory(Catalog.GROUPS))
     } finally {
@@ -481,7 +518,7 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
     }
     try {
       val viewModel = createSearch(vmScope, appContainer)
-      val job = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      val job = viewModel.requests.loadDirectory(Catalog.TEACHERS)!!
       entered.await()
       appContainer.authRepository.session = null
       yield()
@@ -546,16 +583,16 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
     }
     try {
       val viewModel = createSearch(vmScope, appContainer)
-      val job = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      val job = viewModel.requests.loadDirectory(Catalog.TEACHERS)!!
       entered.await()
       viewModel.updateCategory(ScheduleSearchCategory.GROUPS)
       viewModel.updateCategory(ScheduleSearchCategory.TEACHERS)
       viewModel.closeSearch()
-      assertSame(job, viewModel.loadDirectory(Catalog.TEACHERS))
+      assertSame(job, viewModel.requests.loadDirectory(Catalog.TEACHERS))
       job.cancelAndJoin()
       viewModel.finish()
       assertEquals(1, calls.get())
-      assertTrue(viewModel.activeRequests().isEmpty())
+      assertTrue(viewModel.requests.activeRequests().isEmpty())
       assertTrue(viewModel.uiState.value.directoryLoading.isEmpty())
       assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
     } finally {
@@ -568,10 +605,10 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
     val appContainer = container { error("No request expected") }
     val cancelledScope = CoroutineScope(Job().apply { cancel() })
     val viewModel = createSearch(cancelledScope, appContainer)
-    val job = viewModel.loadDirectory(Catalog.TEACHERS)!!
+    val job = viewModel.requests.loadDirectory(Catalog.TEACHERS)!!
     job.join()
     assertTrue(job.isCancelled)
-    assertTrue(viewModel.activeRequests().isEmpty())
+    assertTrue(viewModel.requests.activeRequests().isEmpty())
     assertTrue(viewModel.uiState.value.directoryLoading.isEmpty())
   }
 
@@ -590,13 +627,15 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
     }
     try {
       val viewModel = createSearch(vmScope, appContainer)
-      val old = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      val old = viewModel.requests.loadDirectory(Catalog.TEACHERS)!!
       entered.await()
-      viewModel.cancelDirectories()
+      viewModel.awaitUi { Catalog.TEACHERS in it.directoryLoading }
+      viewModel.requests.cancelIf { true }
+      viewModel.awaitUi { it.directoryLoading.isEmpty() }
       appContainer.authRepository.session =
         Session("second", "next", null, null, accountType = AccountType.STUDENT)
       yield()
-      val replacement = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      val replacement = viewModel.requests.loadDirectory(Catalog.TEACHERS)!!
       release.complete(Unit)
       old.join()
       replacement.join()

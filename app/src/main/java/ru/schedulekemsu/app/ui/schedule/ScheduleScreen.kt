@@ -50,14 +50,11 @@ import androidx.compose.ui.unit.dp
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
-import ru.schedulekemsu.app.presentation.profile.ProfileUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
-import ru.schedulekemsu.app.presentation.settings.SettingsUiState
 import ru.schedulekemsu.app.ui.design.KemsuBottomBar
 import ru.schedulekemsu.app.ui.design.KemsuBottomTab
 import ru.schedulekemsu.app.ui.design.KemsuButton
@@ -72,8 +69,6 @@ import ru.schedulekemsu.app.ui.design.KemsuTopBar
 import ru.schedulekemsu.app.ui.design.LocalKemsuColors
 import ru.schedulekemsu.app.ui.design.ScheduleAgendaSkeleton
 import ru.schedulekemsu.app.ui.design.rememberLoadingReveal
-import ru.schedulekemsu.app.ui.profile.ProfileContent
-import ru.schedulekemsu.app.ui.profile.ProfileSettingsContent
 import ru.schedulekemsu.app.withSpacedInitials
 
 internal data class ScheduleScreenActions(
@@ -193,55 +188,6 @@ internal fun ScheduleDestinationScreen(
     onManualRefresh = { actions.onRefreshVisibleSchedule(selectedDay, false) },
     isActive = isActive,
   )
-}
-
-@Composable
-internal fun ProfilePage(
-  sessionBusy: Boolean,
-  logoutPending: Boolean,
-  personalSyncActive: Boolean,
-  profileState: ProfileUiState,
-  settingsState: SettingsUiState,
-  groupsDirectoryLoading: Boolean,
-  settings: Boolean,
-  onRetryProfile: () -> Unit,
-  onSelectSubgroup: (Int, Int?) -> Unit,
-  onSelectTheme: (AppThemeMode) -> Unit,
-  onLogout: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  LazyColumn(
-    modifier.fillMaxSize(),
-    state = rememberLazyListState(),
-    contentPadding = PaddingValues(
-      start = KemsuDimensions.ScreenInset,
-      end = KemsuDimensions.ScreenInset,
-      top = KemsuDimensions.ProfileTop,
-      bottom = KemsuDimensions.ContentInset,
-    ),
-  ) {
-    item(key = if (settings) "profile-settings" else "profile") {
-      if (settings) {
-        ProfileSettingsContent(
-          state = settingsState,
-          onSelectTheme = onSelectTheme,
-          onLogout = onLogout,
-          sessionBusy = sessionBusy,
-          logoutPending = logoutPending,
-        )
-      } else {
-        ProfileContent(
-          state = profileState,
-          onRetry = onRetryProfile,
-          onSelectSubgroup = onSelectSubgroup,
-          cacheClearing = settingsState.cacheClearing,
-          logoutPending = logoutPending,
-          personalSyncActive = personalSyncActive,
-          groupsDirectoryLoading = groupsDirectoryLoading,
-        )
-      }
-    }
-  }
 }
 
 @Composable

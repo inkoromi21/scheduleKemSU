@@ -1,6 +1,8 @@
 package ru.schedulekemsu.app.data.schedule.own
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheFreshness
@@ -39,6 +41,15 @@ internal class OwnScheduleRepository(
   private val tableLoader: ScheduleTableLoader,
   private val semesterSynchronizer: SemesterSynchronizer,
 ) {
+  /** A cold projection over the restored cache. No storage read or refresh. */
+  fun personalGroups(account: AccountIdentity) = cacheStore.localCache.map { cache ->
+    if (cache.owner?.matchesScheduleAccount(account) == true) {
+      cache.schedules.filter { it.snapshot.personal && it.choice.kind == ScheduleKind.GROUP }
+    } else {
+      emptyList()
+    }
+  }.distinctUntilChanged()
+
   private val freshness = CacheFreshness(policy)
 
   private val supportsPerWeekDownload: Boolean

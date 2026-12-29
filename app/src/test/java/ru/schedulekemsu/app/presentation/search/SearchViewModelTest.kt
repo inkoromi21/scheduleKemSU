@@ -10,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -178,7 +179,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
           state.query == "пи 251" && state.category == ScheduleSearchCategory.GROUPS
         }
         assertFalse(recreated.uiState.value.visible)
-        assertTrue(recreated.activeRequests().isEmpty())
+        assertTrue(recreated.requests.activeRequests().isEmpty())
       } finally {
         recreatedStore.clear()
       }
@@ -232,7 +233,21 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
       ]
       viewModel.openSearch()
 
-      val failed = viewModel.awaitState { state ->
+      suspend fun SearchViewModel.awaitStage(
+        stage: String,
+        predicate: (SearchUiState) -> Boolean,
+      ): SearchUiState = try {
+        awaitState(predicate)
+      } catch (timeout: TimeoutCancellationException) {
+        val state = uiState.value
+        val details = "$stage calls=${teacherCalls.get()} offline=${state.offline} " +
+          "loading=${state.directoryLoading} errors=${state.directoryErrors.keys} " +
+          "ready=${state.resultsReady} jobs=${requests.activeRequests().size}"
+        timeout.addSuppressed(AssertionError(details))
+        throw timeout
+      }
+
+      val failed = viewModel.awaitStage("initial failure") { state ->
         state.directoryLoading.isEmpty() && Catalog.TEACHERS in state.directoryErrors
       }
       assertTrue(failed.error != null)
@@ -240,7 +255,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
 
       clock.advanceBy(2.minutes)
       viewModel.retry(ScheduleSearchCategory.TEACHERS)
-      val recovered = viewModel.awaitState { state ->
+      val recovered = viewModel.awaitStage("manual retry") { state ->
         state.directoryLoading.isEmpty() &&
           state.directoryErrors.isEmpty() &&
           state.resultsReady &&
@@ -258,7 +273,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
           SearchViewModel::class.java,
         ]
         offlineVm.openSearch()
-        val offlineState = offlineVm.awaitState { state ->
+        val offlineState = offlineVm.awaitStage("offline cache") { state ->
           state.offline &&
             state.directoryLoading.isEmpty() &&
             state.resultsReady &&
@@ -271,7 +286,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         // Reconnect after TTL expires triggers automatic refresh while visible.
         clock.advanceBy(25.hours)
         networkStatus.online = true
-        offlineVm.awaitState { state ->
+        offlineVm.awaitStage("TTL reconnect") { state ->
           !state.offline && state.directoryLoading.isEmpty() && teacherCalls.get() == 3
         }
       } finally {
@@ -310,7 +325,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
       ]
       viewModel.openSearch()
       entered.await()
-      val teacherJob = viewModel.loadDirectory(Catalog.TEACHERS)!!
+      val teacherJob = viewModel.requests.loadDirectory(Catalog.TEACHERS)!!
       // Repeated opens and category switches reuse the single in-flight request.
       viewModel.updateCategory(ScheduleSearchCategory.GROUPS)
       viewModel.updateCategory(ScheduleSearchCategory.TEACHERS)
@@ -320,7 +335,52 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
       store.clear()
       teacherJob.join()
       assertTrue(teacherJob.isCancelled)
-      assertTrue(viewModel.activeRequests().isEmpty())
+      assertTrue(viewModel.requests.activeRequests().isEmpty())
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
+  @Test
+  fun sameRoleSwitchAndReloginCancelOldRequestsAndResetFilters() = runBlocking {
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val started = kotlinx.coroutines.channels.Channel<Unit>(capacity = 1)
+    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+      if (request.url.encodedPath.endsWith("/teacherList")) {
+        started.send(Unit)
+        awaitCancellation()
+      }
+      request.reply(200, """{"result":[]}""")
+    }
+    val container = createContainer(api, clock)
+    val store = ViewModelStore()
+    try {
+      val auth = container.authRepository
+      auth.session = studentSession("a")
+      val model = ViewModelProvider(
+        store,
+        container.searchViewModelFactory
+      )[SearchViewModel::class.java]
+      for (login in listOf("b", "b")) {
+        model.openSearch()
+        model.updateQuery("previous")
+        model.updateCategory(ScheduleSearchCategory.GROUPS)
+        withTimeout(5_000L) { started.receive() }
+        val job = checkNotNull(model.requests.loadDirectory(Catalog.TEACHERS))
+        model.awaitState { it.visible && it.query == "previous" }
+        val owner = checkNotNull(auth.currentAccount())
+        auth.session = studentSession(login)
+        assertFalse(owner.matchesScheduleAccount(auth.currentAccount()))
+        withTimeout(5_000L) { job.join() }
+        assertTrue(job.isCancelled)
+        val state = model.awaitState { !it.visible && it.query.isEmpty() }
+        assertEquals(ScheduleSearchCategory.TEACHERS, state.category)
+        assertTrue(state.directories.isEmpty())
+        assertTrue(state.directoryErrors.isEmpty())
+        assertTrue(state.directoryLoading.isEmpty())
+        assertTrue(state.results.isEmpty())
+      }
     } finally {
       store.clear()
       container.close()

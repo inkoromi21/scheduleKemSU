@@ -47,6 +47,7 @@ import ru.schedulekemsu.app.ProfileStudy
 import ru.schedulekemsu.app.decodeProfileBitmap
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.profile.ProfileUiState
+import ru.schedulekemsu.app.presentation.profile.SubgroupUiState
 import ru.schedulekemsu.app.presentation.settings.SettingsUiState
 import ru.schedulekemsu.app.subgroupLabel
 import ru.schedulekemsu.app.ui.design.KemsuButton
@@ -247,7 +248,7 @@ private fun rememberProfilePhoto(photo: String?): ImageBitmap? {
 internal fun ProfileContent(
   state: ProfileUiState,
   onRetry: () -> Unit,
-  onSelectSubgroup: (Int, Int?) -> Unit,
+  subgroups: @Composable () -> Unit,
   cacheClearing: Boolean = false,
   logoutPending: Boolean = false,
   personalSyncActive: Boolean = false,
@@ -291,12 +292,7 @@ internal fun ProfileContent(
       )
       if (state.accountType == AccountType.STUDENT) {
         ProfileDivider()
-        ProfileSubgroupSettings(
-          state = state,
-          cacheClearing = cacheClearing,
-          logoutPending = logoutPending,
-          onSelectSubgroup = onSelectSubgroup,
-        )
+        subgroups()
       }
       if (display.waitingForFields) {
         ProfileFieldsSkeletonSection(display)
@@ -477,40 +473,48 @@ private fun ProfileField(label: String, value: String?) {
 }
 
 @Composable
-private fun ProfileSubgroupSettings(
-  state: ProfileUiState,
+internal fun ProfileSubgroupSettings(
+  state: SubgroupUiState,
   cacheClearing: Boolean,
   logoutPending: Boolean,
   onSelectSubgroup: (Int, Int?) -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileChoiceGap)) {
-        ProfileHeading("Моя подгруппа")
-        val groups = state.personalSchedules
-        if (groups.isEmpty()) {
-            ProfileNote("Данные своей группы ещё не загружены. Выбор появится после загрузки личного расписания.")
-        }
-        for (group in groups) {
-            val groupId = group.choice.id
-            val names = group.subgroupNamesById
-            val selected = state.savedSubgroups[groupId]
-            val saving = groupId in state.subgroupWrites
-            key(groupId) {
-                KemsuChoiceMenu(
-                    label = group.choice.name,
-                    value = selected,
-                    options = listOf<Int?>(null) + names.keys.sorted(),
-                    optionLabel = { id -> id?.let { subgroupLabel(it, names[it]) } ?: "Все занятия группы" },
-          enabled = !cacheClearing && !logoutPending && !saving,
-                    highlighted = selected != null
-        ) { id -> onSelectSubgroup(groupId, id) }
-                if (names.isEmpty()) ProfileNote("В загруженных данных группы нет сведений о подгруппах.")
-                if (selected != null && selected !in names) {
-                    ProfileNote("Сохранённая подгруппа отсутствует в текущих данных. Можно выбрать другую или показать все занятия.")
-                }
-            }
-        }
-        state.subgroupMessage?.let { ProfileNote(it, announce = true) }
+  Column(
+    Modifier.fillMaxWidth(),
+    verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileChoiceGap),
+  ) {
+    ProfileHeading("Моя подгруппа")
+    if (state.groups.isEmpty()) {
+      ProfileNote(
+        "Данные своей группы ещё не загружены. Выбор появится после загрузки личного расписания.",
+      )
     }
+    for (group in state.groups) {
+      val selected = state.savedSubgroups[group.id]
+      val saving = group.id in state.subgroupWrites
+      key(group.id) {
+        KemsuChoiceMenu(
+          label = group.name,
+          value = selected,
+          options = group.options,
+          optionLabel = { id ->
+            id?.let { subgroupLabel(it, group.names[it]) } ?: "Все занятия группы"
+          },
+          enabled = !cacheClearing && !logoutPending && !saving,
+          highlighted = selected != null,
+        ) { id -> onSelectSubgroup(group.id, id) }
+        if (group.names.isEmpty()) {
+          ProfileNote("В загруженных данных группы нет сведений о подгруппах.")
+        }
+        if (selected != null && selected !in group.names) {
+          ProfileNote(
+            "Сохранённая подгруппа отсутствует в текущих данных. Можно выбрать другую или показать все занятия.",
+          )
+        }
+      }
+    }
+    state.subgroupMessage?.let { ProfileNote(it, announce = true) }
+  }
 }
 
 @Composable

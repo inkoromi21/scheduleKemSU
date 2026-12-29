@@ -751,7 +751,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
       assertTrue(fixture.requests.isEmpty())
 
       viewModel.openSearch()
-      viewModel.activeRequests().forEach { it.join() }
+      viewModel.requests.activeRequests().forEach { it.join() }
       kotlinx.coroutines.withTimeout(5_000L) {
         viewModel.uiState.first { state ->
           state.directoryLoading.isEmpty() &&
@@ -776,7 +776,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
 
       viewModel.closeSearch()
       viewModel.openSearch()
-      viewModel.activeRequests().forEach { it.join() }
+      viewModel.requests.activeRequests().forEach { it.join() }
       assertEquals(3, fixture.requests.size)
     } finally {
       vmScope.cancel()
@@ -1140,7 +1140,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
       viewModel.openSearch()
       viewModel.updateQuery("ПИ-251")
       viewModel.updateCategory(ScheduleSearchCategory.GROUPS)
-      viewModel.activeRequests().forEach { it.join() }
+      viewModel.requests.activeRequests().forEach { it.join() }
 
       viewModel.closeSearch()
       val selected = ScheduleDisplay(hasSession = true).copy(
@@ -1149,7 +1149,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
       val profile = selected.withNavigationSection(ScheduleSection.PROFILE)
       val returned = profile.withNavigationSection(ScheduleSection.OWN)
       viewModel.openSearch()
-      viewModel.activeRequests().forEach { it.join() }
+      viewModel.requests.activeRequests().forEach { it.join() }
       kotlinx.coroutines.withTimeout(5_000L) {
         viewModel.uiState.first { state ->
           state.visible &&

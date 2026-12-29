@@ -31,52 +31,34 @@ import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.ProfileCache
 import ru.schedulekemsu.app.ProfileDiagnostics
 import ru.schedulekemsu.app.ProfileRequest
-import ru.schedulekemsu.app.ProfileStudy
-import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.cache.LocalScheduleCache
-import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.failureFor
-import ru.schedulekemsu.app.matchesTeacher
 
 /**
  * Owns user profile loading, progressive updates, own study metadata, offline profile fallback,
- * retry handling, and student subgroup selection without depending on other ViewModels.
+ * and retry handling without depending on other ViewModels.
  */
 internal class ProfileViewModel(
   private val studyRepository: StudyRepository,
   private val profileRepository: ProfileRepository,
   private val authRepository: AuthRepository,
-  private val settingsRepository: SettingsRepository,
-  private val scheduleCache: StateFlow<LocalScheduleCache>,
   private val network: NetworkCoordinator,
-  private val networkStatus: NetworkStatusProvider,
+  networkStatus: NetworkStatusProvider,
   private val accountStorageContextProvider: () -> CoroutineContext = { EmptyCoroutineContext },
-  coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-) : ViewModel(coroutineScope) {
+  coroutineScope: CoroutineScope? = null,
+) : ViewModel(coroutineScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) {
   private class ActiveProfileRequest(val job: Job, val work: NetworkWork)
 
-  private data class LocalProfileUiState(
-    val profile: UserProfile? = null,
-    val profileStudies: List<ProfileStudy>? = null,
-    val profileStudiesLoading: Boolean = false,
-    val profileLoading: Boolean = false,
-    val profileCacheReading: Boolean = false,
-    val pendingProfileParts: Set<ProfileRequest> = emptySet(),
-    val profileMessage: String? = null,
-    val profileRetryable: Boolean = false,
-    val subgroupWrites: Set<Int> = emptySet(),
-    val subgroupMessage: String? = null,
-  )
-
   private val localState = MutableStateFlow(
-    LocalProfileUiState(profile = profileRepository.cachedProfile()),
+    ProfileUiState(
+      account = authRepository.currentAccount(),
+      profile = profileRepository.cachedProfile()
+    ),
   )
   private val connections = networkStatus.connections
     .stateIn(viewModelScope, SharingStarted.Eagerly, networkStatus.current())
@@ -84,7 +66,6 @@ internal class ProfileViewModel(
   private val requestLock = Any()
   private var activeRequest: ActiveProfileRequest? = null
   private var applyImmediately = false
-  private val subgroupWriteJobs = mutableMapOf<Int, Job>()
 
   @Volatile
   private var screenStarted = false
@@ -96,33 +77,17 @@ internal class ProfileViewModel(
     localState,
     authRepository.state,
     connections,
-    scheduleCache,
-    settingsRepository.selectedSubgroups,
-  ) { local, sessionState, connection, scheduleCache, savedSubgroups ->
-    val account = sessionState.account
-    val personalSchedules = filterPersonalSchedules(scheduleCache.schedules, account)
-    ProfileUiState(
-      hasSession = account != null,
-      accountType = account?.role,
-      authorization = sessionState.authorization,
-      offline = !connection.online,
-      profile = local.profile?.takeIf { cached -> account != null && cached.role == account.role },
-      profileStudies = if (account?.role == AccountType.STUDENT) local.profileStudies else null,
-      profileStudiesLoading = account?.role == AccountType.STUDENT && local.profileStudiesLoading,
-      profileLoading = local.profileLoading,
-      profileCacheReading = local.profileCacheReading,
-      pendingProfileParts = local.pendingProfileParts,
-      profileMessage = local.profileMessage,
-      profileRetryable = local.profileRetryable,
-      personalSchedules = personalSchedules,
-      savedSubgroups = if (account != null) savedSubgroups else emptyMap(),
-      subgroupWrites = local.subgroupWrites,
-      subgroupMessage = local.subgroupMessage,
-    )
+  ) { local, session, connection ->
+    val owned =
+      local.takeIf { it.account == session.account } ?: ProfileUiState(account = session.account)
+    owned.copy(authorization = session.authorization, offline = !connection.online)
   }.stateIn(
     scope = viewModelScope,
     started = SharingStarted.Eagerly,
-    initialValue = buildInitialState(),
+    initialValue = localState.value.copy(
+      authorization = authRepository.state.value.authorization,
+      offline = !connections.value.online,
+    ),
   )
 
   init {
@@ -156,14 +121,13 @@ internal class ProfileViewModel(
 
   fun refreshProfile(immediate: Boolean = false, userRequested: Boolean = false) {
     val account = authRepository.currentAccount() ?: return
-    if (localState.value.profile != null && localState.value.profile?.role != account.role) {
-      localState.update { current -> current.copy(profile = null, profileStudies = null) }
-    }
+    if (localState.value.account != account) return
     if (promoteExistingRequest(immediate, userRequested)) {
       return
     }
     if (authRepository.authorization.value.phase.waitsForUser) {
       localState.update { current ->
+        if (current.account != account) return@update current
         current.copy(
           profileMessage = AUTH_REQUIRED_MESSAGE,
           profileRetryable = false,
@@ -178,85 +142,27 @@ internal class ProfileViewModel(
     startProfileRequest(account, immediate, userRequested)
   }
 
-  fun selectSubgroup(groupId: Int, subgroupId: Int?) {
-    val account = authRepository.currentAccount() ?: return
-    if (account.role != AccountType.STUDENT) {
-      return
-    }
-    val personal = filterPersonalSchedules(scheduleCache.value.schedules, account)
-    val group = personal.singleOrNull { table -> table.choice.id == groupId } ?: return
-    if (subgroupId != null && subgroupId !in group.subgroupNamesById) {
-      return
-    }
-    val job = createSubgroupWriteJob(account, groupId, subgroupId)
-    synchronized(requestLock) {
-      if (groupId in subgroupWriteJobs) {
-        job.cancel()
-        return
-      }
-      subgroupWriteJobs[groupId] = job
-    }
-    job.start()
-  }
-
   override fun onCleared() {
-    cancelAllOperations()
+    cancelProfileRequest()
     super.onCleared()
-  }
-
-  private fun buildInitialState(): ProfileUiState {
-    val sessionState = authRepository.state.value
-    val account = sessionState.account
-    return ProfileUiState(
-      hasSession = account != null,
-      accountType = account?.role,
-      authorization = sessionState.authorization,
-      offline = !connections.value.online,
-      profile = localState.value.profile?.takeIf { cached ->
-        account != null && cached.role == account.role
-      },
-      personalSchedules = filterPersonalSchedules(
-        scheduleCache.value.schedules,
-        account,
-      ),
-      savedSubgroups = if (account != null) {
-        settingsRepository.selectedSubgroups.value
-      } else {
-        emptyMap()
-      },
-    )
   }
 
   private fun observeSessionState() {
     viewModelScope.launch {
-      var observedAccount = authRepository.state.value.account
       var wasWaiting = authRepository.state.value.authorization.phase.waitsForUser
       authRepository.state.collect { sessionState ->
-        val previousAccount = observedAccount
         val account = sessionState.account
         val waitsForUser = sessionState.authorization.phase.waitsForUser
-        val generationChanged = account?.sessionGeneration != previousAccount?.sessionGeneration
-        val roleResolved = previousAccount != null &&
-          account != null &&
-          previousAccount.sessionGeneration == account.sessionGeneration &&
-          previousAccount.role != account.role
-        observedAccount = account
-        if (account == null) {
-          wasWaiting = waitsForUser
-          cancelAllOperations()
-          localState.value = LocalProfileUiState()
-          return@collect
-        }
-        if (generationChanged || roleResolved) {
-          cancelAllOperations()
-          localState.value = LocalProfileUiState(profile = profileRepository.cachedProfile())
-          wasWaiting = waitsForUser
-          if (profileScreenVisible) {
+        if (localState.value.account != account) {
+          cancelProfileRequest()
+          localState.value =
+            ProfileUiState(account = account, profile = profileRepository.cachedProfile())
+          if (profileScreenVisible && account != null) {
             refreshProfile(immediate = true)
           }
-          return@collect
-        }
-        if (wasWaiting && !waitsForUser && profileScreenVisible && connections.value.online) {
+        } else if (wasWaiting && !waitsForUser && profileScreenVisible &&
+          connections.value.online
+        ) {
           refreshProfile(immediate = true)
         }
         wasWaiting = waitsForUser
@@ -266,30 +172,20 @@ internal class ProfileViewModel(
 
   private fun observeProfileRepositoryCache() {
     viewModelScope.launch {
-      var hadCachedData = profileRepository.state.value.sessionGeneration != null
+      var previousGeneration = profileRepository.state.value.sessionGeneration
       profileRepository.state.collect { snapshot ->
         val account = authRepository.currentAccount()
-        val clearedExternally = hadCachedData &&
+        val clearedExternally = previousGeneration != null &&
+          previousGeneration == account?.sessionGeneration &&
           snapshot.sessionGeneration == null &&
           snapshot.profile == null
-        hadCachedData = snapshot.sessionGeneration != null || snapshot.profile != null
+        previousGeneration = snapshot.sessionGeneration
         if (account == null) {
           return@collect
         }
         if (clearedExternally) {
           cancelProfileRequest()
-          localState.update { current ->
-            current.copy(
-              profile = null,
-              profileStudies = null,
-              profileStudiesLoading = false,
-              profileLoading = false,
-              profileCacheReading = false,
-              pendingProfileParts = emptySet(),
-              profileMessage = null,
-              profileRetryable = false,
-            )
-          }
+          localState.update { if (it.account == account) ProfileUiState(account = account) else it }
           return@collect
         }
         val matchingProfile = snapshot.profile?.takeIf { cached ->
@@ -298,7 +194,13 @@ internal class ProfileViewModel(
             cached.role == account.role
         }
         if (matchingProfile != null && (localState.value.profile == null || !screenStarted)) {
-          localState.update { current -> current.copy(profile = matchingProfile) }
+          localState.update { current ->
+            if (current.account == account && isSameAccount(account)) {
+              current.copy(profile = matchingProfile)
+            } else {
+              current
+            }
+          }
         }
       }
     }
@@ -306,7 +208,7 @@ internal class ProfileViewModel(
 
   private fun observeProfileStudies() {
     viewModelScope.launch {
-      val studentAccounts = authRepository.state
+      val studentAccounts = localState
         .map { sessionState ->
           sessionState.account?.takeIf { account -> account.role == AccountType.STUDENT }
         }
@@ -317,7 +219,13 @@ internal class ProfileViewModel(
           if (account == null || !isSameAccount(account)) {
             return@collectLatest
           }
-          localState.update { current -> current.copy(profileStudiesLoading = true) }
+          localState.update { current ->
+            if (current.account == account && isSameAccount(account)) {
+              current.copy(profileStudiesLoading = true)
+            } else {
+              current
+            }
+          }
           val studies = try {
             studyRepository.readProfileStudies(account.login)
           } catch (cancelled: CancellationException) {
@@ -330,7 +238,7 @@ internal class ProfileViewModel(
             null
           }
           localState.update { current ->
-            if (!isSameAccount(account)) {
+            if (current.account != account || !isSameAccount(account)) {
               current
             } else {
               current.copy(
@@ -362,7 +270,13 @@ internal class ProfileViewModel(
     if (cached.role != account.role) {
       return
     }
-    localState.update { current -> current.copy(profile = cached) }
+    localState.update { current ->
+      if (current.account == account && isSameAccount(account)) {
+        current.copy(profile = cached)
+      } else {
+        current
+      }
+    }
   }
 
   private fun promoteExistingRequest(immediate: Boolean, userRequested: Boolean): Boolean {
@@ -402,7 +316,7 @@ internal class ProfileViewModel(
       )
     }
     synchronized(requestLock) {
-      if (activeRequest != null) {
+      if (activeRequest != null || !isSameAccount(account)) {
         job.cancel()
         return
       }
@@ -456,6 +370,7 @@ internal class ProfileViewModel(
       )
       if (stillCurrent()) {
         localState.update { current ->
+          if (!stillCurrent()) return@update current
           current.copy(profileMessage = null, profileRetryable = false)
         }
       }
@@ -467,6 +382,7 @@ internal class ProfileViewModel(
     } finally {
       if (stillCurrent()) {
         localState.update { current ->
+          if (!stillCurrent()) return@update current
           current.copy(
             profileLoading = false,
             profileCacheReading = false,
@@ -484,62 +400,28 @@ internal class ProfileViewModel(
     localProfile: ProfileCache?,
     userRequested: Boolean,
   ): Boolean {
-    if (!connections.value.online) {
-      ProfileDiagnostics.log("profile", "offline_skip")
-      val hasLocalProfile = cachedProfile != null || localProfile?.hasLocalData == true
-      val message = if (hasLocalProfile) {
-        "Нет интернета. Показаны сохранённые данные."
-      } else {
-        "Профиль ещё не загружен. Подключитесь к интернету."
+    val offline = !connections.value.online
+    val waiting = authRepository.authorization.value.phase.waitsForUser
+    val fresh = !userRequested && cachedProfile != null && localProfile?.isFresh == true
+    if (!offline && !waiting && !fresh) return false
+    val hasLocalProfile = cachedProfile != null || localProfile?.hasLocalData == true
+    localState.update { current ->
+      if (!stillCurrent()) return@update current
+      val message = when {
+        offline && hasLocalProfile -> "Нет интернета. Показаны сохранённые данные."
+        offline -> "Профиль ещё не загружен. Подключитесь к интернету."
+        waiting -> AUTH_REQUIRED_MESSAGE
+        else -> current.profileMessage.takeIf { current.profileRetryable }
       }
-      localState.update { current ->
-        if (!stillCurrent()) {
-          current
-        } else {
-          current.copy(
-            profile = cachedProfile,
-            profileLoading = false,
-            profileCacheReading = false,
-            profileMessage = message,
-            profileRetryable = !hasLocalProfile,
-          )
-        }
-      }
-      return true
+      current.copy(
+        profile = cachedProfile,
+        profileLoading = false,
+        profileCacheReading = false,
+        profileMessage = message,
+        profileRetryable = if (offline) !hasLocalProfile else !waiting && current.profileRetryable,
+      )
     }
-    if (authRepository.authorization.value.phase.waitsForUser) {
-      localState.update { current ->
-        if (!stillCurrent()) {
-          current
-        } else {
-          current.copy(
-            profile = cachedProfile,
-            profileLoading = false,
-            profileCacheReading = false,
-            profileMessage = AUTH_REQUIRED_MESSAGE,
-            profileRetryable = false,
-          )
-        }
-      }
-      return true
-    }
-    if (!userRequested && cachedProfile != null && localProfile?.isFresh == true) {
-      ProfileDiagnostics.log("profile", "fresh_skip")
-      localState.update { current ->
-        if (!stillCurrent()) {
-          current
-        } else {
-          current.copy(
-            profile = cachedProfile,
-            profileLoading = false,
-            profileCacheReading = false,
-            profileMessage = if (current.profileRetryable) current.profileMessage else null,
-          )
-        }
-      }
-      return true
-    }
-    return false
+    return true
   }
 
   private suspend fun executeNetworkProfileLoad(
@@ -562,6 +444,7 @@ internal class ProfileViewModel(
       }
     }
     localState.update { current ->
+      if (!stillCurrent()) return@update current
       current.copy(
         profile = cachedProfile,
         profileLoading = true,
@@ -575,6 +458,7 @@ internal class ProfileViewModel(
       onPartFinished = { part ->
         if (stillCurrent()) {
           localState.update { current ->
+            if (!stillCurrent()) return@update current
             current.copy(pendingProfileParts = current.pendingProfileParts - part)
           }
         }
@@ -648,53 +532,6 @@ internal class ProfileViewModel(
     }
   }
 
-  private fun createSubgroupWriteJob(
-    account: AccountIdentity,
-    groupId: Int,
-    subgroupId: Int?,
-  ): Job {
-    lateinit var job: Job
-    job = viewModelScope.launch(accountStorageContextProvider(), start = CoroutineStart.LAZY) {
-      localState.update { current ->
-        current.copy(
-          subgroupWrites = current.subgroupWrites + groupId,
-          subgroupMessage = null,
-        )
-      }
-      try {
-        settingsRepository.saveSelectedSubgroup(groupId, subgroupId, account)
-        if (isSameAccount(account)) {
-          localState.update { current ->
-            current.copy(subgroupMessage = "Выбор подгруппы сохранён.")
-          }
-        }
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (_: Exception) {
-        if (isSameAccount(account)) {
-          localState.update { current ->
-            current.copy(subgroupMessage = "Не удалось сохранить подгруппу. Попробуйте ещё раз.")
-          }
-        }
-      } finally {
-        val released = synchronized(requestLock) {
-          if (subgroupWriteJobs[groupId] === job) {
-            subgroupWriteJobs.remove(groupId)
-            true
-          } else {
-            false
-          }
-        }
-        if (released) {
-          localState.update { current ->
-            current.copy(subgroupWrites = current.subgroupWrites - groupId)
-          }
-        }
-      }
-    }
-    return job
-  }
-
   private fun cancelProfileRequest() {
     val active = synchronized(requestLock) {
       activeRequest?.also { activeRequest = null }
@@ -702,39 +539,8 @@ internal class ProfileViewModel(
     active?.job?.cancel()
   }
 
-  private fun cancelAllOperations() {
-    val jobsToCancel = synchronized(requestLock) {
-      val profileJob = activeRequest?.job
-      activeRequest = null
-      val writes = subgroupWriteJobs.values.toList()
-      subgroupWriteJobs.clear()
-      listOfNotNull(profileJob) + writes
-    }
-    jobsToCancel.forEach { job -> job.cancel() }
-  }
-
   private fun isSameAccount(expected: AccountIdentity): Boolean =
     expected.matchesAccount(authRepository.currentAccount())
-
-  private fun filterPersonalSchedules(
-    schedules: List<TimeTable>,
-    account: AccountIdentity?,
-  ): List<TimeTable> = when (account?.role) {
-    AccountType.TEACHER -> {
-      val personal = schedules.firstOrNull { table ->
-        table.snapshot.personal &&
-          table.choice.kind == ScheduleKind.TEACHER &&
-          account.teacherName?.let { name -> table.choice.name.matchesTeacher(name) } == true
-      }
-      listOfNotNull(personal)
-    }
-
-    AccountType.STUDENT -> schedules.filter { table ->
-      table.choice.kind == ScheduleKind.GROUP && table.snapshot.personal
-    }
-
-    null -> emptyList()
-  }
 
   private companion object {
     const val AUTH_REQUIRED_MESSAGE = "Восстановите вход, чтобы загрузить данные профиля."

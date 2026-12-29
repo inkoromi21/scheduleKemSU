@@ -45,7 +45,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import okio.ByteString.Companion.encodeUtf8
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.presentation.profile.ProfileUiState
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.profile.SubgroupUiState
+import ru.schedulekemsu.app.presentation.profile.SubgroupViewModel
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleUiState
@@ -53,8 +56,11 @@ import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleViewM
 import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
+import ru.schedulekemsu.app.ui.profile.ProfileContent
+import ru.schedulekemsu.app.ui.profile.ProfilePage
+import ru.schedulekemsu.app.ui.profile.ProfileSettingsContent
+import ru.schedulekemsu.app.ui.profile.ProfileSubgroupSettings
 import ru.schedulekemsu.app.ui.schedule.DirectoryState
-import ru.schedulekemsu.app.ui.schedule.ProfilePage
 import ru.schedulekemsu.app.ui.schedule.ScheduleDestinationScreen
 import ru.schedulekemsu.app.ui.schedule.ScheduleDirectory
 import ru.schedulekemsu.app.ui.schedule.ScheduleScreenActions
@@ -326,6 +332,21 @@ private fun rememberExternalOwner(
 }
 
 @Composable
+private fun SubgroupBinding(
+  model: SubgroupViewModel,
+  account: AccountIdentity,
+  cacheClearing: Boolean,
+  logoutPending: Boolean,
+) {
+  val selection by model.uiState.collectAsStateWithLifecycle()
+  ProfileSubgroupSettings(
+    state = selection.takeIf { it.account == account } ?: SubgroupUiState(),
+    cacheClearing = cacheClearing,
+    logoutPending = logoutPending,
+  ) { group, id -> model.selectSubgroup(account, group, id) }
+}
+
+@Composable
 internal fun ScheduleAppNavigation(
   model: OwnScheduleViewModel,
   profileModel: ProfileViewModel,
@@ -333,6 +354,7 @@ internal fun ScheduleAppNavigation(
   settingsModel: SettingsViewModel,
   navController: NavHostController,
   account: AccountIdentity,
+  subgroups: () -> SubgroupViewModel,
   externalFactory: (
     ScheduleNavigationTarget,
     AccountIdentity,
@@ -489,37 +511,31 @@ internal fun ScheduleAppNavigation(
       teacher = { externalContent(it.toScheduleTarget()) },
       profile = {
         if (entry?.destination?.hasRoute<ProfileRoute>() == true) {
-          ProfilePage(
-            sessionBusy = state.busy,
-            logoutPending = state.logoutPending,
-            personalSyncActive = own.syncActive,
-            profileState = profile,
-            settingsState = settings,
-            groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
-            settings = false,
-            onRetryProfile = profileModel::retryProfile,
-            onSelectSubgroup = profileModel::selectSubgroup,
-            onSelectTheme = settingsModel::setTheme,
-            onLogout = onLogout,
-            modifier = contentModifier,
-          )
+          ProfilePage("profile", contentModifier) {
+            ProfileContent(
+              state = profile.takeIf { it.account == account } ?: ProfileUiState(account = account),
+              onRetry = profileModel::retryProfile,
+              cacheClearing = settings.cacheClearing,
+              logoutPending = state.logoutPending,
+              personalSyncActive = own.syncActive,
+              groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
+              subgroups = {
+                SubgroupBinding(subgroups(), account, settings.cacheClearing, state.logoutPending)
+              },
+            )
+          }
         }
       },
       settings = {
-        ProfilePage(
-          sessionBusy = state.busy,
-          logoutPending = state.logoutPending,
-          personalSyncActive = own.syncActive,
-          profileState = profile,
-          settingsState = settings,
-          groupsDirectoryLoading = Catalog.GROUPS in search.directoryLoading,
-          settings = true,
-          onRetryProfile = profileModel::retryProfile,
-          onSelectSubgroup = profileModel::selectSubgroup,
-          onSelectTheme = settingsModel::setTheme,
-          onLogout = onLogout,
-          modifier = contentModifier,
-        )
+        ProfilePage("profile-settings", contentModifier) {
+          ProfileSettingsContent(
+            state = settings,
+            onSelectTheme = settingsModel::setTheme,
+            onLogout = onLogout,
+            sessionBusy = state.busy,
+            logoutPending = state.logoutPending,
+          )
+        }
       },
     )
   }

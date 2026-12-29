@@ -548,6 +548,65 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     }
 
   @Test
+  fun sameLoginReplacementRevokesRecoveryAndProtectsTheNextSubmission() = runBlocking {
+    val first = CompletableDeferred<Unit>()
+    val second = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val calls = AtomicInteger()
+    val api = testApi { request ->
+      check(request.url.encodedPath == EiosApi.loginPath)
+      if (calls.incrementAndGet() == 1) {
+        first.complete(Unit)
+        release.await()
+      } else {
+        second.complete(Unit)
+        release.await()
+      }
+      request.reply(401, "{}")
+    }
+    val repository = AuthRepository(EiosSessionManager(api) {})
+    fun rejected() = Session(
+      login = "same",
+      access = EXPIRED_JWT,
+      refresh = null,
+      teacherName = null,
+      accountType = AccountType.STUDENT,
+      passwordRejected = true,
+    )
+    repository.session = rejected()
+    val scope = testScope()
+    val model = AuthViewModel(repository, StaticNetworkStatusProvider(), scope)
+    try {
+      val original = checkNotNull(repository.currentAccount())
+      model.startRecovery()
+      model.submitNewPassword("first")
+      withTimeout(5_000L) { first.await() }
+      model.closePasswordDialog()
+      assertTrue(model.uiState.value.passwordDialogVisible)
+      repository.session = rejected()
+      val next = checkNotNull(repository.currentAccount())
+      assertTrue(original.sessionGeneration != next.sessionGeneration)
+      val reset = model.awaitState { it.account == next && !it.busy }
+      assertFalse(reset.passwordDialogVisible)
+      assertNull(reset.message)
+      model.startRecovery()
+      model.submitNewPassword("second")
+      model.submitNewPassword("duplicate")
+      withTimeout(5_000L) { second.await() }
+      assertTrue(model.uiState.value.busy)
+      assertNull(model.uiState.value.message)
+      release.complete(Unit)
+      val failed = model.awaitState { !it.busy && it.message != null }
+      assertTrue(failed.account == next)
+      assertEquals(2, calls.get())
+    } finally {
+      release.complete(Unit)
+      scope.cancel()
+      api.close()
+    }
+  }
+
+  @Test
   fun rejectsStaleRecoveryResultAndErrorAfterLogoutOrAccountSwitch() = runBlocking {
     val replaceStarted = CompletableDeferred<Unit>()
     val releaseReplace = CompletableDeferred<Unit>()

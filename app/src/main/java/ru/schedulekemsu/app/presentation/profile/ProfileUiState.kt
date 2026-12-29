@@ -4,16 +4,15 @@ import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.ProfileStudy
-import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UserProfile
+import ru.schedulekemsu.app.domain.model.AccountIdentity
 
 /**
  * Independent immutable UI state for the user profile screen, own study groups,
- * photo presentation metadata, loading progress, error reporting, and subgroup selection.
+ * photo presentation metadata, loading progress, and error reporting.
  */
 internal data class ProfileUiState(
-  val hasSession: Boolean = false,
-  val accountType: AccountType? = null,
+  val account: AccountIdentity? = null,
   val authorization: EiosAuthState = EiosAuthState(),
   val offline: Boolean = false,
   val profile: UserProfile? = null,
@@ -24,8 +23,7 @@ internal data class ProfileUiState(
   val pendingProfileParts: Set<ProfileRequest> = emptySet(),
   val profileMessage: String? = null,
   val profileRetryable: Boolean = false,
-  val personalSchedules: List<TimeTable> = emptyList(),
-  val savedSubgroups: Map<Int, Int> = emptyMap(),
-  val subgroupWrites: Set<Int> = emptySet(),
-  val subgroupMessage: String? = null,
-)
+) {
+  val hasSession: Boolean get() = account != null
+  val accountType: AccountType? get() = account?.role
+}

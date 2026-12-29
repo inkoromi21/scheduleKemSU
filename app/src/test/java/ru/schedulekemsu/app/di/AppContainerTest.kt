@@ -34,6 +34,7 @@ import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
+import ru.schedulekemsu.app.presentation.profile.SubgroupViewModel
 import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
@@ -214,6 +215,14 @@ internal class AppContainerTest : EiosApiTestSupport() {
         val profileViewModel = container.profileViewModelFactory.create(
           ProfileViewModel::class.java,
         )
+        val subgroups = container.subgroupViewModelFactory.create(SubgroupViewModel::class.java)
+        assertSame(container.settingsRepository, subgroups.dependency("settingsRepository"))
+        assertSame(container.ownScheduleRepository, subgroups.dependency("ownScheduleRepository"))
+        assertSame(container.authRepository, subgroups.dependency("authRepository"))
+        val unsupportedSubgroups = runCatching {
+          container.subgroupViewModelFactory.create(DummyViewModel::class.java)
+        }.exceptionOrNull()
+        assertTrue(unsupportedSubgroups is IllegalArgumentException)
         assertNotNull(profileViewModel)
         assertSame(container.profileRepository, profileViewModel.dependency("profileRepository"))
         assertSame(container.studyRepository, profileViewModel.dependency("studyRepository"))
@@ -230,7 +239,12 @@ internal class AppContainerTest : EiosApiTestSupport() {
           SearchViewModel::class.java,
         )
         assertNotNull(searchViewModel)
-        assertSame(container.directoryRepository, searchViewModel.dependency("directoryRepository"))
+        val requests = searchViewModel.requests
+        assertSame(container.directoryRepository, requests.dependency("directoryRepository"))
+        assertSame(container.network, requests.dependency("network"))
+        assertSame(container.authRepository, requests.dependency("authRepository"))
+        val another = container.searchViewModelFactory.create(SearchViewModel::class.java)
+        assertTrue(another.requests !== requests)
         assertEquals(
           container.authRepository.authorization.value,
           searchViewModel.uiState.value.authorization,
