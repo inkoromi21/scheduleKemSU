@@ -92,24 +92,23 @@ private const val SCHEDULE_DAY_COUNT = SCHEDULE_DAYS_BEFORE_ANCHOR * 2 + 7
 @Composable
 internal fun ScheduleTimetable(
   selected: ScheduleDayUiState,
-  owner: Choice,
   onDaySelected: (Int) -> Unit,
   daysState: LazyListState,
   firstDay: Int,
   modifier: Modifier,
   header: @Composable () -> Unit,
-  status: @Composable () -> Unit,
   onRetry: () -> Unit,
-  onParticipantClick: (String, Int, ScheduleKind) -> Unit
+  onParticipantClick: (Choice, String, Int, ScheduleKind) -> Unit
 ) {
   Column(modifier) {
     header()
     Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)) {
       ScheduleWeekDays(daysState, firstDay, selected.day, onDaySelected)
-      status()
+      ScheduleStatus(selected)
     }
+    val owner = checkNotNull(selected.schedule).choice
     DayAgenda(selected, owner, onRetry) { name, kind ->
-      onParticipantClick(name, selected.day, kind)
+      onParticipantClick(owner, name, selected.day, kind)
     }
   }
 }
@@ -222,9 +221,11 @@ private fun ColumnScope.DayAgenda(
   onParticipantClick: (String, ScheduleKind) -> Unit
 ) {
   val palette = MaterialTheme.colorScheme
-  val grouped = remember(day) { day.lessons.groupBy(Lesson::number) }
+  val grouped = remember(day.lessons) { day.lessons.groupBy(Lesson::number) }
   val data = day.data
-  val slots = remember(day) { data?.agendaSlotTimes(day.day, grouped.keys).orEmpty() }
+  val slots = remember(data, day.day, grouped.keys) {
+    data?.agendaSlotTimes(day.day, grouped.keys).orEmpty()
+  }
   ScheduleDayHeading(day.day, day.academicWeek)
   when {
     data == null && day.failed -> {

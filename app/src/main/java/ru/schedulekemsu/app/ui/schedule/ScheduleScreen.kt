@@ -85,52 +85,32 @@ internal data class ScheduleScreenActions(
 internal fun ScheduleScreenTopBar(
   state: ScheduleDisplay,
   isSettings: Boolean,
-  isProfile: Boolean,
   isSearch: Boolean,
   canNavigateBack: Boolean,
   onNavigateBack: () -> Unit,
   onOpenProfileSettings: () -> Unit,
   onOpenSearch: () -> Unit,
 ) {
-  when {
-    isSettings -> KemsuTopBar(
-      "Настройки",
+  if (isSettings || isSearch) {
+    KemsuTopBar(
+      if (isSettings) "Настройки" else "Поиск расписания",
       leading = {
         KemsuIconButton(
           KemsuIcon.Back,
-          "К профилю",
+          if (isSettings) "К профилю" else "К расписанию",
           onNavigateBack,
           onHeader = true,
         )
       },
     )
-
-    isSearch -> KemsuTopBar(
-      "Поиск расписания",
-      leading = {
-        KemsuIconButton(
-          KemsuIcon.Back,
-          "К расписанию",
-          onNavigateBack,
-          onHeader = true,
-        )
-      },
-    )
-
-    else -> ScheduleTopBar(
-      state = state,
-      canNavigateBack = canNavigateBack,
-      onNavigateBack = onNavigateBack,
-      openProfileSettings = onOpenProfileSettings,
-      onSearch = onOpenSearch,
-    )
+  } else {
+    ScheduleTopBar(state, canNavigateBack, onNavigateBack, onOpenProfileSettings, onOpenSearch)
   }
 }
 
 @Composable
 internal fun ScheduleDestinationScreen(
   state: ScheduleDisplay,
-  initialDay: Int,
   isActive: Boolean,
   actions: ScheduleScreenActions,
   modifier: Modifier = Modifier,
@@ -140,7 +120,7 @@ internal fun ScheduleDestinationScreen(
   ),
   listState: LazyListState = rememberLazyListState(),
 ) {
-  var savedDay by rememberSaveable { mutableIntStateOf(initialDay) }
+  var savedDay by rememberSaveable { mutableIntStateOf(state.selectedDay) }
   var firstDay by rememberSaveable {
     mutableIntStateOf(mondayOf(savedDay) - SCHEDULE_DAYS_BEFORE_ANCHOR)
   }
@@ -153,7 +133,7 @@ internal fun ScheduleDestinationScreen(
   }
   val selectedDay = if (isActive && !restoringDay) state.selectedDay else savedDay
 
-  LaunchedEffect(isActive, state.selectedDay, savedDay) {
+  LaunchedEffect(isActive, state.selectedDay, actions) {
     if (isActive && restoringDay && state.selectedDay != savedDay) {
       actions.onSelectDay(savedDay)
     } else if (isActive) {
@@ -161,7 +141,7 @@ internal fun ScheduleDestinationScreen(
       savedDay = state.selectedDay
     }
   }
-  LaunchedEffect(returnToTodayTrigger, isActive) {
+  LaunchedEffect(returnToTodayTrigger, isActive, actions) {
     if (isActive && returnToTodayTrigger != 0 && returnToTodayTrigger != handledReturnToToday) {
       handledReturnToToday = returnToTodayTrigger
       val today = kemerovoDay()
@@ -185,7 +165,6 @@ internal fun ScheduleDestinationScreen(
     daysState = daysState,
     listState = listState,
     firstDay = firstDay,
-    onManualRefresh = { actions.onRefreshVisibleSchedule(selectedDay, false) },
     isActive = isActive,
   )
 }
@@ -198,13 +177,10 @@ private fun ScheduleTopBar(
   openProfileSettings: () -> Unit,
   onSearch: () -> Unit,
 ) {
-    val focus = LocalFocusManager.current
-    val auth = state.authorization
-    val notice = state.message.takeIf { state.section == ScheduleSection.OWN } ?: when (auth.phase) {
-        EiosAuthPhase.RECOVERY_REQUIRED, EiosAuthPhase.CODE_REQUIRED ->
-            null
-        EiosAuthPhase.PASSWORD_REQUIRED -> "При обновлении расписания потребуется пароль ЭИОС."
-        else -> null
+  val focus = LocalFocusManager.current
+  val notice = state.message.takeIf { state.section == ScheduleSection.OWN }
+    ?: "При обновлении расписания потребуется пароль ЭИОС.".takeIf {
+      state.authorization.phase == EiosAuthPhase.PASSWORD_REQUIRED
     }
   val showBack = state.section == ScheduleSection.OWN && canNavigateBack
   val back: (@Composable () -> Unit)? = if (showBack) {
@@ -222,70 +198,88 @@ private fun ScheduleTopBar(
   } else {
     null
   }
-    Column {
-        KemsuTopBar(title = state.section.title, leading = back, action = {
-            when (state.section) {
-                ScheduleSection.OWN ->
+  Column {
+    KemsuTopBar(title = state.section.title, leading = back, action = {
+      when (state.section) {
+        ScheduleSection.OWN ->
           KemsuIconButton(KemsuIcon.Search, "Поиск расписания", onSearch, onHeader = true)
-                ScheduleSection.PROFILE ->
-                    KemsuIconButton(KemsuIcon.Settings, "Настройки", openProfileSettings, onHeader = true)
-            }
-        })
-        if (notice != null &&
-            (state.section == ScheduleSection.PROFILE || state.refreshableSchedule == null)
+
+        ScheduleSection.PROFILE ->
+          KemsuIconButton(
+            KemsuIcon.Settings,
+            "Настройки",
+            openProfileSettings,
+            onHeader = true
+          )
+      }
+    })
+    if (notice != null &&
+      (state.section == ScheduleSection.PROFILE || state.refreshableSchedule == null)
+    ) {
+      // Keep the content reachable even for multiline notices in landscape.
+      BoxWithConstraints(Modifier.fillMaxWidth()) {
+        Column(
+          Modifier.fillMaxWidth()
+            .windowInsetsPadding(
+              WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+            )
+            .heightIn(max = maxHeight / 3)
+            .verticalScroll(rememberScrollState())
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .padding(
+              horizontal = KemsuDimensions.ScreenInset,
+              vertical = KemsuDimensions.SmallGap
+            )
         ) {
-            // Keep the content reachable even for multiline notices in landscape.
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                        .heightIn(max = maxHeight / 3)
-                        .verticalScroll(rememberScrollState())
-                        .semantics { liveRegion = LiveRegionMode.Polite }
-                        .padding(horizontal = KemsuDimensions.ScreenInset, vertical = KemsuDimensions.SmallGap)
-                ) {
-                    Text(
-                        notice,
-                        style = KemsuText.Body,
-                        color = if (state.section == ScheduleSection.PROFILE) LocalKemsuColors.current.warning
-                            else LocalContentColor.current
-                    )
-                }
+          Text(
+            notice,
+            style = KemsuText.Body,
+            color = if (state.section ==
+              ScheduleSection.PROFILE
+            ) {
+              LocalKemsuColors.current.warning
+            } else {
+              LocalContentColor.current
             }
+          )
         }
+      }
     }
+  }
 }
 
 @Composable
-private fun ScheduleSource(choice: Choice, reset: () -> Unit) {
-    val (icon, label) = when (choice.kind) {
-        ScheduleKind.GROUP -> KemsuIcon.Groups to "Группа ${choice.name}"
-        ScheduleKind.TEACHER -> KemsuIcon.Profile to choice.name.withSpacedInitials()
-        ScheduleKind.ROOM -> KemsuIcon.Location to choice.title
-        null -> KemsuIcon.Institute to choice.title
+private fun ScheduleSource(choice: Choice?, reset: () -> Unit) {
+  if (choice == null) return
+  val (icon, label) = when (choice.kind) {
+    ScheduleKind.GROUP -> KemsuIcon.Groups to "Группа ${choice.name}"
+    ScheduleKind.TEACHER -> KemsuIcon.Profile to choice.name.withSpacedInitials()
+    ScheduleKind.ROOM -> KemsuIcon.Location to choice.title
+    null -> KemsuIcon.Institute to choice.title
+  }
+  // Keep the 44 dp card behind a separate 48 dp close target.
+  Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+    KemsuCard(
+      Modifier.fillMaxWidth().heightIn(min = KemsuDimensions.SourceHeight),
+      contentPadding = PaddingValues(
+        start = KemsuDimensions.SourceStart,
+        end = KemsuDimensions.TouchTarget,
+        top = KemsuDimensions.ScheduleVerticalInset,
+        bottom = KemsuDimensions.ScheduleVerticalInset
+      ),
+      verticalArrangement = Arrangement.Center
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)
+      ) {
+        KemsuLineIcon(icon)
+        Text(label, Modifier.weight(1f), style = KemsuText.Body)
+      }
     }
-    // Keep the 44 dp card behind a separate 48 dp close target.
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-        KemsuCard(
-            Modifier.fillMaxWidth().heightIn(min = KemsuDimensions.SourceHeight),
-            contentPadding = PaddingValues(
-                start = KemsuDimensions.SourceStart,
-                end = KemsuDimensions.TouchTarget,
-                top = KemsuDimensions.ScheduleVerticalInset,
-                bottom = KemsuDimensions.ScheduleVerticalInset
-            ),
-            verticalArrangement = Arrangement.Center
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)
-            ) {
-                KemsuLineIcon(icon)
-                Text(label, Modifier.weight(1f), style = KemsuText.Body)
-            }
-        }
-        KemsuIconButton(KemsuIcon.Close, "Вернуться к своему расписанию", reset, compact = true)
-    }
+    KemsuIconButton(KemsuIcon.Close, "Вернуться к своему расписанию", reset, compact = true)
+  }
+  Spacer(Modifier.height(KemsuDimensions.SourceGap))
 }
 
 @Composable
@@ -295,6 +289,7 @@ internal fun ScheduleTabs(
   onSelectSection: (ScheduleSection) -> Unit,
 ) {
   val focus = LocalFocusManager.current
+  val selected = if (isProfile) ScheduleSection.PROFILE else ScheduleSection.OWN
   KemsuBottomBar {
     for (section in ScheduleSection.entries) {
       val icon = when (section) {
@@ -304,7 +299,7 @@ internal fun ScheduleTabs(
       KemsuBottomTab(
         title = section.title,
         icon = icon,
-        selected = if (section == ScheduleSection.PROFILE) isProfile else !isProfile,
+        selected = section == selected,
         enabled = enabled,
         onClick = {
           focus.clearFocus()
@@ -327,77 +322,62 @@ private fun ScheduleContent(
   daysState: LazyListState,
   listState: LazyListState,
   firstDay: Int,
-  onManualRefresh: () -> Unit,
   isActive: Boolean,
 ) {
   val opened = state.openedSchedule
   val day = remember(state, selectedDay) { ScheduleDayUiState(state, selectedDay) }
   val schedule = day.schedule
-  val refreshChoice = day.choice
   val pullState = rememberPullToRefreshState()
-  val scheduleKey = refreshChoice?.key
-  val refreshing = day.refreshing
-  val missingDay = day.missing
-  val scheduleLoading = day.loading
-  val loadedContentReveal = rememberLoadingReveal(scheduleLoading)
-  val refreshEnabled = day.canRefresh
+  val loadedContentReveal = rememberLoadingReveal(day.loading)
+  val ensure = isActive && day.needsEnsure
   LaunchedEffect(
-    isActive,
-    scheduleKey,
-    state.scheduleVisit,
+    actions,
+    state.account?.sessionGeneration,
+    state.scheduleVisit?.id,
+    day.choice?.key,
     selectedDay,
-    state.offline,
-    state.authorization.phase.waitsForUser,
-    state.cacheClearing,
-    state.logoutPending,
-    state.hasSession,
-    state.section,
-    day.checkingCache,
-    day.loadingDay,
-    refreshing,
-    day.failed,
-    state.dayLoadFailures,
-    state.dayLoads,
-    schedule,
-    state.academicPeriod,
-    state.observedWeeks,
+    ensure,
   ) {
-    if (isActive && day.needsEnsure) {
-      refreshChoice?.let { actions.onEnsureScheduleDay(it, selectedDay) }
-    }
+    if (ensure) day.choice?.let { actions.onEnsureScheduleDay(it, selectedDay) }
   }
-  DisposableEffect(actions) {
+  DisposableEffect(actions.onCancelParticipantLookup) {
     onDispose { actions.onCancelParticipantLookup() }
   }
 
-    BoxWithConstraints(
-        modifier.fillMaxSize().pullToRefresh(
-            state = pullState,
-            isRefreshing = refreshing,
-            enabled = refreshEnabled,
-            onRefresh = onManualRefresh
-        )
+  BoxWithConstraints(
+    modifier.fillMaxSize().pullToRefresh(
+      state = pullState,
+      isRefreshing = day.refreshing,
+      enabled = day.canRefresh,
+      onRefresh = { actions.onRefreshVisibleSchedule(day.day, false) }
+    )
+  ) {
+    val hasTimetable = schedule != null && !day.missing
+    val topPadding = if (schedule == null &&
+      !day.loading
     ) {
-        val hasTimetable = schedule != null && !missingDay
-        val topPadding = if (schedule == null && !scheduleLoading) KemsuDimensions.ScreenInset else KemsuDimensions.ContentInset
-        val timetableMinHeight = (maxHeight - topPadding).coerceAtLeast(0.dp)
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            state = listState,
-            contentPadding = PaddingValues(
-                start = KemsuDimensions.ScreenInset,
-                end = KemsuDimensions.ScreenInset,
-                top = topPadding,
-                bottom = if (hasTimetable) 0.dp else topPadding
-            ),
-            verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SourceGap)
-        ) {
-            if (schedule == null && opened == null) {
-                state.message?.let { message -> item(key = "message") { Text(message) } }
-            }
+      KemsuDimensions.ScreenInset
+    } else {
+      KemsuDimensions.ContentInset
+    }
+    val timetableMinHeight = (maxHeight - topPadding).coerceAtLeast(0.dp)
+    LazyColumn(
+      Modifier.fillMaxSize(),
+      state = listState,
+      contentPadding = PaddingValues(
+        start = KemsuDimensions.ScreenInset,
+        end = KemsuDimensions.ScreenInset,
+        top = topPadding,
+        bottom = if (hasTimetable) 0.dp else topPadding
+      ),
+      verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SourceGap)
+    ) {
+      if (schedule == null && opened == null) {
+        state.message?.let { message -> item(key = "message") { Text(message) } }
+      }
 
       when {
-        scheduleLoading || missingDay -> item(key = "timetable") {
+        day.loading || day.missing -> item(key = "timetable") {
           ScheduleMissingDayItem(
             state = state,
             day = day,
@@ -424,22 +404,22 @@ private fun ScheduleContent(
         else -> item(key = "no-schedule") {
           ScheduleEmptyItem(
             state = state,
-            refreshEnabled = refreshEnabled,
+            refreshEnabled = day.canRefresh,
             onRetry = actions.onRetryInitialSchedule,
           )
         }
       }
-        }
-        if (refreshEnabled || refreshing) {
-            PullToRefreshDefaults.Indicator(
-                state = pullState,
-                isRefreshing = refreshing,
-                modifier = Modifier.align(Alignment.TopCenter),
-                containerColor = MaterialTheme.colorScheme.surface,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
     }
+    if (day.canRefresh || day.refreshing) {
+      PullToRefreshDefaults.Indicator(
+        state = pullState,
+        isRefreshing = day.refreshing,
+        modifier = Modifier.align(Alignment.TopCenter),
+        containerColor = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.onSurface
+      )
+    }
+  }
 }
 
 @Composable
@@ -452,10 +432,7 @@ private fun ScheduleMissingDayItem(
   actions: ScheduleScreenActions,
 ) {
   Column {
-    state.openedSchedule?.let {
-      ScheduleSource(it, actions.onReturnToOwn)
-      Spacer(Modifier.height(KemsuDimensions.SourceGap))
-    }
+    ScheduleSource(state.openedSchedule, actions.onReturnToOwn)
     ScheduleWeekDays(daysState, firstDay, day.day, onDaySelected)
     ScheduleDayHeading(day.day, day.academicWeek, weekLoading = day.loading)
     if (day.loading) {
@@ -494,29 +471,21 @@ private fun ScheduleLoadedItem(
   modifier: Modifier = Modifier,
 ) {
   Column(modifier) {
-    val owner = checkNotNull(day.schedule).choice
     ScheduleTimetable(
       selected = day,
-      owner = owner,
       onDaySelected = onDaySelected,
       daysState = daysState,
       firstDay = firstDay,
       onRetry = { actions.onRefreshVisibleSchedule(day.day, true) },
       modifier = Modifier.heightIn(min = timetableMinHeight),
       header = {
-        state.openedSchedule?.let {
-          ScheduleSource(it, actions.onReturnToOwn)
-          Spacer(Modifier.height(KemsuDimensions.SourceGap))
-        }
+        ScheduleSource(state.openedSchedule, actions.onReturnToOwn)
         state.message?.let {
           Text(it)
           Spacer(Modifier.height(KemsuDimensions.SourceGap))
         }
       },
-      status = { ScheduleStatus(day) },
-      onParticipantClick = { name, date, kind ->
-        actions.onOpenLessonParticipant(owner, name, date, kind)
-      },
+      onParticipantClick = actions.onOpenLessonParticipant,
     )
   }
 }
@@ -555,7 +524,7 @@ private fun ScheduleEmptyItem(
 }
 
 @Composable
-private fun ScheduleStatus(day: ScheduleDayUiState) {
+internal fun ScheduleStatus(day: ScheduleDayUiState) {
   val problem = day.status
   val partialUpdate = day.partialUpdate
   if (problem == null && !partialUpdate) return
@@ -576,9 +545,7 @@ private fun ScheduleStatus(day: ScheduleDayUiState) {
     ),
     verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap)
   ) {
-    if (problem !=
-      null
-    ) {
+    if (problem != null) {
       Text(problem, color = statusColor, style = MaterialTheme.typography.bodySmall)
     }
     if (partialUpdate) {

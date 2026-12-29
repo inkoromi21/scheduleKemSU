@@ -68,9 +68,10 @@ class MainActivity : ComponentActivity() {
       val theme by settingsModel.theme.collectAsStateWithLifecycle()
       val app by shell.appState.collectAsStateWithLifecycle()
       val session by appContainer.authRepository.state.collectAsStateWithLifecycle()
-      val showSchedule =
-        app.hasSession && app.account?.matchesScheduleAccount(session.account) == true
-      val account = session.account
+      val account = session.account?.takeIf {
+        app.hasSession && app.account?.matchesScheduleAccount(it) == true
+      }
+      val showSchedule = account != null
       LaunchedEffect(showSchedule) {
         if (!showSchedule) {
           profileModel.onProfileScreenVisible(false)
@@ -88,8 +89,8 @@ class MainActivity : ComponentActivity() {
           }
         }
         if (app.ready) {
-          key(rememberAccountScope(account.takeIf { showSchedule })) {
-            val controller = rememberScheduleNavController(showSchedule && account != null)
+          key(rememberAccountScope(account)) {
+            val controller = rememberScheduleNavController(showSchedule)
             if (controller != null && account != null) {
               ScheduleAppNavigation(
                 model,

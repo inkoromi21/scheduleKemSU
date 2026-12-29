@@ -127,7 +127,6 @@ internal class ScheduleUi04AndroidTest {
         Column(Modifier.fillMaxSize()) {
           ScheduleDestinationScreen(
             state = uiState,
-            initialDay = targetDay,
             isActive = !isProfile,
             actions = actions,
             returnToTodayTrigger = returnToTodayTrigger,

@@ -32,8 +32,7 @@ internal class ScheduleDayUiState(state: ScheduleDisplay, val day: Int) {
 
   val afterSemester = state.academicPeriod?.let { day > it.lastDay } == true
   val missing = !afterSemester && key != null && data == null
-  val checkingCache = key in state.openingSchedules
-  val loadingDay = key in state.dayLoads
+  private val checkingCache = key in state.openingSchedules
   val refreshing = key in state.manualRefreshes
   val loading = state.isLoadingForDay(day, missing)
   val needsEnsure = state.needsEnsureForDay(day, missing)
