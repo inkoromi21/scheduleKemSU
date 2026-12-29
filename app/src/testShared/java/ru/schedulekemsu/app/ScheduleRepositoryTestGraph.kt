@@ -147,12 +147,12 @@ internal fun scheduleRepositoryTestGraph(
     cacheStore = cacheStore,
     settingsRepository = settingsRepository,
   )
-  // AppContainer also registers SettingsRepository.
   authRepository.addSessionChangeListener(requestGate::onSessionChanged)
   authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
   authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
   authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
   authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
+  authRepository.addSessionChangeListener(settingsRepository::onSessionChanged)
   return ScheduleRepositoryTestGraph(
     calendarRepository = calendarRepository,
     cacheStore = cacheStore,

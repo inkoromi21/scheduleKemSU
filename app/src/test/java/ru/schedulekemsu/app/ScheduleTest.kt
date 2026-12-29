@@ -2,10 +2,18 @@ package ru.schedulekemsu.app
 
 import java.io.IOException
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -1348,9 +1356,62 @@ internal class ScheduleTest : EiosApiTestSupport() {
     assertNull(fixture.graph.authRepository.session)
   }
 
+  @Test
+  fun fixtureRequestLogPreservesAllEntriesUnderConcurrentDirectoryRequests() = runBlocking {
+    val concurrentEntered = CountDownLatch(2)
+    val handlerThreads = ConcurrentHashMap.newKeySet<String>()
+    val concurrentFixture = Fixture { request ->
+      when (request.route) {
+        "teacherList" -> {
+          handlerThreads += Thread.currentThread().name
+          concurrentEntered.countDown()
+          assertTrue(concurrentEntered.await(5, TimeUnit.SECONDS))
+          request.reply(
+            200,
+            """{"teacherList":[{"prepId":17,"fio":"Иванов Иван Иванович"}]}""",
+          )
+        }
+
+        "facultyList" -> {
+          handlerThreads += Thread.currentThread().name
+          concurrentEntered.countDown()
+          assertTrue(concurrentEntered.await(5, TimeUnit.SECONDS))
+          request.reply(
+            200,
+            """{"result":[{"Id":8,"Faculty":"Институт цифры"}]}""",
+          )
+        }
+
+        "groupList?facultyId=8" -> request.reply(
+          200,
+          """{"result":[{"Id":42,"GroupName":"ПИ-251"}]}""",
+        )
+
+        else -> error("Unexpected route: ${request.route}")
+      }
+    }
+    concurrentFixture.graph.authRepository.session =
+      Session("tester", "access", null, null, accountType = AccountType.STUDENT)
+    coroutineScope {
+      val teachers = async(Dispatchers.IO) {
+        concurrentFixture.graph.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS)
+      }
+      val groups = async(Dispatchers.IO) {
+        concurrentFixture.graph.directoryRepository.loadScheduleDirectory(Catalog.GROUPS)
+      }
+      awaitAll(teachers, groups)
+    }
+    assertEquals(2, handlerThreads.size)
+    assertEquals(3, concurrentFixture.requests.size)
+    assertEquals(
+      setOf("teacherList", "facultyList", "groupList?facultyId=8"),
+      concurrentFixture.requests.map { it.route }.toSet(),
+    )
+  }
+
   private inner class Fixture(respond: (Request) -> Response) {
-    val requests = mutableListOf<Request>()
-    val savedSessions = mutableListOf<Session>()
+    val requests = CopyOnWriteArrayList<Request>()
+    val savedSessions = CopyOnWriteArrayList<Session>()
     val api = testApi { request ->
       requests += request
       respond(request)

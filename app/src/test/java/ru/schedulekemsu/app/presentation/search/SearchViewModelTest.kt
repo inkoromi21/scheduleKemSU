@@ -22,6 +22,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.AccountType
@@ -52,7 +53,8 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
     val facultyCalls = AtomicInteger()
     val groupCalls = AtomicInteger()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+    val network = testCoordinator(clock)
+    val api = testApi(coordinator = network) { request ->
       when (request.url.encodedPath) {
         "/api/schedule/integration/teacherList" -> {
           teacherCalls.incrementAndGet()
@@ -100,7 +102,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         else -> request.reply(404, "{}")
       }
     }
-    val container = createContainer(api = api, clock = clock)
+    val container = createContainer(api = api, clock = clock, network = network)
     val store = ViewModelStore()
     try {
       container.authRepository.session = studentSession("student-search")
@@ -204,15 +206,28 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
   @Test
   fun errorsAndRetryRecoverDirectoryAndOfflineServesCache() = runBlocking<Unit> {
     val teacherCalls = AtomicInteger()
+    val thirdTeacherEntered = CompletableDeferred<Unit>()
+    val thirdTeacherRelease = CompletableDeferred<Unit>()
     val networkStatus = MutableNetworkStatusProvider(online = true)
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+    val network = testCoordinator(clock)
+    val api = testApi(coordinator = network) { request ->
       when (request.url.encodedPath) {
         "/api/schedule/integration/teacherList" -> {
-          if (teacherCalls.incrementAndGet() == 1) {
-            request.reply(500, "{}")
-          } else {
-            request.reply(
+          val callNumber = teacherCalls.incrementAndGet()
+          when (callNumber) {
+            1 -> request.reply(500, "{}")
+
+            3 -> {
+              thirdTeacherEntered.complete(Unit)
+              thirdTeacherRelease.await()
+              request.reply(
+                200,
+                """{"teacherList":[{"prepId":7,"fio":"Иванов Иван"}]}""",
+              )
+            }
+
+            else -> request.reply(
               200,
               """{"teacherList":[{"prepId":7,"fio":"Иванов Иван"}]}""",
             )
@@ -224,7 +239,12 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         else -> request.reply(404, "{}")
       }
     }
-    val container = createContainer(api = api, clock = clock, networkStatus = networkStatus)
+    val container = createContainer(
+      api = api,
+      clock = clock,
+      network = network,
+      networkStatus = networkStatus,
+    )
     val store = ViewModelStore()
     try {
       container.authRepository.session = studentSession("student-retry")
@@ -233,21 +253,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
       ]
       viewModel.openSearch()
 
-      suspend fun SearchViewModel.awaitStage(
-        stage: String,
-        predicate: (SearchUiState) -> Boolean,
-      ): SearchUiState = try {
-        awaitState(predicate)
-      } catch (timeout: TimeoutCancellationException) {
-        val state = uiState.value
-        val details = "$stage calls=${teacherCalls.get()} offline=${state.offline} " +
-          "loading=${state.directoryLoading} errors=${state.directoryErrors.keys} " +
-          "ready=${state.resultsReady} jobs=${requests.activeRequests().size}"
-        timeout.addSuppressed(AssertionError(details))
-        throw timeout
-      }
-
-      val failed = viewModel.awaitStage("initial failure") { state ->
+      val failed = viewModel.awaitStage("initial failure", teacherCalls) { state ->
         state.directoryLoading.isEmpty() && Catalog.TEACHERS in state.directoryErrors
       }
       assertTrue(failed.error != null)
@@ -255,11 +261,8 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
 
       clock.advanceBy(2.minutes)
       viewModel.retry(ScheduleSearchCategory.TEACHERS)
-      val recovered = viewModel.awaitStage("manual retry") { state ->
-        state.directoryLoading.isEmpty() &&
-          state.directoryErrors.isEmpty() &&
-          state.resultsReady &&
-          state.results.singleOrNull()?.flat?.singleOrNull()?.choice?.id == 7
+      val recovered = viewModel.awaitStage("manual retry", teacherCalls) { state ->
+        state.hasReadyTeacher(7)
       }
       assertNull(recovered.error)
       assertEquals(2, teacherCalls.get())
@@ -273,26 +276,52 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
           SearchViewModel::class.java,
         ]
         offlineVm.openSearch()
-        val offlineState = offlineVm.awaitStage("offline cache") { state ->
-          state.offline &&
-            state.directoryLoading.isEmpty() &&
-            state.resultsReady &&
-            state.results.singleOrNull()?.flat?.singleOrNull()?.choice?.id == 7
+        val offlineState = offlineVm.awaitStage("offline cache", teacherCalls) { state ->
+          state.offline && state.hasReadyTeacher(7)
         }
         assertEquals(2, teacherCalls.get())
         assertTrue(offlineState.offline)
         assertTrue(offlineState.directoryErrors.isEmpty())
 
         // Reconnect after TTL expires triggers automatic refresh while visible.
+        // Coordinate request execution and job completion explicitly instead of polling
+        // teacherCalls inside StateFlow.first, which conflates structurally identical UI states.
         clock.advanceBy(25.hours)
         networkStatus.online = true
-        offlineVm.awaitStage("TTL reconnect") { state ->
-          !state.offline && state.directoryLoading.isEmpty() && teacherCalls.get() == 3
+        withTimeout(5_000L) { thirdTeacherEntered.await() }
+        val reconnectJobs = offlineVm.requests.activeRequests()
+        assertTrue(reconnectJobs.isNotEmpty())
+        thirdTeacherRelease.complete(Unit)
+        withTimeout(5_000L) {
+          reconnectJobs.forEach { job -> job.join() }
+          offlineVm.requests.activeRequests().forEach { job -> job.join() }
         }
+        val reconnected = offlineVm.awaitStage("TTL reconnect", teacherCalls) { state ->
+          !state.offline && state.hasReadyTeacher(7)
+        }
+        assertFalse(reconnected.offline)
+        assertNull(reconnected.error)
+        assertTrue(reconnected.directoryErrors.isEmpty())
+        assertTrue(offlineVm.requests.activeRequests().isEmpty())
+        assertEquals(3, teacherCalls.get())
+
+        // Reopening while the refreshed TTL cache is still fresh must not trigger another fetch.
+        offlineVm.closeSearch()
+        offlineVm.awaitStage("close after reconnect", teacherCalls) { state -> !state.visible }
+        offlineVm.openSearch()
+        withTimeout(5_000L) {
+          offlineVm.requests.activeRequests().forEach { job -> job.join() }
+        }
+        offlineVm.awaitStage("reopen cached", teacherCalls) { state ->
+          state.visible && state.hasReadyTeacher(7)
+        }
+        assertEquals(3, teacherCalls.get())
       } finally {
+        thirdTeacherRelease.complete(Unit)
         freshStore.clear()
       }
     } finally {
+      thirdTeacherRelease.complete(Unit)
       store.clear()
       container.close()
     }
@@ -303,7 +332,8 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
     val entered = CompletableDeferred<Unit>()
     val calls = AtomicInteger()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+    val network = testCoordinator(clock)
+    val api = testApi(coordinator = network) { request ->
       when (request.url.encodedPath) {
         "/api/schedule/integration/teacherList" -> {
           calls.incrementAndGet()
@@ -316,7 +346,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         else -> request.reply(404, "{}")
       }
     }
-    val container = createContainer(api = api, clock = clock)
+    val container = createContainer(api = api, clock = clock, network = network)
     val store = ViewModelStore()
     try {
       container.authRepository.session = studentSession("student-cancel")
@@ -346,14 +376,15 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
   fun sameRoleSwitchAndReloginCancelOldRequestsAndResetFilters() = runBlocking {
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
     val started = kotlinx.coroutines.channels.Channel<Unit>(capacity = 1)
-    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+    val network = testCoordinator(clock)
+    val api = testApi(coordinator = network) { request ->
       if (request.url.encodedPath.endsWith("/teacherList")) {
         started.send(Unit)
         awaitCancellation()
       }
       request.reply(200, """{"result":[]}""")
     }
-    val container = createContainer(api, clock)
+    val container = createContainer(api, clock, network)
     val store = ViewModelStore()
     try {
       val auth = container.authRepository
@@ -391,7 +422,8 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
   fun accountSwitchAndLogoutResetSearchStateAndIsolateDirectories() = runBlocking {
     val calls = AtomicInteger()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+    val network = testCoordinator(clock)
+    val api = testApi(coordinator = network) { request ->
       when (request.url.encodedPath) {
         "/api/schedule/integration/teacherList" -> {
           val id = calls.incrementAndGet()
@@ -406,7 +438,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         else -> request.reply(404, "{}")
       }
     }
-    val container = createContainer(api = api, clock = clock)
+    val container = createContainer(api = api, clock = clock, network = network)
     val store = ViewModelStore()
     try {
       container.authRepository.session = studentSession("account-a")
@@ -450,7 +482,8 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
   fun choosingSearchResultOpensScheduleAndBackRestoresPreviousWithoutViewModelCoupling() =
     runBlocking {
       val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-      val api = testApi(coordinator = testCoordinator(clock)) { request ->
+      val network = testCoordinator(clock)
+      val api = testApi(coordinator = network) { request ->
         when (request.url.encodedPath) {
           "/api/schedule/integration/teacherList" -> request.reply(
             200,
@@ -470,7 +503,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
           else -> request.reply(200, """{"success":true,"result":{}}""")
         }
       }
-      val container = createContainer(api = api, clock = clock)
+      val container = createContainer(api = api, clock = clock, network = network)
       val store = ViewModelStore()
       try {
         container.authRepository.session = studentSession("student-open")
@@ -539,7 +572,8 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
   fun cacheClearResetsLoadedDirectoriesAndReloadsWhenSearchIsVisible() = runBlocking {
     val teacherCalls = AtomicInteger()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+    val network = testCoordinator(clock)
+    val api = testApi(coordinator = network) { request ->
       when (request.url.encodedPath) {
         "/api/schedule/integration/teacherList" -> {
           val id = teacherCalls.incrementAndGet()
@@ -551,7 +585,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         else -> request.reply(404, "{}")
       }
     }
-    val container = createContainer(api = api, clock = clock)
+    val container = createContainer(api = api, clock = clock, network = network)
     val store = ViewModelStore()
     try {
       container.authRepository.session = studentSession("student-cache")
@@ -577,9 +611,48 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
     }
   }
 
+  @Test
+  fun createContainerSharesSingleNetworkCoordinatorWithApi() = runBlocking {
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val network = testCoordinator(clock)
+    val api = testApi(coordinator = network) { request ->
+      request.reply(200, "{}")
+    }
+    val container = createContainer(api = api, clock = clock, network = network)
+    try {
+      val apiCoordinator = EiosApi::class.java.getDeclaredField("coordinator")
+        .apply { isAccessible = true }
+        .get(container.api)
+      assertSame(network, container.network)
+      assertSame(container.network, apiCoordinator)
+    } finally {
+      container.close()
+    }
+  }
+
   private suspend fun SearchViewModel.awaitState(
     predicate: (SearchUiState) -> Boolean,
   ): SearchUiState = withTimeout(5_000L) { uiState.first(predicate) }
+
+  private suspend fun SearchViewModel.awaitStage(
+    stage: String,
+    teacherCalls: AtomicInteger,
+    predicate: (SearchUiState) -> Boolean,
+  ): SearchUiState = try {
+    awaitState(predicate)
+  } catch (timeout: TimeoutCancellationException) {
+    val state = uiState.value
+    val details = "$stage calls=${teacherCalls.get()} offline=${state.offline} " +
+      "loading=${state.directoryLoading} errors=${state.directoryErrors.keys} " +
+      "ready=${state.resultsReady} jobs=${requests.activeRequests().size}"
+    timeout.addSuppressed(AssertionError(details))
+    throw timeout
+  }
+
+  private fun SearchUiState.hasReadyTeacher(id: Int): Boolean = directoryLoading.isEmpty() &&
+    directoryErrors.isEmpty() &&
+    resultsReady &&
+    results.singleOrNull()?.flat?.singleOrNull()?.choice?.id == id
 
   private fun studentSession(login: String): Session = Session(
     login = login,
@@ -589,8 +662,11 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
     accountType = AccountType.STUDENT,
   )
 
-  private fun testCoordinator(clock: FakeNetworkClock): NetworkCoordinator = NetworkCoordinator(
-    policy = NetworkPolicy(maxConcurrentRequests = 4),
+  private fun testCoordinator(
+    clock: FakeNetworkClock,
+    policy: NetworkPolicy = NetworkPolicy(maxConcurrentRequests = 4),
+  ): NetworkCoordinator = NetworkCoordinator(
+    policy = policy,
     clock = clock,
     jitter = { 0 },
   )
@@ -598,21 +674,19 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
   private fun createContainer(
     api: EiosApi,
     clock: FakeNetworkClock,
+    network: NetworkCoordinator,
     networkStatus: NetworkStatusProvider = MutableNetworkStatusProvider(online = true),
-  ): AppContainer {
-    val policy = NetworkPolicy(maxConcurrentRequests = 4)
-    val network = NetworkCoordinator(policy = policy, clock = clock, jitter = { 0 })
-    return AppContainer(
-      policy = policy,
-      clock = clock,
-      network = network,
-      networkStatus = networkStatus,
-      api = api,
-      localData = null,
-      containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-      viewModelScopeFactory = { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
-    )
-  }
+    policy: NetworkPolicy = NetworkPolicy(maxConcurrentRequests = 4),
+  ): AppContainer = AppContainer(
+    policy = policy,
+    clock = clock,
+    network = network,
+    networkStatus = networkStatus,
+    api = api,
+    localData = null,
+    containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    viewModelScopeFactory = { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
+  )
 
   private class MutableNetworkStatusProvider(online: Boolean) : NetworkStatusProvider {
     private val state = MutableStateFlow(ScheduleConnection(online = online))
