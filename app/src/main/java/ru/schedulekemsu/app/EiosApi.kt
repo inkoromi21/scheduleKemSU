@@ -12,6 +12,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.BadContentTypeFormatException
 import io.ktor.http.ContentType
+import io.ktor.http.HeadersBuilder
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.contentLength
@@ -64,6 +65,7 @@ internal class EiosApi(
     systemUserAgent: (() -> String?)? = null,
     val browser: Boolean = false,
     private val diagnosticLog: (String, String) -> Unit = ::androidEiosLog,
+  private val diagnosticSafariReference: Boolean = false,
     private val isOffline: () -> Boolean = { false }
 ) {
   constructor(
@@ -76,6 +78,7 @@ internal class EiosApi(
     systemUserAgent: (() -> String?)? = null,
     browser: Boolean = false,
     diagnosticLog: (String, String) -> Unit = ::androidEiosLog,
+    diagnosticSafariReference: Boolean = false,
     isOffline: () -> Boolean = { false },
   ) : this(
     androidVersion = androidVersion,
@@ -87,6 +90,7 @@ internal class EiosApi(
     systemUserAgent = systemUserAgent,
     browser = browser,
     diagnosticLog = diagnosticLog,
+    diagnosticSafariReference = diagnosticSafariReference,
     isOffline = isOffline,
   )
     private val photoLogger = photoLog
@@ -233,17 +237,7 @@ internal class EiosApi(
                         val matched = EiosCookies(baseUrl, saved).loadForRequest(address)
                         if (matched.isNotEmpty()) append(HttpHeaders.Cookie, matched.joinToString("; ") { "${it.name}=${it.value}" })
                     } else append("x-access-token", token)
-                    identity.applyTo(this)
-                    if (BuildConfig.DEBUG &&
-                            browser &&
-                            address.isHttps &&
-                            address.host == "api-next.kemsu.ru" &&
-                            address.port == 443
-                        ) {
-                            this[HttpHeaders.UserAgent] = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"
-                            this["Origin"] = "https://eios.kemsu.ru"
-                            this["Referer"] = "https://eios.kemsu.ru/"
-                        }
+          applyClientIdentity(this, address)
                 }
             }
             val destination = if (address.host == baseUrl.host) NetworkTarget.API else NetworkTarget.PHOTO_HOST
@@ -409,17 +403,7 @@ internal class EiosApi(
                 client.prepareRequest(url.toString()) {
                     this.method = method
                     headers {
-                        identity.applyTo(this)
-                        if (BuildConfig.DEBUG &&
-                            browser &&
-                            url.isHttps &&
-                            url.host == "api-next.kemsu.ru" &&
-                            url.port == 443
-                        ) {
-                            this[HttpHeaders.UserAgent] = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"
-                            this["Origin"] = "https://eios.kemsu.ru"
-                            this["Referer"] = "https://eios.kemsu.ru/"
-                        }
+            applyClientIdentity(this, url)
                         if (!browser) token?.let { append("x-access-token", it) }
                         append(HttpHeaders.Accept, "application/json, text/plain, */*")
                         append(HttpHeaders.AcceptLanguage, "ru")
@@ -463,6 +447,26 @@ internal class EiosApi(
             throw error
         }
     }
+
+  private fun applyClientIdentity(headers: HeadersBuilder, url: HttpUrl) {
+    identity.applyTo(headers)
+    applyTemporaryDebugBrowserHeaders(headers, url)
+  }
+
+  /**
+   * Preserves temporary Debug `Origin`/`Referer` compatibility headers unchanged for `I.4.3`/`I.4.4`.
+   * The historical Safari `User-Agent` is retained strictly as an explicit opt-in diagnostic baseline
+   * ([diagnosticSafariReference]) and is never used automatically or as a fallback on failures.
+   */
+  private fun applyTemporaryDebugBrowserHeaders(headers: HeadersBuilder, url: HttpUrl) {
+    if (!BuildConfig.DEBUG) return
+    if (!browser || !url.isHttps || url.host != EIOS_API_HOST || url.port != HTTPS_PORT) return
+    if (diagnosticSafariReference) {
+      headers[HttpHeaders.UserAgent] = DIAGNOSTIC_SAFARI_USER_AGENT
+    }
+    headers["Origin"] = TEMP_DEBUG_ORIGIN
+    headers["Referer"] = TEMP_DEBUG_REFERER
+  }
 
     private fun logResponse(path: String, json: JsonObject?) {
         if (path == "/api/security/auth/refresh-token") {
@@ -580,6 +584,14 @@ internal class EiosApi(
         const val WEB_AUTH = "/api/security/auth/"
         const val WEB_PROFILE = "/api/person-area-user-info"
         const val OWN_SCHEDULE = "/api/schedule/integration/shedule"
+
+    private const val EIOS_API_HOST = "api-next.kemsu.ru"
+    private const val HTTPS_PORT = 443
+    private const val TEMP_DEBUG_ORIGIN = "https://eios.kemsu.ru"
+    private const val TEMP_DEBUG_REFERER = "https://eios.kemsu.ru/"
+    private const val DIAGNOSTIC_SAFARI_USER_AGENT =
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 " +
+        "(KHTML, like Gecko) Version/27.2 Safari/605.1.15"
 
         private val TEXT_JSON = ContentType("text", "json")
         private const val MAX_PHOTO_BYTES = 5_000_000

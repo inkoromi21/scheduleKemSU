@@ -39,7 +39,10 @@ internal class EiosLoginDiagnostics(
         val kind = when {
             values.size != 1 -> "missing_or_multiple"
             ua.contains("Dart ") || ua.contains("kemsuMobile") -> "legacy"
+      ua.contains("Mozilla/") && ua.contains("; wv)") && ua.contains("Chrome/") -> "webview"
             ua.contains("Mozilla/") && ua.contains("Chrome/") -> "chromium"
+      ua.contains("Mozilla/") && ua.contains("Safari/") -> "safari"
+      ua.startsWith("KemsuSchedule/") -> "native"
             ua.startsWith("okhttp/") -> "okhttp"
             else -> "other"
         }
