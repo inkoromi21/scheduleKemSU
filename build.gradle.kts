@@ -200,8 +200,55 @@ tasks.register<JavaExec>("detektGenerateBaseline") {
   )
 }
 
+val archScript = layout.projectDirectory.file("tools/check_architecture.py")
+val archConfig = layout.projectDirectory.file("config/architecture/rules.json")
+
+tasks.register<Exec>("architectureCheck") {
+  group = "verification"
+  description = "Runs non-mutating static architectural boundary checks."
+  val reportDir = layout.buildDirectory.dir("reports/architecture").get().asFile
+  val mainRoot = layout.projectDirectory.dir("app/src/main/java").asFile
+  val testRoot = layout.projectDirectory.dir("app/src/test/java").asFile
+  val testSharedRoot = layout.projectDirectory.dir("app/src/testShared/java").asFile
+  val androidTestRoot = layout.projectDirectory.dir("app/src/androidTest/java").asFile
+  val textReport = reportDir.resolve("architecture-check.txt")
+  val jsonReport = reportDir.resolve("architecture-check.json")
+  val pythonExecutable = providers.environmentVariable("PYTHON3").orElse("python3").get()
+
+  inputs.file(archScript)
+  inputs.file(archConfig)
+  inputs.dir(mainRoot)
+  inputs.dir(testRoot)
+  inputs.dir(testSharedRoot)
+  inputs.dir(androidTestRoot)
+  outputs.file(textReport)
+  outputs.file(jsonReport)
+
+  doFirst { reportDir.mkdirs() }
+  commandLine(
+    pythonExecutable,
+    archScript.asFile.absolutePath,
+    "--main-root",
+    mainRoot.absolutePath,
+    "--config",
+    archConfig.asFile.absolutePath,
+    "--extra-legacy-root",
+    testRoot.absolutePath,
+    "--extra-legacy-root",
+    testSharedRoot.absolutePath,
+    "--extra-legacy-root",
+    androidTestRoot.absolutePath,
+    "--report",
+    textReport.absolutePath,
+    "--json-report",
+    jsonReport.absolutePath,
+    "--fail-on-unused-exceptions",
+  )
+}
+
 tasks.register("qualityCheck") {
   group = "verification"
-  description = "Runs non-mutating code quality checks: ktlintCheck, detektCheck, and :app:lintDebug."
-  dependsOn("ktlintCheck", "detektCheck", ":app:lintDebug")
+  description =
+    "Runs non-mutating code quality checks: ktlintCheck, detektCheck, architectureCheck, and :app:lintDebug."
+  dependsOn("ktlintCheck", "detektCheck", "architectureCheck", ":app:lintDebug")
 }
