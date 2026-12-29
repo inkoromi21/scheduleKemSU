@@ -35,6 +35,7 @@ import ru.schedulekemsu.app.awaitScheduleResult
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
+import ru.schedulekemsu.app.data.schedule.cache.LocalScheduleCache
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
@@ -100,6 +101,8 @@ internal class OwnScheduleViewModel(
   }.stateIn(viewModelScope, SharingStarted.Eagerly, OwnScheduleUiState(screen.value))
 
   private val loads = ScheduleLoadState(screen, scheduleOperations)
+
+  @Volatile
   private var externalVisible = false
   private val started = MutableStateFlow(false)
   private val screenStarted get() = started.value
@@ -201,18 +204,23 @@ internal class OwnScheduleViewModel(
     (waiting || loads.destination()?.let(scheduleOperations::awaits) == true)
 
   private fun resetScreen(access: ScheduleAdmission) {
-    val current = screen.value
     val clearing = access == ScheduleAdmission.Clearing
-    screen.value = ScheduleDisplay(
-      offline = !connections.value.online,
-      logoutPending = access == ScheduleAdmission.SigningOut,
-      cacheClearing = clearing,
-      account = current.account.takeIf { clearing },
-      hasSession = clearing && current.hasSession,
-      selectedDay = if (clearing) current.selectedDay else kemerovoDay(),
-      section = if (clearing) current.section else ScheduleSection.OWN,
-    )
+    val defaultDay = kemerovoDay()
+    screen.update { current ->
+      ScheduleDisplay(
+        offline = !connections.value.online,
+        logoutPending = access == ScheduleAdmission.SigningOut,
+        cacheClearing = clearing,
+        account = current.account.takeIf { clearing },
+        hasSession = clearing && current.hasSession,
+        selectedDay = if (clearing) current.selectedDay else defaultDay,
+        section = if (clearing) current.section else ScheduleSection.OWN,
+      )
+    }
   }
+
+  private fun cacheFor(account: AccountIdentity): LocalScheduleCache? =
+    cacheStore.localCache.value.takeIf { it.owner?.matchesScheduleAccount(account) == true }
 
   private fun installAccount(account: AccountIdentity) {
     val snapshot = cacheStore.localCache.value
@@ -287,7 +295,9 @@ internal class OwnScheduleViewModel(
         val synced = cacheStore.syncLocalSchedules(
           choices = {
             val current = screen.value
-            val cached = cacheStore.localCache.value.schedules
+            val activeAccount = authRepository.currentAccount()
+              ?.takeIf { account.matchesScheduleAccount(it) }
+            val cached = activeAccount?.let(::cacheFor)?.schedules.orEmpty()
             val allChoices = cached.map { it.choice } +
               current.saved.map { it.choice } +
               listOfNotNull(current.refreshableSchedule)
@@ -327,10 +337,16 @@ internal class OwnScheduleViewModel(
     val account = authRepository.currentAccount() ?: return
     if (screen.value.account?.matchesScheduleAccount(account) != true) return
     val activeKeys = scheduleOperations.active(loads.owner).mapNotNull { it.target?.key }.toSet()
-    val cache = cacheStore.localCache.value
-    if (cache.owner != null && !cache.owner.matchesScheduleAccount(account)) return
+    val cache = cacheFor(account) ?: return
     screen.update {
-      if (it.account?.matchesScheduleAccount(account) != true) return@update it
+      if (!it.hasSession ||
+        it.cacheClearing ||
+        it.logoutPending ||
+        it.account?.matchesScheduleAccount(account) != true ||
+        !account.matchesScheduleAccount(authRepository.currentAccount())
+      ) {
+        return@update it
+      }
       val displayed = listOfNotNull(it.schedule) + it.saved
       val available = cache.schedules.mapNotNull { table ->
         if (table.choice.key in activeKeys) {
@@ -461,7 +477,7 @@ internal class OwnScheduleViewModel(
           if (context.userRequested) {
             throw error
           }
-          val hasCached = cacheStore.localCache.value.scheduleFor(choice.key) != null
+          val hasCached = cacheFor(context.syncAccount())?.scheduleFor(choice.key) != null
           val failure = error.failureFor(
             FailedOperation.PERSONAL,
             hasCached,
@@ -497,34 +513,57 @@ internal class OwnScheduleViewModel(
       account = context.syncAccount(),
       current = context.stillCurrent,
     )
-    val cache = cacheStore.localCache.value
+    val cache = cacheFor(context.syncAccount())
     screen.update {
-      if (it.logoutPending ||
+      val latestOwner = context.syncAccount()
+      if (!it.hasSession ||
+        it.logoutPending ||
         it.cacheClearing ||
         !context.stillCurrent() ||
-        !it.hasSameAccount(context.syncAccount())
+        (!it.hasSameAccount(latestOwner) && !it.resolvesStudent(latestOwner))
       ) {
         return@update it
       }
-      val status = it.copy(sync = it.sync.copy(preparing = false, error = null))
+      val status = it.withAccount(latestOwner)
+        .copy(sync = it.sync.copy(preparing = false, error = null))
       if (screenStarted && it.visibleSchedule != null) {
         status
       } else {
-        status.afterSynchronization(cache.schedules, screenStarted, context.syncAccount())
-          .copy(academicPeriod = cache.academicPeriod, observedWeeks = cache.observedWeeks)
+        val snapshot = cache?.takeIf { candidate ->
+          candidate.owner?.matchesScheduleAccount(latestOwner) == true
+        } ?: cacheFor(latestOwner)
+        if (snapshot == null) {
+          status
+        } else {
+          status.afterSynchronization(snapshot.schedules, screenStarted, latestOwner)
+            .copy(academicPeriod = snapshot.academicPeriod, observedWeeks = snapshot.observedWeeks)
+        }
       }
     }
   }
 
   private fun publishPersonalSyncCompletion(context: PersonalSyncContext) {
-    val finalCache = cacheStore.localCache.value
+    val finalCache = cacheFor(context.syncAccount())
     screen.update {
-      if (!context.stillCurrent() || !it.hasSameAccount(context.syncAccount())) {
+      val latestOwner = context.syncAccount()
+      if (!it.hasSession ||
+        it.logoutPending ||
+        it.cacheClearing ||
+        !context.stillCurrent() ||
+        (!it.hasSameAccount(latestOwner) && !it.resolvesStudent(latestOwner))
+      ) {
         it
       } else if (it.sync.preparing && context.unavailable.isEmpty()) {
         it.copy(sync = it.sync.copy(error = "ЭИОС пока не вернула личное расписание."))
       } else {
-        it.afterSynchronization(finalCache.schedules, screenStarted, context.syncAccount())
+        val snapshot = finalCache?.takeIf { candidate ->
+          candidate.owner?.matchesScheduleAccount(latestOwner) == true
+        } ?: cacheFor(latestOwner)
+        if (snapshot == null) {
+          it
+        } else {
+          it.afterSynchronization(snapshot.schedules, screenStarted, latestOwner)
+        }
       }
     }
   }
@@ -538,7 +577,7 @@ internal class OwnScheduleViewModel(
     } else {
       context.personalKey
     }
-    val hasCached = key != null && cacheStore.localCache.value.scheduleFor(key) != null
+    val hasCached = key != null && cacheFor(context.syncAccount())?.scheduleFor(key) != null
     val failure = error.failureFor(
       FailedOperation.PERSONAL,
       hasCached,
@@ -601,20 +640,38 @@ internal class OwnScheduleViewModel(
     }
   }
 
+  private fun canPublishSemesterCoverage(
+    state: ScheduleDisplay,
+    choiceKey: Pair<ScheduleKind, Int>,
+    token: Any,
+    activeAccount: AccountIdentity,
+    cache: LocalScheduleCache,
+  ): AccountIdentity? {
+    val latestAccount = authRepository.currentAccount() ?: return null
+    val valid = state.hasSession &&
+      !state.logoutPending &&
+      !state.cacheClearing &&
+      activeAccount.matchesScheduleAccount(latestAccount) &&
+      isCurrentPersonalSync(token) &&
+      scheduleOperations.syncCanPublish(choiceKey) &&
+      !hasActiveScheduleRefresh(choiceKey) &&
+      (state.hasSameAccount(latestAccount) || state.resolvesStudent(latestAccount)) &&
+      cache.owner?.matchesScheduleAccount(latestAccount) == true
+    return latestAccount.takeIf { valid }
+  }
+
   private fun publishSemesterCoverage(choice: Choice, token: Any, account: AccountIdentity) {
     if (!isCurrentPersonalSync(token) || !scheduleOperations.syncCanPublish(choice.key)) {
       return
     }
-    val downloaded = cacheStore.localCache.value.scheduleFor(choice.key) ?: return
-    val active = hasActiveScheduleRefresh(choice.key)
+    val activeAccount = authRepository.currentAccount()
+      ?.takeIf { account.matchesScheduleAccount(it) }
+      ?: return
+    val cache = cacheFor(activeAccount) ?: return
+    val downloaded = cache.scheduleFor(choice.key) ?: return
     screen.update {
-      if (it.logoutPending ||
-        it.cacheClearing ||
-        !it.hasSameAccount(account) ||
-        active
-      ) {
-        return@update it
-      }
+      val latestAccount = canPublishSemesterCoverage(it, choice.key, token, activeAccount, cache)
+        ?: return@update it
       val shown = it.schedule
       val updated = when {
         shown == null || shown.choice.key != choice.key -> shown
@@ -624,7 +681,7 @@ internal class OwnScheduleViewModel(
 
         else -> shown
       }
-      it.copy(
+      it.withAccount(latestAccount).copy(
         schedule = updated,
         saved = (listOf(downloaded) + it.saved).distinctBy { table -> table.choice.key },
       )

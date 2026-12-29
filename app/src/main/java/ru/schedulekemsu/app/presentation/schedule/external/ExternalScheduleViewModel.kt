@@ -74,8 +74,12 @@ internal class ExternalScheduleViewModel(
   private val active = MutableStateFlow(false)
   private val screen = MutableStateFlow(ScheduleDisplay())
   private val loads = ScheduleLoadState(screen, scheduleOperations)
+
+  @Volatile
   private var warmedVisitId: Long? = null
   private var cacheGeneration: Long? = null
+
+  @Volatile
   private var needsOpen = true
   private val navigationRequestChannel =
     Channel<Pair<Long, ScheduleNavigationRequest>>(Channel.BUFFERED)
@@ -255,7 +259,14 @@ internal class ExternalScheduleViewModel(
   }
 
   fun showRecoveryNotice(message: String) {
-    if (active.value && screen.value.hasSession) screen.update { it.copy(message = message) }
+    if (!active.value) return
+    screen.update { state ->
+      if (active.value && state.hasSession && !state.logoutPending) {
+        state.copy(message = message)
+      } else {
+        state
+      }
+    }
   }
 
   fun retry() {
@@ -327,17 +338,38 @@ internal class ExternalScheduleViewModel(
     loads.startOpening(key, token, job)
   }
 
-  private fun publishCoverage(stillCurrent: () -> Boolean) {
-    val downloaded = cacheStore.localCache.value.scheduleFor(target.choice.key) ?: return
+  private fun publishCoverage(
+    account: AccountIdentity,
+    stillCurrent: (ScheduleDisplay) -> Boolean,
+  ) {
+    val activeAccount = authRepository.currentAccount()
+      ?.takeIf { account.matchesScheduleAccount(it) }
+      ?: return
+    val cache = cacheStore.localCache.value
+      .takeIf { it.owner?.matchesScheduleAccount(activeAccount) == true }
+      ?: return
+    val downloaded = cache.scheduleFor(target.choice.key) ?: return
     screen.update { state ->
       val shown = state.schedule ?: return@update state
-      if (!stillCurrent()) return@update state
+      val latestAccount = authRepository.currentAccount()
+      if (!state.hasSession ||
+        state.logoutPending ||
+        state.cacheClearing ||
+        state.scheduleVisit?.id != target.visitId ||
+        state.openedSchedule?.key != target.choice.key ||
+        latestAccount == null ||
+        !activeAccount.matchesScheduleAccount(latestAccount) ||
+        cache.owner?.matchesScheduleAccount(latestAccount) != true ||
+        !stillCurrent(state)
+      ) {
+        return@update state
+      }
       val merged = if (shown.snapshot.periodKey == downloaded.snapshot.periodKey) {
         shown.withMissingWeeksFrom(downloaded)
       } else {
         downloaded
       }
-      state.copy(
+      state.withAccount(latestAccount).copy(
         schedule = merged,
         saved = listOf(merged),
       )
@@ -351,12 +383,13 @@ internal class ExternalScheduleViewModel(
     val current = screen.value
     val visit = current.scheduleVisit ?: return
     val key = choice.key
+    val activeAccount = authRepository.currentAccount() ?: return
     if (current.selectedDay != selectedDay || warmedVisitId == visit.id ||
       isOpening(key) ||
       hasActiveScheduleRefresh(key) ||
       !connections.value.online ||
       authRepository.authorization.value.phase.waitsForUser ||
-      !current.hasSameAccount(authRepository.currentAccount())
+      current.account?.matchesScheduleAccount(activeAccount) != true
     ) {
       return
     }
@@ -375,12 +408,20 @@ internal class ExternalScheduleViewModel(
     ) {
       try {
         val start = cacheStore.capture()
-        val cached = cacheStore.localCache.value.scheduleFor(key)
-        val stillCurrent = {
+        val cached = cacheStore.localCache.value
+          .takeIf { it.owner?.matchesScheduleAccount(account) == true }
+          ?.scheduleFor(key)
+        val stillCurrentFor: (ScheduleDisplay) -> Boolean = { state ->
           cacheStore.isCalendarCurrent(start) &&
-            scheduleOperations.owns(loads.owner, ScheduleTask.WARM, token, loads.destination()) &&
+            scheduleOperations.owns(
+              loads.owner,
+              ScheduleTask.WARM,
+              token,
+              loads.destination(state),
+            ) &&
             !hasActiveScheduleRefresh(key)
         }
+        val stillCurrent = { stillCurrentFor(screen.value) }
         val semester = awaitScheduleResult(180_000L) {
           externalScheduleRepository.loadOpenedSemester(choice, cached, selectedDay, stillCurrent)
         }
@@ -389,7 +430,7 @@ internal class ExternalScheduleViewModel(
         }
         persistSchedules(semester.tables, stillCurrent)
         if (stillCurrent()) {
-          publishCoverage(stillCurrent)
+          publishCoverage(account, stillCurrentFor)
         }
       } catch (cancelled: CancellationException) {
         throw cancelled

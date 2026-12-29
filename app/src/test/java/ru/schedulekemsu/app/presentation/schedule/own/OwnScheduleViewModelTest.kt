@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +30,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.AcademicPeriod
 import ru.schedulekemsu.app.AccountType
+import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
@@ -48,6 +50,8 @@ import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.academicPeriod
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
+import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
@@ -56,9 +60,12 @@ import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
+import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
 import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
+import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleAdmission
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleWork
@@ -861,6 +868,222 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
     }
   }
 
+  @Test
+  fun ensureScheduleDayRejectsMismatchedCacheOwnerAndRevokedAdmissionWhileAllowingStudentRole() =
+    runBlocking {
+      val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+      val api = testApi(coordinator = testCoordinator(clock)) {
+        error("No network expected when testing local cache ownership guards")
+      }
+      val container = createContainer(
+        api = api,
+        clock = clock,
+        networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = false)),
+      )
+      val actionsScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+      try {
+        val anchorMonday = mondayOf(kemerovoDay(FIXED_NOW_MILLIS))
+        val uncoveredDay = anchorMonday + 7
+        val shortTable = ScheduleSnapshot(
+          id = 42,
+          name = "ПИ-251",
+          kind = ScheduleKind.GROUP,
+          week = Week.ODD,
+          body = Json.decodeFromString(GROUP_RESPONSE),
+          savedAt = "2026-12-01T10:00:00.000",
+          personal = true,
+          referenceDay = anchorMonday,
+          referenceWeek = 1,
+          weekIds = mapOf(1 to 201),
+          firstDay = anchorMonday,
+          lastDay = anchorMonday + 6,
+          storedPeriodKey = "semester:1",
+          semesterId = 1,
+          receivedAt = FIXED_NOW_MILLIS,
+        ).table()
+        val longTable = coveredSemesterMatrix(anchorMonday, anchorMonday, anchorMonday + 13)
+          .snapshot.copy(storedPeriodKey = "semester:1").table()
+        val calendar = LocalAcademicCalendar(
+          period = checkNotNull(
+            academicPeriod("semester:1", anchorMonday, 1, listOf(1, 2)),
+          ),
+          observedWeeks = mapOf(
+            anchorMonday to ObservedAcademicWeek(anchorMonday, 1, Week.ODD),
+            uncoveredDay to ObservedAcademicWeek(uncoveredDay, 2, Week.EVEN),
+          ),
+        )
+        assertFalse(ScheduleDateQuery.isDayCovered(shortTable, uncoveredDay, calendar))
+        assertTrue(ScheduleDateQuery.isDayCovered(longTable, uncoveredDay, calendar))
+
+        // Separate cacheStore retains account A's snapshot even after auth switches to account B.
+        val staleCacheStore = ScheduleCacheStore(container.authorizedClient)
+        container.authRepository.session = studentSession("student-a")
+        assertTrue(staleCacheStore.seedLocalCache(listOf(longTable), calendar))
+
+        container.authRepository.session = studentSession("student-b")
+        val accountB = checkNotNull(container.authRepository.currentAccount())
+        container.scheduleOperations.admit(accountB)
+
+        val screen = MutableStateFlow(
+          ScheduleDisplay(
+            hasSession = true,
+            account = accountB,
+            selectedDay = uncoveredDay,
+            schedule = shortTable,
+            saved = listOf(shortTable),
+            academicPeriod = calendar.period,
+            observedWeeks = calendar.observedWeeks,
+          ),
+        )
+        val loads = ScheduleLoadState(screen, container.scheduleOperations)
+        val actions = ScheduleDayActions(
+          scope = actionsScope,
+          loads = loads,
+          authRepository = container.authRepository,
+          cacheStore = staleCacheStore,
+          directoryRepository = container.directoryRepository,
+          externalScheduleRepository = container.externalScheduleRepository,
+          online = { false },
+          accountStorageContextProvider = { EmptyCoroutineContext },
+          retryInitialSchedule = {},
+          refreshCalendar = { _, _ -> },
+          navigate = { _, _ -> },
+          diagnosticLog = {},
+        )
+
+        // Case 1: cache belongs to student-a -> must NOT be published into student-b's screen.
+        actions.ensureScheduleDay(GROUP_CHOICE, uncoveredDay)
+        assertEquals(shortTable, screen.value.schedule)
+
+        // Case 2: cache belongs to student-b, but admission was already revoked (SigningOut).
+        assertTrue(staleCacheStore.seedLocalCache(listOf(longTable), calendar))
+        container.scheduleOperations.revokeAll(ScheduleAdmission.SigningOut)
+        actions.ensureScheduleDay(GROUP_CHOICE, uncoveredDay)
+        assertEquals(shortTable, screen.value.schedule)
+
+        // Case 3: same-generation legacy role == null -> STUDENT refinement still succeeds.
+        container.scheduleOperations.revokeAll(ScheduleAdmission.Closed)
+        val legacySession = Session(
+          login = "student-legacy",
+          access = "access-legacy",
+          refresh = "refresh-legacy",
+          teacherName = null,
+          accountType = null,
+        )
+        container.authRepository.session = legacySession
+        val unresolved = checkNotNull(container.authRepository.currentAccount())
+        assertTrue(staleCacheStore.seedLocalCache(listOf(longTable), calendar))
+        container.scheduleOperations.admit(unresolved)
+        screen.value = ScheduleDisplay(
+          hasSession = true,
+          account = unresolved,
+          selectedDay = uncoveredDay,
+          schedule = shortTable,
+          saved = listOf(shortTable),
+          academicPeriod = calendar.period,
+          observedWeeks = calendar.observedWeeks,
+        )
+        val resolved = container.authorizedClient.recognizeStudentIfUnresolved(unresolved)
+        assertEquals(unresolved.sessionGeneration, resolved.sessionGeneration)
+        assertEquals(AccountType.STUDENT, resolved.role)
+
+        actions.ensureScheduleDay(GROUP_CHOICE, uncoveredDay)
+        assertEquals(longTable, screen.value.schedule)
+        assertEquals(resolved, screen.value.account)
+      } finally {
+        actionsScope.cancel()
+        container.close()
+      }
+    }
+
+  @Test
+  fun clearingAndAccountSwitchRejectLatePersonalSyncPublicationAndPreserveSelectedDay() =
+    runBlocking {
+      val tableEntered = CompletableDeferred<Unit>()
+      val tableRelease = CompletableDeferred<Unit>()
+      val clearEntered = CompletableDeferred<Unit>()
+      val clearRelease = CompletableDeferred<Unit>()
+      val calls = AtomicInteger()
+      val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+      val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = true))
+      val api = testApi(coordinator = testCoordinator(clock)) { req ->
+        when (req.url.encodedPath) {
+          "/api/schedule/integration/currentGroupList" -> req.reply(200, OWN_GROUPS)
+
+          "/api/schedule/integration/currentDayInfo" -> req.reply(200, CURRENT_DAY_INFO)
+
+          "/api/schedule/integration/weekList" -> req.reply(200, WEEK_LIST)
+
+          "/api/schedule/integration/getGroupSheduleTable" -> {
+            if (calls.incrementAndGet() == 1) {
+              tableEntered.complete(Unit)
+              tableRelease.await()
+            }
+            req.reply(200, GROUP_RESPONSE)
+          }
+
+          else -> req.reply(503, "{}")
+        }
+      }
+      val container = createContainer(
+        api = api,
+        clock = clock,
+        networkStatus = networkStatus,
+        settingsStorage = object : SettingsStorage {
+          override suspend fun selectedSubgroups(login: String) = emptyMap<Int, Int>()
+          override suspend fun setSelectedSubgroup(login: String, groupId: Int, subgroupId: Int?) =
+            emptyMap<Int, Int>()
+
+          override suspend fun cacheUsage(login: String) = CacheUsage(0L, 0L, 0L, 0L)
+          override suspend fun clearCachedData(login: String) {
+            clearEntered.complete(Unit)
+            clearRelease.await()
+          }
+        },
+        readStoredSession = { studentSession("student-sync-a") },
+      )
+      val store = ViewModelStore()
+      try {
+        val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+          AppSessionViewModel::class.java,
+        ]
+        val model = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+          OwnScheduleViewModel::class.java,
+        ]
+        model.onScreenStarted()
+        withTimeout(5_000L) { tableEntered.await() }
+
+        val customDay = kemerovoDay(FIXED_NOW_MILLIS) + 3
+        model.selectDay(customDay)
+        model.awaitSchedule { state -> state.selectedDay == customDay }
+
+        // Clearing keeps selectedDay and reflects offline changes without stale sync publication.
+        val clearJob = launch(Dispatchers.Default) {
+          runCatching { container.settingsRepository.clearCachedData("student-sync-a") }
+        }
+        withTimeout(5_000L) { clearEntered.await() }
+        networkStatus.setOnline(false)
+        val clearingState = model.awaitSchedule { state -> state.cacheClearing && state.offline }
+        assertEquals(customDay, clearingState.selectedDay)
+
+        // Switching to student-b releases student-a's sync response without leaking it into B.
+        container.authRepository.session = studentSession("student-sync-b")
+        clearRelease.complete(Unit)
+        clearJob.join()
+        tableRelease.complete(Unit)
+        val switched = model.awaitSchedule { state ->
+          state.hasSession && state.account?.login == "student-sync-b"
+        }
+        assertNull(switched.visibleSchedule)
+        assertTrue(switched.offline)
+      } finally {
+        clearRelease.complete(Unit)
+        tableRelease.complete(Unit)
+        store.clear()
+        container.close()
+      }
+    }
+
   private suspend fun OwnScheduleViewModel.awaitSchedule(
     predicate: (ScheduleDisplay) -> Boolean,
   ): ScheduleDisplay = withTimeout(5_000L) {
@@ -924,6 +1147,7 @@ internal object ScheduleFixtures {
     networkStatus: NetworkStatusProvider = StaticNetworkStatusProvider(
       ScheduleConnection(online = true),
     ),
+    settingsStorage: SettingsStorage? = null,
     readStoredSession: suspend () -> Session? = { null },
   ): AppContainer {
     val policy = NetworkPolicy()
@@ -935,6 +1159,7 @@ internal object ScheduleFixtures {
       networkStatus = networkStatus,
       api = api,
       localData = null,
+      settingsStorage = settingsStorage,
       readStoredSession = readStoredSession,
       containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
       viewModelScopeFactory = { CoroutineScope(SupervisorJob() + Dispatchers.Default) },

@@ -52,7 +52,11 @@ internal class ProfileViewModel(
   private val accountStorageContextProvider: () -> CoroutineContext = { EmptyCoroutineContext },
   coroutineScope: CoroutineScope? = null,
 ) : ViewModel(coroutineScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) {
-  private class ActiveProfileRequest(val job: Job, val work: NetworkWork)
+  private class ActiveProfileRequest(
+    val job: Job,
+    val work: NetworkWork,
+    var applyImmediately: Boolean,
+  )
 
   private val localState = MutableStateFlow(
     ProfileUiState(
@@ -65,7 +69,6 @@ internal class ProfileViewModel(
 
   private val requestLock = Any()
   private var activeRequest: ActiveProfileRequest? = null
-  private var applyImmediately = false
 
   @Volatile
   private var screenStarted = false
@@ -135,7 +138,6 @@ internal class ProfileViewModel(
       }
       return
     }
-    applyImmediately = immediate
     if (immediate) {
       applySavedProfile()
     }
@@ -155,8 +157,14 @@ internal class ProfileViewModel(
         val waitsForUser = sessionState.authorization.phase.waitsForUser
         if (localState.value.account != account) {
           cancelProfileRequest()
-          localState.value =
-            ProfileUiState(account = account, profile = profileRepository.cachedProfile())
+          val cached = if (account != null) profileRepository.cachedProfile() else null
+          localState.update { current ->
+            if (current.account == account) {
+              current
+            } else {
+              ProfileUiState(account = account, profile = cached)
+            }
+          }
           if (profileScreenVisible && account != null) {
             refreshProfile(immediate = true)
           }
@@ -281,9 +289,9 @@ internal class ProfileViewModel(
 
   private fun promoteExistingRequest(immediate: Boolean, userRequested: Boolean): Boolean {
     val existing = synchronized(requestLock) {
-      activeRequest?.also {
+      activeRequest?.also { request ->
         if (immediate) {
-          applyImmediately = true
+          request.applyImmediately = true
         }
       }
     } ?: return false
@@ -315,12 +323,34 @@ internal class ProfileViewModel(
         userRequested = userRequested,
       )
     }
-    synchronized(requestLock) {
-      if (activeRequest != null || !isSameAccount(account)) {
-        job.cancel()
-        return
+    var promotedWork: NetworkWork? = null
+    val registered = synchronized(requestLock) {
+      val existing = activeRequest
+      when {
+        existing != null -> {
+          if (immediate) {
+            existing.applyImmediately = true
+          }
+          if (userRequested) {
+            promotedWork = existing.work
+          }
+          false
+        }
+
+        !isSameAccount(account) -> false
+
+        else -> {
+          activeRequest = ActiveProfileRequest(job, work, applyImmediately = immediate)
+          true
+        }
       }
-      activeRequest = ActiveProfileRequest(job, work)
+    }
+    if (!registered) {
+      job.cancel()
+      promotedWork?.let { activeWork ->
+        network.promote(activeWork, NetworkPriority.INTERACTIVE)
+      }
+      return
     }
     job.invokeOnCompletion {
       synchronized(requestLock) {
@@ -363,6 +393,7 @@ internal class ProfileViewModel(
       }
       executeNetworkProfileLoad(
         account = account,
+        requestJob = requestJob,
         cachedProfile = cachedProfile,
         immediate = immediate,
         userRequested = userRequested,
@@ -426,6 +457,7 @@ internal class ProfileViewModel(
 
   private suspend fun executeNetworkProfileLoad(
     account: AccountIdentity,
+    requestJob: Job,
     cachedProfile: UserProfile?,
     immediate: Boolean,
     userRequested: Boolean,
@@ -475,7 +507,8 @@ internal class ProfileViewModel(
             return@update current
           }
           val parts = resolvePendingParts(current.pendingProfileParts, updated.role)
-          val displayedProfile = if (applyImmediately || !screenStarted || cachedProfile == null) {
+          val applyNow = shouldApplyImmediately(requestJob)
+          val displayedProfile = if (applyNow || !screenStarted || cachedProfile == null) {
             updated
           } else {
             current.profile
@@ -484,6 +517,11 @@ internal class ProfileViewModel(
         }
       },
     )
+  }
+
+  private fun shouldApplyImmediately(requestJob: Job): Boolean = synchronized(requestLock) {
+    val active = activeRequest
+    active != null && active.job === requestJob && active.applyImmediately
   }
 
   private fun resolvePendingParts(

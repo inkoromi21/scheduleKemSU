@@ -334,4 +334,71 @@ internal class ExternalScheduleViewModelTest : EiosApiTestSupport() {
       container.close()
     }
   }
+
+  @Test
+  fun revokedAdmissionRejectsLateExternalRefreshAndRecoveryNotice() = runBlocking {
+    val refreshEntered = CompletableDeferred<Unit>()
+    val refreshRelease = CompletableDeferred<Unit>()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(coordinator = testCoordinator(clock)) { req ->
+      when (req.url.encodedPath) {
+        "/api/schedule/integration/currentDayInfo" -> req.reply(200, CURRENT_DAY_INFO)
+
+        "/api/schedule/integration/weekList" -> req.reply(200, WEEK_LIST)
+
+        "/api/schedule/integration/getGroupSheduleTable" -> {
+          refreshEntered.complete(Unit)
+          refreshRelease.await()
+          req.reply(200, GROUP_RESPONSE)
+        }
+
+        else -> req.reply(503, "{}")
+      }
+    }
+    val container = createContainer(
+      api = api,
+      clock = clock,
+      readStoredSession = { studentSession("student-ext") },
+    )
+    val store = ViewModelStore()
+    try {
+      val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+        AppSessionViewModel::class.java,
+      ]
+      withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
+
+      val anchorMonday = mondayOf(kemerovoDay(FIXED_NOW_MILLIS))
+      val seeded = coveredSemesterMatrix(anchorMonday, anchorMonday, anchorMonday + 6)
+      container.cacheStore.seedLocalCache(
+        listOf(seeded),
+        LocalAcademicCalendar(
+          period = AcademicPeriod("2026-fall", anchorMonday, anchorMonday + 6, anchorMonday),
+          observedWeeks = mapOf(anchorMonday to ObservedAcademicWeek(anchorMonday, 1, Week.ODD)),
+        ),
+      )
+
+      val visit = container.open(store, 21L, anchorMonday)
+      visit.awaitVisit { it.schedule != null && it.openingSchedules.isEmpty() }
+
+      visit.retry()
+      withTimeout(5_000L) { refreshEntered.await() }
+
+      // Switching day revokes the in-flight manual refresh for the old day.
+      val nextDay = anchorMonday + 1
+      visit.selectDay(nextDay)
+      visit.awaitVisit { it.selectedDay == nextDay && it.manualRefreshes.isEmpty() }
+      refreshRelease.complete(Unit)
+
+      // Revoking session resets the visit and prevents recovery notices on the closed state.
+      shell.logout()
+      val closed = withTimeout(5_000L) { visit.uiState.first { !it.schedule.hasSession } }
+      visit.showRecoveryNotice("Устаревшее сообщение")
+      assertNull(closed.schedule.schedule)
+      assertNull(visit.uiState.value.schedule.message)
+    } finally {
+      refreshRelease.complete(Unit)
+      store.clear()
+      container.close()
+    }
+  }
 }

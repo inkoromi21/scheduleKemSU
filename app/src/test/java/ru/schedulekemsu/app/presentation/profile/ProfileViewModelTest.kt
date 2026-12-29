@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import io.ktor.utils.io.ByteReadChannel
 import java.io.IOException
 import java.util.Base64
+import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.minutes
@@ -12,6 +13,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -381,6 +385,82 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
       firstStore.clear()
       secondStore.clear()
       container.close()
+    }
+  }
+
+  @Test
+  fun concurrentBackgroundAndImmediateProfileRefreshNeverLosesImmediateApplication() = runBlocking {
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    repeat(8) { round ->
+      val identityEntered = CompletableDeferred<Unit>()
+      val identityRelease = CompletableDeferred<Unit>()
+      val userInfoEntered = CompletableDeferred<Unit>()
+      val userInfoRelease = CompletableDeferred<Unit>()
+      val api = testApi(coordinator = testCoordinator(clock)) { request ->
+        when (request.url.encodedPath) {
+          EiosSessionManager.PROFILE -> {
+            identityEntered.complete(Unit)
+            identityRelease.await()
+            request.reply(200, STUDENT_IDENTITY_FULL)
+          }
+
+          "/api/schedule/integration/currentGroupList" -> request.reply(200, OWN_GROUPS)
+
+          ProfileRequest.USER_INFO.path -> {
+            userInfoEntered.complete(Unit)
+            userInfoRelease.await()
+            request.reply(200, USER_INFO_WITHOUT_PHOTO)
+          }
+
+          else -> request.reply(404, "{}")
+        }
+      }
+      val container = createContainer(api = api, clock = clock)
+      val store = ViewModelStore()
+      try {
+        container.authRepository.session = studentSession("student-race-$round")
+        container.profileRepository.saveProfile(
+          UserProfile(role = AccountType.STUDENT, name = "Кэшированный Профиль"),
+        )
+        val viewModel = ViewModelProvider(store, container.profileViewModelFactory)[
+          ProfileViewModel::class.java,
+        ]
+        viewModel.onScreenStarted()
+        viewModel.awaitState { state -> state.profile?.name == "Кэшированный Профиль" }
+
+        // Synchronize background (immediate=false) and foreground (immediate=true) starts.
+        val barrier = CyclicBarrier(2)
+        coroutineScope {
+          val background = async(Dispatchers.Default) {
+            barrier.await()
+            viewModel.refreshProfile(immediate = false, userRequested = false)
+          }
+          val foreground = async(Dispatchers.Default) {
+            barrier.await()
+            viewModel.refreshProfile(immediate = true, userRequested = true)
+          }
+          awaitAll(background, foreground)
+        }
+
+        withTimeout(5_000L) { identityEntered.await() }
+        identityRelease.complete(Unit)
+        withTimeout(5_000L) { userInfoEntered.await() }
+
+        // Because immediate=true was requested, identity part MUST apply before userInfo completes.
+        val progressive = viewModel.awaitState { state ->
+          state.profileLoading && state.profile?.name == "Петров Пётр Петрович"
+        }
+        assertEquals("Петров Пётр Петрович", progressive.profile?.name)
+        assertTrue(progressive.profileLoading)
+
+        userInfoRelease.complete(Unit)
+        viewModel.awaitState { state -> !state.profileLoading }
+      } finally {
+        identityRelease.complete(Unit)
+        userInfoRelease.complete(Unit)
+        store.clear()
+        container.close()
+      }
     }
   }
 

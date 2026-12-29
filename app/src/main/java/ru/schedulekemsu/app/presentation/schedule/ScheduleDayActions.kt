@@ -20,6 +20,7 @@ import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.awaitScheduleResult
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
+import ru.schedulekemsu.app.data.schedule.cache.LocalScheduleCache
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
@@ -59,7 +60,74 @@ internal class ScheduleDayActions(
     val account: AccountIdentity,
     val failedOperation: FailedOperation,
     val isCurrent: () -> Boolean,
+    val isCurrentFor: (ScheduleDisplay) -> Boolean,
   )
+
+  private fun isAdmissionCurrent(account: AccountIdentity): Boolean =
+    loads.operations.isAdmitted(account)
+
+  private fun cacheFor(account: AccountIdentity): LocalScheduleCache? =
+    cacheStore.localCache.value.takeIf { it.owner?.matchesScheduleAccount(account) == true }
+
+  private fun isParticipantOriginCurrent(
+    state: ScheduleDisplay,
+    origin: ScheduleDisplay,
+    sourceKey: Pair<ScheduleKind, Int>,
+    account: AccountIdentity,
+    isCurrent: () -> Boolean,
+  ): Boolean {
+    val activeAccount = authRepository.currentAccount() ?: return false
+    return isCurrent() &&
+      state.hasSession &&
+      !state.logoutPending &&
+      !state.cacheClearing &&
+      account.matchesScheduleAccount(activeAccount) &&
+      state.account?.matchesScheduleAccount(activeAccount) == true &&
+      state.section == origin.section &&
+      state.scheduleVisit == origin.scheduleVisit &&
+      state.visibleSchedule?.choice?.key == sourceKey
+  }
+
+  private fun canPublishCachedDay(
+    state: ScheduleDisplay,
+    origin: ScheduleDisplay,
+    key: Pair<ScheduleKind, Int>,
+    activeAccount: AccountIdentity,
+    cache: LocalScheduleCache,
+  ): AccountIdentity? {
+    val latestAccount = authRepository.currentAccount() ?: return null
+    val valid = state.hasSession &&
+      state.section == ScheduleSection.OWN &&
+      !state.cacheClearing &&
+      !state.logoutPending &&
+      state.scheduleVisit?.id == origin.scheduleVisit?.id &&
+      state.refreshableSchedule?.key == key &&
+      state.selectedDay == origin.selectedDay &&
+      activeAccount.matchesScheduleAccount(latestAccount) &&
+      state.account?.matchesScheduleAccount(latestAccount) == true &&
+      isAdmissionCurrent(latestAccount) &&
+      cache.owner?.matchesScheduleAccount(latestAccount) == true &&
+      cacheStore.localCache.value.owner?.matchesScheduleAccount(latestAccount) == true
+    return latestAccount.takeIf { valid }
+  }
+
+  private fun canPublishRefreshResult(
+    state: ScheduleDisplay,
+    context: ScheduleRefreshContext,
+    activeAccount: AccountIdentity,
+    cache: LocalScheduleCache?,
+  ): AccountIdentity? {
+    val latestAccount = authRepository.currentAccount() ?: return null
+    val valid = activeAccount.matchesScheduleAccount(latestAccount) &&
+      context.isCurrentFor(state) &&
+      state.hasSession &&
+      !state.logoutPending &&
+      !state.cacheClearing &&
+      state.account?.matchesScheduleAccount(latestAccount) == true &&
+      state.refreshableSchedule?.key == context.choice.key &&
+      (cache == null || cache.owner?.matchesScheduleAccount(latestAccount) == true)
+    return latestAccount.takeIf { valid }
+  }
 
   fun restoreSessionForRefresh(slot: ScheduleRefreshSlot?, day: Int): Boolean {
     if (!authRepository.authorization.value.phase.waitsForUser) return false
@@ -93,7 +161,9 @@ internal class ScheduleDayActions(
     loads.launchTracked(scope, ScheduleTask.PARTICIPANT) { isCurrent ->
       val choices = try {
         lookupParticipant(account, kind) {
-          val cached = cacheStore.localCache.value.schedules
+          val activeAccount = authRepository.currentAccount()
+            ?.takeIf { account.matchesScheduleAccount(it) }
+          val cached = activeAccount?.let(::cacheFor)?.schedules.orEmpty()
           directoryRepository.relatedSchedules(name, kind, origin.saved + cached)
         }
       } catch (cancelled: CancellationException) {
@@ -101,23 +171,20 @@ internal class ScheduleDayActions(
       } catch (_: Exception) {
         emptyList()
       }
-      val current = screen.value
       coroutineContext.ensureActive()
-      if (!isCurrent() || !account.matchesScheduleAccount(authRepository.currentAccount()) ||
-        !current.hasSameAccount(account) ||
-        current.logoutPending ||
-        current.section != origin.section ||
-        current.scheduleVisit != origin.scheduleVisit ||
-        current.visibleSchedule?.choice?.key != source.key
-      ) {
+      if (!isParticipantOriginCurrent(screen.value, origin, source.key, account, isCurrent)) {
         return@launchTracked
       }
       val target = choices.singleOrNull()
       if (target != null) {
         navigate(generation, ScheduleNavigationRequest.OpenSchedule(target, day))
       } else {
-        screen.update {
-          it.copy(message = "Не удалось однозначно определить расписание для «$name».")
+        screen.update { state ->
+          if (!isParticipantOriginCurrent(state, origin, source.key, account, isCurrent)) {
+            state
+          } else {
+            state.copy(message = "Не удалось однозначно определить расписание для «$name».")
+          }
         }
       }
     }
@@ -157,12 +224,15 @@ internal class ScheduleDayActions(
   fun ensureScheduleDay(choice: Choice, selectedDay: Int, retry: Boolean = false) {
     val current = screen.value
     val key = choice.key
+    val activeAccount = authRepository.currentAccount()
+      ?.takeIf { current.account?.matchesScheduleAccount(it) == true }
+      ?: return
     if (!current.hasSession ||
       current.section != ScheduleSection.OWN ||
       current.cacheClearing ||
       current.logoutPending ||
       current.refreshableSchedule?.key != key ||
-      !current.hasSameAccount(authRepository.currentAccount())
+      !isAdmissionCurrent(activeAccount)
     ) {
       return
     }
@@ -179,16 +249,7 @@ internal class ScheduleDayActions(
     ) {
       return
     }
-    val cache = cacheStore.localCache.value
-    val cached = cache.scheduleFor(key)
-    if (ScheduleDateQuery.isDayCovered(cached, selectedDay, cache.calendar)) {
-      screen.update {
-        it.copy(
-          schedule = cached,
-          academicPeriod = cache.academicPeriod,
-          observedWeeks = cache.observedWeeks,
-        )
-      }
+    if (applyCachedScheduleDay(current, key, selectedDay, activeAccount)) {
       return
     }
     if (!online() ||
@@ -198,6 +259,29 @@ internal class ScheduleDayActions(
       return
     }
     requestScheduleRefresh(choice, selectedDay, ScheduleRefreshSlot.DAY, userRequested = retry)
+  }
+
+  private fun applyCachedScheduleDay(
+    origin: ScheduleDisplay,
+    key: Pair<ScheduleKind, Int>,
+    selectedDay: Int,
+    activeAccount: AccountIdentity,
+  ): Boolean {
+    val cache = cacheFor(activeAccount) ?: return false
+    val cached = cache.scheduleFor(key) ?: return false
+    if (!ScheduleDateQuery.isDayCovered(cached, selectedDay, cache.calendar)) {
+      return false
+    }
+    screen.update { state ->
+      val latestAccount = canPublishCachedDay(state, origin, key, activeAccount, cache)
+        ?: return@update state
+      state.withAccount(latestAccount).copy(
+        schedule = cached,
+        academicPeriod = cache.academicPeriod,
+        observedWeeks = cache.observedWeeks,
+      )
+    }
+    return true
   }
 
   fun refreshVisibleSchedule(selectedDay: Int, missingDay: Boolean) {
@@ -229,10 +313,16 @@ internal class ScheduleDayActions(
       return
     }
     val account = authRepository.currentAccount() ?: return
-    val cachedSchedules = cacheStore.localCache.value.schedules
+    val cachedSchedules = cacheStore.localCache.value
+      .takeIf { it.owner?.matchesScheduleAccount(account) == true }
+      ?.schedules
+      .orEmpty()
     val knownPersonal = (listOfNotNull(current.visibleSchedule) + current.saved + cachedSchedules)
       .any { it.choice.key == key && it.snapshot.personal }
     val requestToken = Any()
+    val isCurrentFor: (ScheduleDisplay) -> Boolean = { state ->
+      loads.operations.owns(loads.owner, slot.task, requestToken, loads.destination(state))
+    }
     val context = ScheduleRefreshContext(
       choice = choice,
       selectedDay = selectedDay,
@@ -242,9 +332,8 @@ internal class ScheduleDayActions(
       knownPersonal = knownPersonal,
       account = account,
       failedOperation = resolveFailedOperation(slot, knownPersonal, choice.kind),
-      isCurrent = {
-        loads.operations.owns(loads.owner, slot.task, requestToken, loads.destination())
-      },
+      isCurrent = { isCurrentFor(screen.value) },
+      isCurrentFor = isCurrentFor,
     )
     val operation = if (knownPersonal) NetworkOperation.PERSONAL_SCHEDULE else null
     val job = scope.launch(
@@ -262,8 +351,9 @@ internal class ScheduleDayActions(
     target: ScheduleDayRequest,
     slot: ScheduleRefreshSlot,
   ): Boolean {
+    val activeAccount = authRepository.currentAccount() ?: return false
     if (!current.hasSession ||
-      !current.hasSameAccount(authRepository.currentAccount()) ||
+      current.account?.matchesScheduleAccount(activeAccount) != true ||
       !online() ||
       current.cacheClearing ||
       current.logoutPending ||
@@ -320,9 +410,13 @@ internal class ScheduleDayActions(
 
   private fun publishScheduleRefreshResult(context: ScheduleRefreshContext, table: TimeTable) {
     val key = context.choice.key
+    val activeAccount = authRepository.currentAccount()
+      ?.takeIf { context.account.matchesScheduleAccount(it) }
+      ?: return
     val cache = cacheStore.localCache.value
-    val cached = cache.scheduleFor(key)
-    val calendar = cache.calendar
+      .takeIf { it.owner?.matchesScheduleAccount(activeAccount) == true }
+    val cached = cache?.scheduleFor(key)
+    val calendar = cache?.calendar ?: screen.value.academicCalendar
     val freshCovered = ScheduleDateQuery.isDayCovered(table, context.selectedDay, calendar)
     val cachedCovered = ScheduleDateQuery.isDayCovered(cached, context.selectedDay, calendar)
     val saved = if (freshCovered && !cachedCovered) table else cached ?: table
@@ -336,15 +430,14 @@ internal class ScheduleDayActions(
         "weekCount=${table.snapshot.weekIds.size}",
     )
     val savedCovered = cachedCovered || freshCovered
-    screen.update {
-      if (!context.isCurrent()) {
-        return@update it
-      }
-      val updated = it.copy(
+    screen.update { state ->
+      val latestAccount = canPublishRefreshResult(state, context, activeAccount, cache)
+        ?: return@update state
+      val updated = state.withAccount(latestAccount).copy(
         schedule = saved,
-        saved = (listOf(saved) + it.saved).distinctBy { item -> item.choice.key },
-        academicPeriod = cache.academicPeriod,
-        observedWeeks = cache.observedWeeks,
+        saved = (listOf(saved) + state.saved).distinctBy { item -> item.choice.key },
+        academicPeriod = cache?.academicPeriod ?: state.academicPeriod,
+        observedWeeks = cache?.observedWeeks ?: state.observedWeeks,
       )
       val cleared = if (context.slot == ScheduleRefreshSlot.MANUAL) {
         updated.withRefreshWarning(key, null)
@@ -374,11 +467,16 @@ internal class ScheduleDayActions(
       }
       return
     }
-    screen.update {
-      if (!context.isCurrent()) {
-        it
+    screen.update { state ->
+      if (!context.isCurrentFor(state)) {
+        state
       } else {
-        it.withScheduleFailure(context.target, context.selectedDay, context.slot, failure.message)
+        state.withScheduleFailure(
+          context.target,
+          context.selectedDay,
+          context.slot,
+          failure.message,
+        )
       }
     }
   }

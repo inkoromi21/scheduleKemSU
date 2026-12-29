@@ -2,14 +2,21 @@ package ru.schedulekemsu.app.presentation.session
 
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -290,6 +297,83 @@ internal class AppSessionViewModelTest : EiosApiTestSupport() {
       shell.logout()
       shell.appState.first { it.ready && !it.logoutPending }
       assertEquals(2, clears)
+    }
+  }
+
+  @Test
+  fun concurrentRetrySessionRestoreRunsOnceAndLogoutIsNotClobberedByInFlightPrepare() {
+    // Part 1: Concurrent retrySessionRestore calls must start only one restore attempt.
+    val retryEntered = CompletableDeferred<Unit>()
+    val retryRelease = CompletableDeferred<Unit>()
+    val readCalls = AtomicInteger()
+    scenario(read = {
+      when (readCalls.incrementAndGet()) {
+        1 -> throw AuthStorageUnavailable()
+
+        else -> {
+          retryEntered.complete(Unit)
+          retryRelease.await()
+          student("A")
+        }
+      }
+    }) { _, _, shell ->
+      val failed = shell.appState.first {
+        it.ready && it.authStorageUnavailable && !it.sessionBusy
+      }
+      assertTrue(failed.authStorageUnavailable)
+
+      val barrier = CyclicBarrier(2)
+      coroutineScope {
+        val first = async(Dispatchers.Default) {
+          barrier.await()
+          shell.retrySessionRestore()
+        }
+        val second = async(Dispatchers.Default) {
+          barrier.await()
+          shell.retrySessionRestore()
+        }
+        awaitAll(first, second)
+      }
+      withTimeout(5_000L) { retryEntered.await() }
+      retryRelease.complete(Unit)
+      val restored = shell.appState.first { it.hasSession && !it.sessionBusy }
+      assertEquals("A", restored.account?.login)
+      assertEquals(2, readCalls.get())
+    }
+
+    // Part 2: Logout started while prepare() is reading subgroups must stay logoutPending.
+    val subgroupsEntered = CompletableDeferred<Unit>()
+    val subgroupsRelease = CompletableDeferred<Unit>()
+    val clearEntered = CompletableDeferred<Unit>()
+    val clearRelease = CompletableDeferred<Unit>()
+    scenario(
+      read = { null },
+      subgroups = {
+        withContext(NonCancellable) {
+          subgroupsEntered.complete(Unit)
+          subgroupsRelease.await()
+        }
+        mapOf(42 to 101)
+      },
+      clear = {
+        clearEntered.complete(Unit)
+        clearRelease.await()
+      },
+    ) { graph, _, shell ->
+      shell.appState.first { it.ready && !it.hasSession }
+      graph.authRepository.session = student("A")
+      withTimeout(5_000L) { subgroupsEntered.await() }
+
+      shell.logout()
+      shell.appState.first { it.logoutPending && it.sessionBusy }
+      subgroupsRelease.complete(Unit)
+      withTimeout(5_000L) { clearEntered.await() }
+      assertTrue(shell.appState.value.logoutPending)
+      clearRelease.complete(Unit)
+
+      val signedOut = shell.appState.first { it.ready && !it.logoutPending && !it.hasSession }
+      assertFalse(signedOut.hasSession)
+      assertNull(graph.authRepository.currentAccount())
     }
   }
 }

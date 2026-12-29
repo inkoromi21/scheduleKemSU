@@ -46,6 +46,8 @@ internal class AppSessionViewModel(
   private val shell = MutableStateFlow(AppUiState())
   val appState = shell.asStateFlow()
   private val operations = Mutex()
+
+  @Volatile
   private var retry: Job? = null
   private val startup = viewModelScope.launch { operations.withLock { restore() } }
 
@@ -97,13 +99,14 @@ internal class AppSessionViewModel(
       if (shell.value.logoutPending) return
       val account = authRepository.currentAccount()
       when {
-        account == null -> shell.value = AppUiState(ready = true)
+        account == null -> resetShellUnlessSigningOut(AppUiState(ready = true))
 
         restored?.account?.matchesScheduleAccount(account) == true -> publish(account, false)
 
         else -> {
-          shell.value = AppUiState()
-          prepare(account, settingsRepository.cacheClearState.value)
+          if (resetShellUnlessSigningOut(AppUiState())) {
+            prepare(account, settingsRepository.cacheClearState.value)
+          }
         }
       }
     } catch (cancelled: CancellationException) {
@@ -142,14 +145,14 @@ internal class AppSessionViewModel(
     if (account == null) {
       if (state.account != null) {
         scheduleOperations.revokeAll()
-        shell.value = AppUiState(ready = true)
+        resetShellUnlessSigningOut(AppUiState(ready = true))
       }
       return
     }
     val continuing = state.account?.matchesScheduleAccount(account) == true
     if (!continuing) {
       scheduleOperations.revokeAll()
-      shell.value = AppUiState()
+      if (!resetShellUnlessSigningOut(AppUiState())) return
       try {
         settingsRepository.selectedSubgroups()
       } catch (cancelled: CancellationException) {
@@ -174,6 +177,11 @@ internal class AppSessionViewModel(
     }
   }
 
+  private fun resetShellUnlessSigningOut(next: AppUiState): Boolean {
+    shell.update { if (it.logoutPending) it else next }
+    return !shell.value.logoutPending
+  }
+
   private fun publish(account: AccountIdentity, login: Boolean) {
     if (!account.matchesCurrent() || shell.value.logoutPending) return
     val cache = cacheStore.localCache.value
@@ -193,17 +201,26 @@ internal class AppSessionViewModel(
   }
 
   fun retrySessionRestore() {
-    val current = shell.value
-    if (!current.ready || !current.authStorageUnavailable || current.sessionBusy ||
-      current.logoutPending || settingsRepository.cacheClearState.value.clearing
-    ) {
-      return
+    while (true) {
+      val current = shell.value
+      if (!current.ready || !current.authStorageUnavailable || current.sessionBusy ||
+        current.logoutPending || settingsRepository.cacheClearState.value.clearing
+      ) {
+        return
+      }
+      val busy = current.copy(sessionBusy = true, sessionMessage = null)
+      if (shell.compareAndSet(current, busy)) {
+        break
+      }
     }
-    shell.value = current.copy(sessionBusy = true, sessionMessage = null)
     val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       operations.withLock { restore() }
     }
     retry = job
+    if (shell.value.logoutPending) {
+      job.cancel()
+      return
+    }
     job.start()
   }
 

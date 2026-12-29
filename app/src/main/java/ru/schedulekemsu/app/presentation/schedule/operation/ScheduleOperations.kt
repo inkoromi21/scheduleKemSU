@@ -98,6 +98,10 @@ internal class ScheduleOperations(
     }
   }
 
+  fun isAdmitted(account: AccountIdentity?): Boolean = synchronized(registry) {
+    allowed(account)
+  }
+
   private fun allowed(account: AccountIdentity?): Boolean {
     val prepared = access.value as? ScheduleAdmission.Prepared ?: return false
     return account != null && prepared.account.matchesScheduleAccount(account) &&
