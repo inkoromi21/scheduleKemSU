@@ -2,7 +2,6 @@ package ru.schedulekemsu.app
 
 import kotlin.time.TimeSource
 import ru.schedulekemsu.app.data.auth.AuthRepository
-import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
@@ -15,6 +14,7 @@ import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
+import ru.schedulekemsu.app.data.session.LocalSessionRestorer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 

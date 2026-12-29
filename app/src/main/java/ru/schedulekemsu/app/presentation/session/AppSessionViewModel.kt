@@ -24,9 +24,9 @@ import kotlinx.coroutines.sync.withLock
 import ru.schedulekemsu.app.AuthSessionLost
 import ru.schedulekemsu.app.AuthStorageUnavailable
 import ru.schedulekemsu.app.data.auth.AuthRepository
-import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
 import ru.schedulekemsu.app.data.schedule.cache.LocalScheduleCache
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.session.LocalSessionRestorer
 import ru.schedulekemsu.app.data.settings.CacheClearState
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
@@ -41,8 +41,8 @@ internal class AppSessionViewModel(
   private val settingsRepository: SettingsRepository,
   private val cacheStore: ScheduleCacheStore,
   private val scheduleOperations: ScheduleOperations,
-  coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-) : ViewModel(coroutineScope) {
+  coroutineScope: CoroutineScope? = null,
+) : ViewModel(coroutineScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) {
   private val shell = MutableStateFlow(AppUiState())
   val appState = shell.asStateFlow()
   private val operations = Mutex()

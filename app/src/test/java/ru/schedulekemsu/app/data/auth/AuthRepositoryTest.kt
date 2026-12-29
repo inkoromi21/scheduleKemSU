@@ -30,6 +30,7 @@ import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
+import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
@@ -722,6 +723,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       studyRepository = studyRepository,
       authorization = authRepository.authorization,
       browser = api.browser,
+      photoCodec = AndroidPhotoCodec,
     )
     authRepository.addSessionChangeListener(requestGate::onSessionChanged)
     authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)

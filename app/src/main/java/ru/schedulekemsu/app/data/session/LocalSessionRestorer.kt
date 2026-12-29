@@ -1,9 +1,10 @@
-package ru.schedulekemsu.app.data.auth
+package ru.schedulekemsu.app.data.session
 
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import ru.schedulekemsu.app.RestoredLocalData
 import ru.schedulekemsu.app.Session
+import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository

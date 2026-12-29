@@ -32,8 +32,8 @@ internal class SettingsViewModel(
   private val settingsRepository: SettingsRepository,
   private val authRepository: AuthRepository,
   private val accountStorageContextProvider: () -> CoroutineContext = { EmptyCoroutineContext },
-  coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-) : ViewModel(coroutineScope) {
+  coroutineScope: CoroutineScope? = null,
+) : ViewModel(coroutineScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) {
   private data class LocalSettingsState(
     val themeMessage: String? = null,
     val cacheUsage: CacheUsage? = null,

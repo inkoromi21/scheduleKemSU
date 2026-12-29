@@ -26,8 +26,6 @@ import ru.schedulekemsu.app.ScheduleNavigationTarget
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.SystemNetworkClock
 import ru.schedulekemsu.app.data.auth.AuthRepository
-import ru.schedulekemsu.app.data.auth.LocalSessionRestorer
-import ru.schedulekemsu.app.data.auth.StoredSessionReader
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
@@ -43,6 +41,8 @@ import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
+import ru.schedulekemsu.app.data.session.LocalSessionRestorer
+import ru.schedulekemsu.app.data.session.StoredSessionReader
 import ru.schedulekemsu.app.data.settings.AppearanceSettings
 import ru.schedulekemsu.app.data.settings.AppearanceStore
 import ru.schedulekemsu.app.data.settings.InMemoryAppearanceStore
@@ -67,8 +67,8 @@ import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
  * and eight repositories via explicit manual constructor injection.
  */
 internal class AppContainer internal constructor(
-  val policy: NetworkPolicy,
-  val clock: NetworkClock,
+  policy: NetworkPolicy,
+  clock: NetworkClock,
   val network: NetworkCoordinator,
   val networkStatus: NetworkStatusProvider,
   val api: EiosApi,
@@ -91,12 +91,11 @@ internal class AppContainer internal constructor(
     clock = clock,
     browser = api.browser,
   )
-  private val storedSessionReader = StoredSessionReader(readStoredSession)
 
   val authRepository = AuthRepository(
     sessionManager = sessionManager,
     clearAccountStorage = clearAccountStorage,
-    readStoredSession = storedSessionReader::readOnce,
+    readStoredSession = StoredSessionReader(readStoredSession)::readOnce,
   )
   val directoryRepository = DirectoryRepository(
     authorizedClient = authorizedClient,
@@ -290,22 +289,12 @@ internal class AppContainer internal constructor(
       require(modelClass.isAssignableFrom(SettingsViewModel::class.java)) {
         "Unsupported ViewModel class: ${modelClass.name}"
       }
-      val injectedScope = viewModelScopeFactory?.invoke()
-      val viewModel = if (injectedScope != null) {
-        SettingsViewModel(
-          settingsRepository = settingsRepository,
-          authRepository = authRepository,
-          accountStorageContextProvider = { accountStorageContext },
-          coroutineScope = injectedScope,
-        )
-      } else {
-        SettingsViewModel(
-          settingsRepository = settingsRepository,
-          authRepository = authRepository,
-          accountStorageContextProvider = { accountStorageContext },
-        )
-      }
-      return viewModel as Model
+      return SettingsViewModel(
+        settingsRepository = settingsRepository,
+        authRepository = authRepository,
+        accountStorageContextProvider = { accountStorageContext },
+        coroutineScope = viewModelScopeFactory?.invoke(),
+      ) as Model
     }
   }
 
@@ -315,25 +304,14 @@ internal class AppContainer internal constructor(
       require(modelClass.isAssignableFrom(AppSessionViewModel::class.java)) {
         "Unsupported ViewModel class: ${modelClass.name}"
       }
-      val scope = viewModelScopeFactory?.invoke()
-      return if (scope == null) {
-        AppSessionViewModel(
-          authRepository,
-          localSessionRestorer,
-          settingsRepository,
-          cacheStore,
-          scheduleOperations,
-        )
-      } else {
-        AppSessionViewModel(
-          authRepository,
-          localSessionRestorer,
-          settingsRepository,
-          cacheStore,
-          scheduleOperations,
-          scope,
-        )
-      } as T
+      return AppSessionViewModel(
+        authRepository,
+        localSessionRestorer,
+        settingsRepository,
+        cacheStore,
+        scheduleOperations,
+        coroutineScope = viewModelScopeFactory?.invoke(),
+      ) as T
     }
   }
 
@@ -422,7 +400,6 @@ internal class AppContainer internal constructor(
         api = api,
         localData = localData,
         appearanceStore = appearance,
-        photoCodec = AndroidPhotoCodec,
         verboseDiagnostics = BuildConfig.DEBUG,
         diagnosticLog = diagnosticLog,
         containerScope = scope,

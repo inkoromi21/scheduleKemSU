@@ -41,6 +41,7 @@ import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
+import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
@@ -824,6 +825,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
       policy = policy,
       clock = clock,
       browser = browser,
+      photoCodec = AndroidPhotoCodec,
     )
     val tableLoader = ScheduleTableLoader(
       authorizedClient = authorizedClient,

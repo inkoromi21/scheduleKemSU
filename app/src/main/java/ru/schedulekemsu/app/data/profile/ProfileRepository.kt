@@ -34,7 +34,6 @@ import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.SystemNetworkClock
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.data.auth.SessionChangeEvent
-import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
@@ -58,7 +57,7 @@ internal class ProfileRepository(
   private val policy: NetworkPolicy = NetworkPolicy(),
   private val clock: NetworkClock = SystemNetworkClock,
   private val browser: Boolean = false,
-  private val photoCodec: PhotoCodec = AndroidPhotoCodec,
+  private val photoCodec: PhotoCodec,
   private val verboseDiagnostics: Boolean = false,
 ) {
   private data class ProfileLoadKey(

@@ -33,6 +33,7 @@ import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
+import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
@@ -581,6 +582,7 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
       policy = policy,
       clock = clock,
       browser = browser,
+      photoCodec = AndroidPhotoCodec,
     )
     val tableLoader = ScheduleTableLoader(
       authorizedClient = authorizedClient,
