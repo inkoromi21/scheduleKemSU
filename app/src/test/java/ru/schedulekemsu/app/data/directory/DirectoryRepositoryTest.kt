@@ -496,6 +496,116 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
     assertNotNull(bundle.ownScheduleRepository)
   }
 
+  @Test
+  fun concurrentCacheClearAndAccountSwitchDuringGroupAssemblyRejectStaleResultWithoutCrash() =
+    runBlocking {
+      val api = testApi { request ->
+        when (request.url.encodedPath) {
+          "/api/schedule/integration/facultyList" -> request.reply(
+            200,
+            """{"result":[{"Id":1,"Faculty":"И-1"},{"Id":2,"Faculty":"И-2"}]}""",
+          )
+
+          "/api/schedule/integration/groupList" -> {
+            val facultyId = request.url.parameters["facultyId"]!!.toInt()
+            request.reply(
+              200,
+              """{"result":[{"Id":${facultyId * 10},"GroupName":"ГР-$facultyId"}]}""",
+            )
+          }
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+
+      // Case 1: clearCachedData wipes pendingGroups after the last batch before assembly.
+      val clearBundle = createBundle(api)
+      val clearError = runCatching {
+        clearBundle.directoryRepository.loadScheduleDirectory(
+          catalog = Catalog.GROUPS,
+          onFirstGroups = {
+            clearBundle.settingsRepository.clearCachedData("student-1")
+          },
+        )
+      }.exceptionOrNull()
+      assertTrue(
+        "Expected EiosSessionUnavailable, got $clearError",
+        clearError is EiosSessionUnavailable,
+      )
+      assertTrue(clearBundle.directoryRepository.partialGroups().isEmpty())
+      assertTrue(clearBundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).isEmpty())
+
+      // Case 2: account switch wipes pendingGroups before final assembly without leaking to B.
+      val switchBundle = createBundle(api)
+      val switchError = runCatching {
+        switchBundle.directoryRepository.loadScheduleDirectory(
+          catalog = Catalog.GROUPS,
+          onFirstGroups = {
+            switchBundle.authRepository.session =
+              Session("student-2", "access-2", null, null, accountType = AccountType.STUDENT)
+          },
+        )
+      }.exceptionOrNull()
+      assertTrue(
+        "Expected EiosSessionUnavailable, got $switchError",
+        switchError is EiosSessionUnavailable,
+      )
+      assertTrue(switchBundle.directoryRepository.partialGroups().isEmpty())
+      assertTrue(switchBundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).isEmpty())
+    }
+
+  @Test
+  fun logoutDuringPartialGroupsLoadAbortsWithoutPublishingPreviousGeneration() = runBlocking {
+    val faculty1Done = CompletableDeferred<Unit>()
+    val faculty2Entered = CompletableDeferred<Unit>()
+    val faculty2Release = CompletableDeferred<Unit>()
+    val policy = NetworkPolicy(maxConcurrentRequests = 2)
+    val clock = FakeNetworkClock(1_000_000L)
+    val coordinator = NetworkCoordinator(policy = policy, clock = clock, jitter = { 0 })
+    val api = testApi(coordinator = coordinator) { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/facultyList" -> request.reply(
+          200,
+          """{"result":[{"Id":1,"Faculty":"И-1"},{"Id":2,"Faculty":"И-2"}]}""",
+        )
+
+        "/api/schedule/integration/groupList" -> {
+          val facultyId = request.url.parameters["facultyId"]!!.toInt()
+          if (facultyId == 1) {
+            faculty1Done.complete(Unit)
+            request.reply(200, """{"result":[{"Id":10,"GroupName":"ГР-1"}]}""")
+          } else {
+            faculty2Entered.complete(Unit)
+            faculty2Release.await()
+            request.reply(200, """{"result":[{"Id":20,"GroupName":"ГР-2"}]}""")
+          }
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api, clock = clock, policy = policy)
+
+    val failure = coroutineScope {
+      val loadJob = async {
+        runCatching {
+          bundle.directoryRepository.loadScheduleDirectory(Catalog.GROUPS)
+        }.exceptionOrNull()
+      }
+      faculty1Done.await()
+      faculty2Entered.await()
+      bundle.authRepository.logout()
+      faculty2Release.complete(Unit)
+      loadJob.await()
+    }
+    assertTrue(
+      "Expected EiosSessionUnavailable or CancellationException, got $failure",
+      failure is EiosSessionUnavailable || failure is CancellationException,
+    )
+    assertTrue(bundle.directoryRepository.partialGroups().isEmpty())
+    assertTrue(bundle.directoryRepository.scheduleDirectory(ScheduleKind.GROUP).isEmpty())
+  }
+
   private suspend fun verifyStaleRejection(mutateMidLoad: suspend (TestBundle) -> Unit) {
     val entered = CompletableDeferred<Unit>()
     val release = CompletableDeferred<Unit>()

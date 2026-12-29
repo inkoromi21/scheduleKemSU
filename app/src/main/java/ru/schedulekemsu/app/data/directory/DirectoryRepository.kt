@@ -119,8 +119,9 @@ internal class DirectoryRepository(
   }
 
   // A deadline may interrupt a batch after a sibling has already committed its rows.
-  fun partialGroups(): List<ScheduleDirectoryEntry> =
+  fun partialGroups(): List<ScheduleDirectoryEntry> = synchronized(directoryCache) {
     pendingGroups.values.flatMap { part -> part.entries }
+  }
 
   suspend fun loadScheduleDirectory(
     catalog: Catalog,
@@ -182,8 +183,12 @@ internal class DirectoryRepository(
     force: Boolean,
     online: () -> Boolean,
   ): Boolean {
+    checkOwner(guard)
     val savedAt = if (local == null) memoryUpdatedAt[catalog] else local.directoryUpdatedAt(catalog)
-    val incomplete = catalog == Catalog.GROUPS && pendingGroups.isNotEmpty()
+    val incomplete = catalog == Catalog.GROUPS && synchronized(directoryCache) {
+      ensureOwnerLocked(guard)
+      pendingGroups.isNotEmpty()
+    }
     if (!force && !incomplete && freshness.directory(savedAt, clock.epochMillis())) {
       logDirectoryCount("CATALOG_CACHED", catalog)
       return false
@@ -226,7 +231,7 @@ internal class DirectoryRepository(
       }
       if (catalog == Catalog.GROUPS) {
         synchronized(directoryCache) {
-          if (cacheEpoch === guard.cacheEpoch) {
+          if (isOwnerCurrentLocked(guard)) {
             pendingGroups.clear()
           }
         }
@@ -234,12 +239,7 @@ internal class DirectoryRepository(
       return
     }
     synchronized(directoryCache) {
-      if (cacheEpoch !== guard.cacheEpoch ||
-        guard.requestEpoch !== requestGate.currentEpoch() ||
-        !authorizedClient.isSameAccount(guard.account)
-      ) {
-        throw EiosSessionUnavailable()
-      }
+      ensureOwnerLocked(guard)
       directoryCache[requireNotNull(catalog.kind)] = entries
       memoryUpdatedAt[catalog] = completedAt
       if (catalog == Catalog.GROUPS) {
@@ -255,8 +255,11 @@ internal class DirectoryRepository(
   ): List<ScheduleDirectoryEntry> {
     val faculties = catalog(Catalog.FACULTIES).distinctBy(Choice::id)
     val now = clock.epochMillis()
-    val missing = faculties.filterNot { faculty ->
-      freshness.directory(pendingGroups[faculty.id]?.savedAt, now)
+    val missing = synchronized(directoryCache) {
+      ensureOwnerLocked(guard)
+      faculties.filterNot { faculty ->
+        freshness.directory(pendingGroups[faculty.id]?.savedAt, now)
+      }
     }
     var failure: EiosError? = null
     var published = false
@@ -266,8 +269,11 @@ internal class DirectoryRepository(
       checkRequestAllowed(guard, online)
       val errors = fetchFacultyBatch(batch, guard, online)
       failure = collectBatchFailures(failure, errors)
-      val hasBatchEntries = batch.any { faculty ->
-        pendingGroups[faculty.id]?.entries?.isNotEmpty() == true
+      val hasBatchEntries = synchronized(directoryCache) {
+        ensureOwnerLocked(guard)
+        batch.any { faculty ->
+          pendingGroups[faculty.id]?.entries?.isNotEmpty() == true
+        }
       }
       if (!published && hasBatchEntries) {
         published = true
@@ -277,12 +283,17 @@ internal class DirectoryRepository(
     if (failure != null) {
       throw failure
     }
-    return faculties
-      .flatMap { faculty ->
-        pendingGroups.getValue(faculty.id).entries.map { entry ->
-          entry.copy(faculty = faculty.name)
+    currentCoroutineContext().ensureActive()
+    val assembled = synchronized(directoryCache) {
+      ensureOwnerLocked(guard)
+      faculties.flatMap { faculty ->
+        val part = checkNotNull(pendingGroups[faculty.id]) {
+          "Missing pending groups for faculty ${faculty.id} under active cache epoch"
         }
+        part.entries.map { entry -> entry.copy(faculty = faculty.name) }
       }
+    }
+    return assembled
       .distinctBy { entry -> entry.choice.id }
       .sortedBy { entry -> entry.choice.name }
   }
@@ -318,12 +329,7 @@ internal class DirectoryRepository(
     checkOwner(guard)
     val rows = groups.map { group -> ScheduleDirectoryEntry(group, faculty = faculty.name) }
     synchronized(directoryCache) {
-      if (cacheEpoch !== guard.cacheEpoch ||
-        guard.requestEpoch !== requestGate.currentEpoch() ||
-        !authorizedClient.isSameAccount(guard.account)
-      ) {
-        throw EiosSessionUnavailable()
-      }
+      ensureOwnerLocked(guard)
       pendingGroups[faculty.id] = FacultyPart(rows, clock.epochMillis())
       if (local == null) {
         val old = directoryCache[ScheduleKind.GROUP].orEmpty()
@@ -347,13 +353,20 @@ internal class DirectoryRepository(
     return accumulated
   }
 
+  private fun isOwnerCurrentLocked(guard: LoadGuard): Boolean = guard.cacheEpoch === cacheEpoch &&
+    guard.requestEpoch === requestGate.currentEpoch() &&
+    authorizedClient.isSameAccount(guard.account)
+
+  private fun ensureOwnerLocked(guard: LoadGuard) {
+    if (!isOwnerCurrentLocked(guard)) {
+      throw EiosSessionUnavailable()
+    }
+  }
+
   private suspend fun checkOwner(guard: LoadGuard) {
     currentCoroutineContext().ensureActive()
-    if (guard.requestEpoch !== requestGate.currentEpoch() ||
-      guard.cacheEpoch !== cacheEpoch ||
-      !authorizedClient.isSameAccount(guard.account)
-    ) {
-      throw EiosSessionUnavailable()
+    synchronized(directoryCache) {
+      ensureOwnerLocked(guard)
     }
   }
 

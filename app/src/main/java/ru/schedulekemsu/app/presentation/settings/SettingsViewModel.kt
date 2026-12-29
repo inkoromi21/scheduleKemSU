@@ -6,16 +6,20 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.schedulekemsu.app.CacheUsage
@@ -42,6 +46,7 @@ internal class SettingsViewModel(
   )
 
   private val localState = MutableStateFlow(LocalSettingsState())
+  private val jobsLock = Any()
   private var cacheMeasurement: Job? = null
   private var cacheCleanup: Job? = null
 
@@ -91,11 +96,15 @@ internal class SettingsViewModel(
   }
 
   fun loadCacheUsage() {
-    if (settingsRepository.cacheClearState.value.clearing || cacheMeasurement?.isActive == true) {
+    if (settingsRepository.cacheClearState.value.clearing) {
       return
     }
     val account = authRepository.currentAccount() ?: return
-    cacheMeasurement = viewModelScope.launch(accountStorageContextProvider()) {
+    lateinit var measurementJob: Job
+    measurementJob = viewModelScope.launch(
+      context = accountStorageContextProvider(),
+      start = CoroutineStart.LAZY,
+    ) {
       localState.update { current -> current.copy(cacheUsageLoading = true) }
       try {
         val usage = settingsRepository.cacheUsage(account.login)
@@ -109,41 +118,110 @@ internal class SettingsViewModel(
           localState.update { current -> current.copy(cacheMessage = CACHE_MEASURE_ERROR) }
         }
       } finally {
+        synchronized(jobsLock) {
+          if (cacheMeasurement === measurementJob) {
+            cacheMeasurement = null
+          }
+        }
         if (account.matchesScheduleAccount(authRepository.currentAccount())) {
           localState.update { current -> current.copy(cacheUsageLoading = false) }
         }
       }
     }
-  }
-
-  fun clearCache() {
-    val account = authRepository.currentAccount() ?: return
-    if (cacheCleanup?.isActive == true || settingsRepository.cacheClearState.value.clearing) {
+    val registered = synchronized(jobsLock) {
+      if (settingsRepository.cacheClearState.value.clearing ||
+        cacheCleanup?.isActive == true ||
+        cacheMeasurement?.isActive == true
+      ) {
+        false
+      } else {
+        cacheMeasurement = measurementJob
+        true
+      }
+    }
+    if (!registered) {
+      measurementJob.cancel()
       return
     }
-    val measurement = cacheMeasurement
-    measurement?.cancel()
+    measurementJob.start()
+  }
+
+  /**
+   * Cancels any active usage measurement, waits for it to finish, and then runs the critical
+   * cache cleanup in [NonCancellable]. Cancellation before cleanup never reports success.
+   */
+  fun clearCache() {
+    val account = authRepository.currentAccount() ?: return
+    if (settingsRepository.cacheClearState.value.clearing) {
+      return
+    }
+    var measurementToCancel: Job? = null
+    lateinit var cleanupJob: Job
+    cleanupJob = viewModelScope.launch(
+      context = accountStorageContextProvider(),
+      start = CoroutineStart.LAZY,
+    ) {
+      runClearCache(account, cleanupJob, measurementToCancel)
+    }
+    val registered = synchronized(jobsLock) {
+      if (cacheCleanup?.isActive == true || settingsRepository.cacheClearState.value.clearing) {
+        false
+      } else {
+        measurementToCancel = cacheMeasurement
+        cacheMeasurement = null
+        cacheCleanup = cleanupJob
+        true
+      }
+    }
+    if (!registered) {
+      cleanupJob.cancel()
+      return
+    }
+    measurementToCancel?.cancel()
     localState.update { current -> current.copy(cacheMessage = null) }
-    cacheCleanup = viewModelScope.launch(accountStorageContextProvider()) {
-      var message = CACHE_CLEARED_MESSAGE
-      try {
-        measurement?.join()
-        withContext(NonCancellable) {
-          try {
-            settingsRepository.clearCachedData(account.login, account)
-          } finally {
-            if (account.matchesScheduleAccount(authRepository.currentAccount())) {
-              localState.update { current -> current.copy(cacheUsage = null) }
-            }
+    cleanupJob.start()
+  }
+
+  private suspend fun runClearCache(account: AccountIdentity, cleanupJob: Job, measurement: Job?) {
+    var message: String? = null
+    var shouldReloadUsage = false
+    try {
+      measurement?.join()
+      currentCoroutineContext().ensureActive()
+      if (!account.matchesScheduleAccount(authRepository.currentAccount())) {
+        return
+      }
+      withContext(NonCancellable) {
+        try {
+          settingsRepository.clearCachedData(account.login, account)
+          message = CACHE_CLEARED_MESSAGE
+          shouldReloadUsage = true
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          message = CACHE_CLEAR_PARTIAL_ERROR
+          shouldReloadUsage = true
+        } finally {
+          if (account.matchesScheduleAccount(authRepository.currentAccount())) {
+            localState.update { current -> current.copy(cacheUsage = null) }
           }
         }
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (_: Exception) {
-        message = CACHE_CLEAR_PARTIAL_ERROR
-      } finally {
-        if (account.matchesScheduleAccount(authRepository.currentAccount())) {
-          localState.update { current -> current.copy(cacheMessage = message) }
+      }
+    } catch (cancelled: CancellationException) {
+      shouldReloadUsage = false
+      throw cancelled
+    } finally {
+      synchronized(jobsLock) {
+        if (cacheCleanup === cleanupJob) {
+          cacheCleanup = null
+        }
+      }
+      val resultMessage = message
+      if (resultMessage != null &&
+        account.matchesScheduleAccount(authRepository.currentAccount())
+      ) {
+        localState.update { current -> current.copy(cacheMessage = resultMessage) }
+        if (shouldReloadUsage && viewModelScope.isActive) {
           loadCacheUsage()
         }
       }
@@ -151,9 +229,20 @@ internal class SettingsViewModel(
   }
 
   override fun onCleared() {
-    cacheMeasurement?.cancel()
-    cacheMeasurement = null
+    cancelJobs()
     super.onCleared()
+  }
+
+  private fun cancelJobs() {
+    val (measurement, cleanup) = synchronized(jobsLock) {
+      val activeMeasurement = cacheMeasurement
+      val activeCleanup = cacheCleanup
+      cacheMeasurement = null
+      cacheCleanup = null
+      activeMeasurement to activeCleanup
+    }
+    measurement?.cancel()
+    cleanup?.cancel()
   }
 
   private fun observeSessionState() {
@@ -166,8 +255,7 @@ internal class SettingsViewModel(
         val changed = current == null ||
           (previous != null && !previous.matchesScheduleAccount(current))
         if (changed) {
-          cacheMeasurement?.cancel()
-          cacheMeasurement = null
+          cancelJobs()
           localState.update { state ->
             state.copy(
               cacheUsage = null,

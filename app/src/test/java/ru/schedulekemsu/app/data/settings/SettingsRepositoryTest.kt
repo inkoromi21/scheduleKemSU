@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
@@ -27,6 +28,7 @@ import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
@@ -261,8 +263,168 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
     }
   }
 
+  @Test
+  fun concurrentSubgroupReadAndWriteNeverLoseNewerSelection() = runBlocking {
+    val api = testApi { error("No network expected") }
+
+    // Direction 1: read enters storage before write; write must wait and remain final.
+    val readEntered = CompletableDeferred<Unit>()
+    val readRelease = CompletableDeferred<Unit>()
+    val readFirstStorage = FakeSettingsStorage(
+      onSubgroupRead = {
+        readEntered.complete(Unit)
+        readRelease.await()
+      },
+    ).apply {
+      subgroupsByLogin["student-1"] = mapOf(11 to 101)
+    }
+    val readFirstBundle = createBundle(api, storage = readFirstStorage)
+    withTimeout(5_000L) {
+      val readJob = async(Dispatchers.Default) {
+        readFirstBundle.settingsRepository.selectedSubgroups()
+      }
+      readEntered.await()
+      val writeJob = async(start = CoroutineStart.UNDISPATCHED) {
+        readFirstBundle.settingsRepository.saveSelectedSubgroup(groupId = 11, subgroupId = 202)
+      }
+      assertFalse(writeJob.isCompleted)
+      readRelease.complete(Unit)
+      assertEquals(mapOf(11 to 101), readJob.await())
+      assertEquals(mapOf(11 to 202), writeJob.await())
+      assertEquals(mapOf(11 to 202), readFirstBundle.settingsRepository.selectedSubgroups.value)
+      assertEquals(mapOf(11 to 202), readFirstStorage.subgroupsByLogin["student-1"])
+    }
+
+    // Direction 2: write enters storage before read; read must wait and observe newer choice.
+    val writeEntered = CompletableDeferred<Unit>()
+    val writeRelease = CompletableDeferred<Unit>()
+    val writeFirstStorage = FakeSettingsStorage(
+      onSubgroupWrite = {
+        writeEntered.complete(Unit)
+        writeRelease.await()
+      },
+    ).apply {
+      subgroupsByLogin["student-1"] = mapOf(11 to 101)
+    }
+    val writeFirstBundle = createBundle(api, storage = writeFirstStorage)
+    withTimeout(5_000L) {
+      val writeJob = async(Dispatchers.Default) {
+        writeFirstBundle.settingsRepository.saveSelectedSubgroup(groupId = 11, subgroupId = 303)
+      }
+      writeEntered.await()
+      val readJob = async(start = CoroutineStart.UNDISPATCHED) {
+        writeFirstBundle.settingsRepository.selectedSubgroups()
+      }
+      assertFalse(readJob.isCompleted)
+      writeRelease.complete(Unit)
+      assertEquals(mapOf(11 to 303), writeJob.await())
+      assertEquals(mapOf(11 to 303), readJob.await())
+      assertEquals(mapOf(11 to 303), writeFirstBundle.settingsRepository.selectedSubgroups.value)
+    }
+  }
+
+  @Test
+  fun sessionChangeBetweenStorageAndPublishNeverLeaksPreviousAccountSubgroups() = runBlocking {
+    val api = testApi { error("No network expected") }
+
+    // Scenario 1: onSessionChanged fires before sessionManager updates (AuthRepository.session order).
+    val readEntered = CompletableDeferred<Unit>()
+    val readRelease = CompletableDeferred<Unit>()
+    val signalStorage = FakeSettingsStorage(
+      onSubgroupRead = {
+        readEntered.complete(Unit)
+        readRelease.await()
+      },
+    ).apply {
+      subgroupsByLogin["student-1"] = mapOf(11 to 101)
+    }
+    val signalBundle = createBundle(api, storage = signalStorage)
+    withTimeout(5_000L) {
+      val readJob = async(Dispatchers.Default) {
+        signalBundle.settingsRepository.selectedSubgroups()
+      }
+      readEntered.await()
+      signalBundle.settingsRepository.onSessionChanged(SessionChangeEvent.SESSION_REPLACED)
+      readRelease.complete(Unit)
+      assertEquals(emptyMap<Int, Int>(), readJob.await())
+      assertEquals(emptyMap<Int, Int>(), signalBundle.settingsRepository.selectedSubgroups.value)
+    }
+
+    // Scenario 2: A -> B switch mid-read must not publish A's subgroups.
+    val switchEntered = CompletableDeferred<Unit>()
+    val switchRelease = CompletableDeferred<Unit>()
+    val switchStorage = FakeSettingsStorage(
+      onSubgroupRead = {
+        switchEntered.complete(Unit)
+        switchRelease.await()
+      },
+    ).apply {
+      subgroupsByLogin["student-1"] = mapOf(11 to 101)
+    }
+    val switchBundle = createBundle(api, storage = switchStorage)
+    withTimeout(5_000L) {
+      val readJob = async(Dispatchers.Default) {
+        switchBundle.settingsRepository.selectedSubgroups()
+      }
+      switchEntered.await()
+      switchBundle.authRepository.session =
+        Session("student-2", "access-2", null, null, accountType = AccountType.STUDENT)
+      switchRelease.complete(Unit)
+      assertEquals(emptyMap<Int, Int>(), readJob.await())
+      assertEquals(emptyMap<Int, Int>(), switchBundle.settingsRepository.selectedSubgroups.value)
+    }
+
+    // Scenario 3: A -> A same-login relogin mid-write rejects stale publication.
+    val reloginEntered = CompletableDeferred<Unit>()
+    val reloginRelease = CompletableDeferred<Unit>()
+    val reloginStorage = FakeSettingsStorage(
+      onSubgroupWrite = {
+        reloginEntered.complete(Unit)
+        reloginRelease.await()
+      },
+    )
+    val reloginBundle = createBundle(api, storage = reloginStorage)
+    withTimeout(5_000L) {
+      val writeJob = async(Dispatchers.Default) {
+        runCatching {
+          reloginBundle.settingsRepository.saveSelectedSubgroup(groupId = 11, subgroupId = 404)
+        }.exceptionOrNull()
+      }
+      reloginEntered.await()
+      reloginBundle.authRepository.session =
+        Session("student-1", "access-relogin", null, null, accountType = AccountType.STUDENT)
+      reloginRelease.complete(Unit)
+      assertTrue(writeJob.await() is EiosSessionUnavailable)
+      assertEquals(emptyMap<Int, Int>(), reloginBundle.settingsRepository.selectedSubgroups.value)
+    }
+
+    // Scenario 4: logout mid-read clears and prevents stale publication.
+    val logoutEntered = CompletableDeferred<Unit>()
+    val logoutRelease = CompletableDeferred<Unit>()
+    val logoutStorage = FakeSettingsStorage(
+      onSubgroupRead = {
+        logoutEntered.complete(Unit)
+        logoutRelease.await()
+      },
+    ).apply {
+      subgroupsByLogin["student-1"] = mapOf(11 to 101)
+    }
+    val logoutBundle = createBundle(api, storage = logoutStorage)
+    withTimeout(5_000L) {
+      val readJob = async(Dispatchers.Default) {
+        logoutBundle.settingsRepository.selectedSubgroups()
+      }
+      logoutEntered.await()
+      logoutBundle.authRepository.logout()
+      logoutRelease.complete(Unit)
+      assertEquals(emptyMap<Int, Int>(), readJob.await())
+      assertEquals(emptyMap<Int, Int>(), logoutBundle.settingsRepository.selectedSubgroups.value)
+    }
+  }
+
   private class FakeSettingsStorage(
     var legacyFavoritesPresent: Boolean = false,
+    private val onSubgroupRead: suspend () -> Unit = {},
     private val onSubgroupWrite: suspend () -> Unit = {},
   ) : SettingsStorage {
     val subgroupsByLogin = ConcurrentHashMap<String, Map<Int, Int>>()
@@ -273,8 +435,10 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
       legacyFavoritesPresent = false
     }
 
-    override suspend fun selectedSubgroups(login: String): Map<Int, Int> =
-      subgroupsByLogin[login].orEmpty()
+    override suspend fun selectedSubgroups(login: String): Map<Int, Int> {
+      onSubgroupRead()
+      return subgroupsByLogin[login].orEmpty()
+    }
 
     override suspend fun setSelectedSubgroup(
       login: String,
@@ -362,6 +526,7 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
     authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
     authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
     authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
+    authRepository.addSessionChangeListener(settingsRepository::onSessionChanged)
     authRepository.session =
       Session("student-1", "access-1", null, null, accountType = AccountType.STUDENT)
     return TestBundle(

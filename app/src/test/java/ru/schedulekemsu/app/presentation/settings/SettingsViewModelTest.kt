@@ -6,15 +6,22 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -229,6 +236,177 @@ internal class SettingsViewModelTest : EiosApiTestSupport() {
     } finally {
       store.clear()
       container.close()
+    }
+  }
+
+  @Test
+  fun cancellingClearCacheBeforeCriticalSectionDoesNotPublishSuccessOrRemeasure() = runBlocking {
+    val measurementEntered = CompletableDeferred<Unit>()
+    val measurementRelease = CompletableDeferred<Unit>()
+    val measureCalls = AtomicInteger()
+    val clearCalls = AtomicInteger()
+    val cleanupParent = Job()
+    val nextContext = AtomicReference<CoroutineContext>(EmptyCoroutineContext)
+    val storage = FakeSettingsStorage(
+      onCacheUsage = {
+        val call = measureCalls.incrementAndGet()
+        if (call == 1) {
+          withContext(NonCancellable) {
+            measurementEntered.complete(Unit)
+            measurementRelease.await()
+          }
+        }
+        CacheUsage(shared = 100L, personal = 50L, photos = 0L, temporary = 10L)
+      },
+      onClearCache = {
+        clearCalls.incrementAndGet()
+      },
+    )
+    val container = createContainer(settingsStorage = storage)
+    val viewModel = SettingsViewModel(
+      settingsRepository = container.settingsRepository,
+      authRepository = container.authRepository,
+      accountStorageContextProvider = { nextContext.get() },
+      coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    )
+    try {
+      container.authRepository.session = studentSession("student-cancel")
+      viewModel.loadCacheUsage()
+      withTimeout(5_000L) { measurementEntered.await() }
+      viewModel.awaitState { state -> state.cacheUsageLoading }
+
+      // Launch clearCache under a controllable parent Job and cancel while joining measurement.
+      nextContext.set(cleanupParent)
+      viewModel.clearCache()
+      withTimeout(5_000L) {
+        cleanupParent.children.first().let { child ->
+          child.cancelAndJoin()
+        }
+      }
+      measurementRelease.complete(Unit)
+      viewModel.awaitState { state -> !state.cacheUsageLoading }
+
+      assertEquals(0, clearCalls.get())
+      assertEquals(1, measureCalls.get())
+      assertNull(viewModel.uiState.value.cacheMessage)
+      assertFalse(viewModel.uiState.value.cacheClearing)
+
+      // CancellationException thrown by storage must not be reported as success either.
+      val failCancelCalls = AtomicInteger()
+      val cancellingStorage = FakeSettingsStorage(
+        onClearCache = {
+          failCancelCalls.incrementAndGet()
+          throw CancellationException("Obsolete cache operation")
+        },
+      )
+      val cancelContainer = createContainer(settingsStorage = cancellingStorage)
+      val cancelParent = Job()
+      val cancelVm = SettingsViewModel(
+        settingsRepository = cancelContainer.settingsRepository,
+        authRepository = cancelContainer.authRepository,
+        accountStorageContextProvider = { cancelParent },
+        coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+      )
+      try {
+        cancelContainer.authRepository.session = studentSession("student-cancel-storage")
+        cancelVm.clearCache()
+        withTimeout(5_000L) {
+          cancelParent.children.first().join()
+        }
+        assertEquals(1, failCancelCalls.get())
+        assertNull(cancelVm.uiState.value.cacheMessage)
+        assertFalse(cancelVm.uiState.value.cacheClearing)
+      } finally {
+        cancelParent.cancel()
+        cancelContainer.close()
+      }
+    } finally {
+      measurementRelease.complete(Unit)
+      cleanupParent.cancel()
+      container.close()
+    }
+  }
+
+  @Test
+  fun accountSwitchCancelsPendingClearAndInProgressCriticalClearStillFinishes() = runBlocking {
+    // Part 1: Account switch while waiting on measurement prevents clearCachedData for old account.
+    val measurementEntered = CompletableDeferred<Unit>()
+    val measurementRelease = CompletableDeferred<Unit>()
+    val clearedLogins = mutableListOf<String>()
+    val storage = FakeSettingsStorage(
+      onCacheUsage = { login ->
+        if (login == "account-a") {
+          withContext(NonCancellable) {
+            measurementEntered.complete(Unit)
+            measurementRelease.await()
+          }
+        }
+        CacheUsage(shared = 10L, personal = 20L, photos = 0L, temporary = 0L)
+      },
+      onClearCache = { login ->
+        clearedLogins += login
+      },
+    )
+    val container = createContainer(settingsStorage = storage)
+    val store = ViewModelStore()
+    try {
+      container.authRepository.session = studentSession("account-a")
+      val viewModel = ViewModelProvider(store, container.settingsViewModelFactory)[
+        SettingsViewModel::class.java,
+      ]
+      viewModel.loadCacheUsage()
+      withTimeout(5_000L) { measurementEntered.await() }
+      viewModel.clearCache()
+
+      container.authRepository.session = studentSession("account-b")
+      viewModel.awaitState { state -> !state.cacheUsageLoading && state.cacheMessage == null }
+      measurementRelease.complete(Unit)
+
+      viewModel.clearCache()
+      viewModel.awaitState { state ->
+        !state.cacheClearing &&
+          state.cacheMessage ==
+          "Кеш очищен. Личное расписание будет получено обычным обновлением."
+      }
+      assertEquals(listOf("account-b"), clearedLogins)
+    } finally {
+      measurementRelease.complete(Unit)
+      store.clear()
+      container.close()
+    }
+
+    // Part 2: Cancelling ViewModel after clearCachedData has started still completes cleanup.
+    val clearEntered = CompletableDeferred<Unit>()
+    val clearRelease = CompletableDeferred<Unit>()
+    val clearCompleted = AtomicBoolean(false)
+    val criticalStorage = FakeSettingsStorage(
+      onClearCache = {
+        clearEntered.complete(Unit)
+        clearRelease.await()
+        clearCompleted.set(true)
+      },
+    )
+    val criticalContainer = createContainer(settingsStorage = criticalStorage)
+    val criticalStore = ViewModelStore()
+    try {
+      criticalContainer.authRepository.session = studentSession("account-critical")
+      val viewModel = ViewModelProvider(criticalStore, criticalContainer.settingsViewModelFactory)[
+        SettingsViewModel::class.java,
+      ]
+      viewModel.clearCache()
+      withTimeout(5_000L) { clearEntered.await() }
+      assertTrue(criticalContainer.settingsRepository.cacheClearState.value.clearing)
+
+      criticalStore.clear()
+      clearRelease.complete(Unit)
+      withTimeout(5_000L) {
+        criticalContainer.settingsRepository.cacheClearState.first { state -> !state.clearing }
+      }
+      assertTrue(clearCompleted.get())
+    } finally {
+      clearRelease.complete(Unit)
+      criticalStore.clear()
+      criticalContainer.close()
     }
   }
 
