@@ -51,7 +51,8 @@ internal fun Exception.failureFor(
         paused || kind == NetworkFailureKind.RATE_LIMITED -> "Обновление временно ограничено. Попробуйте позже."
         kind == NetworkFailureKind.OFFLINE -> EiosAuthProblem.OFFLINE.message
         problem == EiosAuthProblem.CODE_REJECTED || problem == EiosAuthProblem.CODE_EXPIRED ||
-            problem == EiosAuthProblem.PASSWORD_REJECTED -> requireNotNull(problem).message
+      problem == EiosAuthProblem.PASSWORD_REJECTED ||
+      problem == EiosAuthProblem.CHALLENGE_MISSING -> requireNotNull(problem).message
         recovery != null || problem == EiosAuthProblem.SESSION_EXPIRED -> EiosAuthProblem.SESSION_EXPIRED.message
         kind == NetworkFailureKind.FORBIDDEN -> "ЭИОС отказала в доступе."
         kind == NetworkFailureKind.UNAUTHORIZED -> "ЭИОС не подтвердила авторизацию."

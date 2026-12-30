@@ -75,34 +75,33 @@ internal class AuthRepository(
       sessionManager.session = value
     }
 
-  suspend fun login(login: String, password: String): Session? {
-    val hadSession = sessionManager.session != null
-    if (!hadSession) {
-      // Clear caches before publishing the new session to avoid racing with post-login sync.
-      notifySessionChanged(SessionChangeEvent.SESSION_REPLACED)
-    }
-    return sessionManager.login(login, password).also { signedIn ->
-      if (signedIn != null && hadSession) {
-        notifySessionChanged(SessionChangeEvent.SESSION_REPLACED)
-      }
-    }
-  }
+  suspend fun login(login: String, password: String): Session? = sessionManager.login(
+    login = login,
+    password = password,
+    beforePublish = { notifySessionChanged(SessionChangeEvent.SESSION_REPLACED) },
+  )
 
-  suspend fun confirm(login: String, code: String, password: String): Session {
-    val hadSession = sessionManager.session != null
-    if (!hadSession) {
-      notifySessionChanged(SessionChangeEvent.SESSION_REPLACED)
-    }
-    return sessionManager.confirm(login, code, password).also {
-      if (hadSession) {
-        notifySessionChanged(SessionChangeEvent.SESSION_REPLACED)
-      }
-    }
-  }
+  suspend fun confirm(login: String, code: String, password: String): Session =
+    sessionManager.confirm(
+      login = login,
+      code = code,
+      password = password,
+      beforePublish = { notifySessionChanged(SessionChangeEvent.SESSION_REPLACED) },
+    )
+
+  suspend fun resendCode(login: String, password: String): Session? = sessionManager.resendCode(
+    login = login,
+    password = password,
+    beforePublish = { notifySessionChanged(SessionChangeEvent.SESSION_REPLACED) },
+  )
 
   suspend fun confirmRecovery(code: String): Session = sessionManager.confirmRecovery(code)
 
   suspend fun requestRecoveryCode(): Session? = sessionManager.requestRecoveryCode()
+
+  suspend fun cancelRecoveryChallenge() {
+    sessionManager.cancelRecoveryChallenge()
+  }
 
   suspend fun replacePassword(password: String): Session? = sessionManager.replacePassword(password)
 

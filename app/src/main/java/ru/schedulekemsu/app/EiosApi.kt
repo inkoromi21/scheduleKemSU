@@ -472,13 +472,21 @@ internal class EiosApi(
                     val http = response.httpInfo()
                     receivedHttp = http
                     received(http)
-                    cookies.saveFromResponse(url, response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
-                    RawResponse(http, response.readJsonText(diagnostic), response.headers[HttpHeaders.Location])
+          RawResponse(
+            http = http,
+            text = response.readJsonText(diagnostic),
+            location = response.headers[HttpHeaders.Location],
+            setCookies = response.headers.getAll(HttpHeaders.SetCookie).orEmpty(),
+          )
                 }
             }
             val json = response.text?.let { parseJson(it, diagnostic) }
 
             if (BuildConfig.DEBUG) safelyLogEios { logResponse(url.encodedPath, json) }
+
+      if (response.http.status in 200..399 && json?.flag("success") != false) {
+        cookies.saveFromResponse(url, response.setCookies)
+      }
 
             if (browser && method == HttpMethod.Get) {
                 val message = json?.text("message")?.trim()
@@ -574,7 +582,12 @@ internal class EiosApi(
         }
     }
 
-    private data class RawResponse(val http: NetworkHttpInfo, val text: String?, val location: String?)
+  private data class RawResponse(
+    val http: NetworkHttpInfo,
+    val text: String?,
+    val location: String?,
+    val setCookies: List<String>,
+  )
 
     private suspend fun HttpResponse.readJsonText(diagnostic: ProfileRequest?): String? {
         val type = try {

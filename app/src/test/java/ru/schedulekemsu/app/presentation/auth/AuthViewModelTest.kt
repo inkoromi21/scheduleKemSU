@@ -353,7 +353,12 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
         EiosApi.loginPath -> {
           when (loginAttempt.incrementAndGet()) {
             1 -> request.reply(503, """{"message":"unavailable"}""")
-            2 -> request.reply(401, """{"message":"rejected"}""")
+
+            2 -> request.reply(
+              401,
+              """{"success":false,"message":"Некорректный логин/пароль пользователя!"}""",
+            )
+
             else -> request.reply(200, REFRESHED_TOKENS)
           }
         }
@@ -662,6 +667,108 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       assertFalse(settled.recoveryDialogVisible)
       assertNull(settled.message)
       assertNull(settled.codeError)
+    } finally {
+      scope.cancel()
+      api.close()
+    }
+  }
+
+  @Test
+  fun lostChallengeResetsCodeFormAndDoubleTapConfirmSendsOnce() = runBlocking {
+    val confirmStarted = CompletableDeferred<Unit>()
+    val releaseConfirm = CompletableDeferred<Unit>()
+    val confirmCalls = AtomicInteger()
+    val api = testApi { request ->
+      when (request.url.encodedPath) {
+        EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+
+        "/api/auth-by-code" -> {
+          confirmCalls.incrementAndGet()
+          confirmStarted.complete(Unit)
+          releaseConfirm.await()
+          request.reply(200, STUDENT_TOKENS)
+        }
+
+        EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
+
+        else -> error("Unexpected route: ${request.url.encodedPath}")
+      }
+    }
+    val authRepository = AuthRepository(EiosSessionManager(api) {})
+    val scope = testScope()
+    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    try {
+      viewModel.setLogin("student-2fa-lost")
+      viewModel.login("secret-pass")
+      viewModel.awaitState { !it.busy && it.pendingLogin == "student-2fa-lost" }
+
+      // Simulate owner losing the pending challenge while the form is still showing the code step.
+      authRepository.cancelLogin()
+      viewModel.confirm("123456")
+      val reset = viewModel.awaitState { !it.busy && it.pendingLogin == null && it.message != null }
+      assertEquals(EiosAuthProblem.CHALLENGE_MISSING.message, reset.message)
+      assertEquals(0, confirmCalls.get())
+
+      // Re-start 2FA and double-tap confirm -> exactly one network request.
+      viewModel.setLogin("student-2fa-dup")
+      viewModel.login("secret-pass")
+      viewModel.awaitState { !it.busy && it.pendingLogin == "student-2fa-dup" }
+      viewModel.confirm("654321")
+      viewModel.confirm("654321")
+      withTimeout(5_000L) { confirmStarted.await() }
+      releaseConfirm.complete(Unit)
+      val signedIn = viewModel.awaitState { !it.busy && it.hasSession }
+      assertEquals("student-2fa-dup", signedIn.account?.login)
+      assertEquals(1, confirmCalls.get())
+    } finally {
+      releaseConfirm.complete(Unit)
+      scope.cancel()
+      api.close()
+    }
+  }
+
+  @Test
+  fun cancelRecoveryChallengeClearsChallengeWhileKeepingOfflineSession() = runBlocking {
+    val calls = AtomicInteger()
+    val api = testApi { request ->
+      calls.incrementAndGet()
+      when (request.url.encodedPath) {
+        "/api/refresh-token" -> request.reply(403, "{}")
+        EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+        else -> error("Unexpected route: ${request.url.encodedPath}")
+      }
+    }
+    val authRepository = AuthRepository(EiosSessionManager(api) {})
+    authRepository.session = Session(
+      login = "student-rec-cancel",
+      access = EXPIRED_JWT,
+      refresh = "expired-refresh",
+      teacherName = null,
+      password = "saved-password",
+      accountType = AccountType.STUDENT,
+    )
+    runCatching { authRepository.restoreSession() }
+    val scope = testScope()
+    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    try {
+      viewModel.startRecovery()
+      viewModel.awaitState { !it.busy && it.recoveryDialogVisible }
+      val callsAfterChallenge = calls.get()
+
+      // Closing dialog ("Позже") sends zero network calls and preserves offline session.
+      viewModel.closeRecoveryDialog()
+      viewModel.awaitState { !it.recoveryDialogVisible }
+      assertEquals(callsAfterChallenge, calls.get())
+      assertTrue(viewModel.uiState.value.hasSession)
+
+      // Explicit cancelRecoveryChallenge drops challenge and returns to RECOVERY_REQUIRED.
+      viewModel.cancelRecoveryChallenge()
+      val cancelled = viewModel.awaitState {
+        !it.busy && it.authorization.phase == EiosAuthPhase.RECOVERY_REQUIRED
+      }
+      assertTrue(cancelled.hasSession)
+      assertFalse(cancelled.recoveryDialogVisible)
+      assertEquals(callsAfterChallenge, calls.get())
     } finally {
       scope.cancel()
       api.close()

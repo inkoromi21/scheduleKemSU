@@ -525,7 +525,10 @@ internal class LocalDataTest : StorageFixture() {
         assertEquals(personal().days, state.schedules.single().days)
         assertNull(state.academicPeriod)
         assertTrue(state.observedWeeks.isEmpty())
-        assertEquals(listOf(ProfileStudy(group.name, null)), store.readProfileStudies(first))
+    assertEquals(
+      listOf(ProfileStudy(group.name, null, serverGroupId = 11)),
+      store.readProfileStudies(first),
+    )
         assertTrue(runCatching { store.markDirectoryUpdated(Catalog.GROUPS, 10) }
             .exceptionOrNull() is IllegalStateException)
     }
@@ -607,4 +610,36 @@ internal class LocalDataTest : StorageFixture() {
         closeStores()
         assertArrayEquals(damaged, file.readBytes())
     }
+
+  @Test
+  fun rotatedBrowserCookiesAndUserIdPersistAcrossRestartAndClearOnLogout(): Unit = runBlocking {
+    val store = accountStore()
+    val rotated = Session(
+      login = first,
+      access = "rotated-access",
+      refresh = "rotated-refresh",
+      teacherName = null,
+      accountType = AccountType.STUDENT,
+      cookies = listOf(
+        "accessToken=rotated-access; Path=/; Secure; HttpOnly",
+        "refreshToken=rotated-refresh; Path=/; Secure; HttpOnly",
+      ),
+      userId = 77_001L,
+    )
+    store.saveSession(rotated)
+    closeStores()
+
+    val reopened = accountStore()
+    val restored = checkNotNull(reopened.readSession())
+    assertEquals(first, restored.login)
+    assertEquals("rotated-access", restored.access)
+    assertEquals("rotated-refresh", restored.refresh)
+    assertEquals(77_001L, restored.userId)
+    assertEquals(rotated.cookies, restored.cookies)
+
+    reopened.clearAccount()
+    closeStores()
+    assertNull(accountStore().readSession())
+    assertFalse(File(context.noBackupFilesDir, "eios-session.bin").exists())
+  }
 }

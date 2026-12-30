@@ -619,7 +619,8 @@ internal class ProfileRepository(
     val activeAccount = authorizedClient.currentAccount()
       ?.takeIf { candidate -> context.account.matchesScheduleAccount(candidate) }
       ?: throw EiosSessionUnavailable()
-    if (authorization.value.phase != EiosAuthPhase.READY) {
+    val phase = authorization.value.phase
+    if (phase == EiosAuthPhase.SIGNED_OUT || phase.waitsForUser) {
       throw EiosSessionUnavailable()
     }
     val encoded = downloadAndEncodeDeduplicated(

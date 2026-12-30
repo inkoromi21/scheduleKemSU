@@ -191,8 +191,17 @@ internal class EiosCookiesTest : EiosApiTestSupport() {
                     setCookies = listOf("sid=challenge; Path=/"))
                 "/api/auth-by-code" -> {
                     assertEquals("sid=challenge", it.header("Cookie"))
-                    if (++attempts == 1) it.reply(401, "{}")
-                    else it.reply(200, """{"accessToken":"access"}""", setCookies = listOf("sid=confirmed; Path=/"))
+          when (++attempts) {
+            1 -> it.reply(401, """{"message":"invalid code"}""")
+
+            2 -> it.reply(401, "{}")
+
+            else -> it.reply(
+              200,
+              """{"accessToken":"access"}""",
+              setCookies = listOf("sid=confirmed; Path=/"),
+            )
+          }
                 }
                 else -> {
                     assertEquals("sid=confirmed", it.header("Cookie"))
@@ -204,8 +213,115 @@ internal class EiosCookiesTest : EiosApiTestSupport() {
         assertNull(manager.login("alice", "pw"))
         val rejected = runCatching { manager.confirm("alice", "000000", "pw") }.exceptionOrNull()
         assertEquals(EiosAuthProblem.CODE_REJECTED, (rejected as EiosAuthFailure).problem)
+    val unknown = runCatching { manager.confirm("alice", "111111", "pw") }.exceptionOrNull()
+    assertTrue(unknown is EiosError && unknown !is EiosAuthFailure)
+    assertEquals(401, (unknown as EiosError).http?.status)
         val signedIn = manager.confirm("alice", "123456", "pw")
         manager.read("/private", emptyMap())
         assertEquals("sid=confirmed", signedIn.cookies.single().substringBefore(';'))
     }
+
+  @Test
+  fun failedOrCorruptedResponsesDoNotPoisonCookieJar() = runBlocking {
+    val clock = FakeNetworkClock()
+    val transport = testApi(coordinator = NetworkCoordinator(clock = clock)) { request ->
+      when (request.url.encodedPath) {
+        "/seed" -> request.reply(
+          200,
+          """{"success":true}""",
+          setCookies = listOf("sid=good; Path=/"),
+        )
+
+        "/error-503" -> request.reply(503, "{}", setCookies = listOf("sid=bad503; Path=/"))
+
+        "/error-401" -> request.reply(
+          401,
+          """{"message":"jwt expired"}""",
+          setCookies = listOf("sid=bad401; Path=/"),
+        )
+
+        "/corrupt" -> request.reply(200, "{not-json", setCookies = listOf("sid=badjson; Path=/"))
+
+        "/denied-flag" -> request.reply(
+          200,
+          """{"success":false,"message":"denied"}""",
+          setCookies = listOf("sid=badflag; Path=/"),
+        )
+
+        "/verify" -> {
+          assertEquals("sid=good", request.header("Cookie"))
+          request.reply(200, """{"success":true}""")
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }.SessionTransport()
+    transport.send("/seed")
+    assertEquals(401, transport.send("/error-401").status)
+    assertTrue(runCatching { transport.send("/corrupt") }.isFailure)
+    assertEquals(200, transport.send("/denied-flag").status)
+    assertEquals(503, transport.send("/error-503").status)
+    clock.advanceBy(kotlin.time.Duration.parse("5m"))
+    transport.send("/verify")
+    assertEquals(listOf("sid=good"), transport.snapshotCookies().map { it.substringBefore(';') })
+  }
+
+  @Test
+  fun browserReplySynchronizesDeletedCookieIntoSessionWithoutResurrectingIt() = runBlocking {
+    val paths = mutableListOf<String>()
+    val api = testApi(browser = true) { request ->
+      paths += request.url.encodedPath
+      when (request.url.encodedPath) {
+        "/drop-access" -> request.reply(
+          200,
+          """{"success":true}""",
+          setCookies = listOf("accessToken=; Path=/; Max-Age=0"),
+        )
+
+        "/api/security/auth/refresh-token" -> {
+          assertFalse(request.header("Cookie").orEmpty().contains("accessToken="))
+          assertTrue(request.header("Cookie").orEmpty().contains("refreshToken=r"))
+          request.reply(
+            200,
+            """{"success":true}""",
+            setCookies = listOf(
+              "accessToken=b; Path=/; Secure; HttpOnly",
+              "refreshToken=s; Path=/; Secure; HttpOnly",
+            ),
+          )
+        }
+
+        "/after-drop" -> {
+          assertTrue(request.header("Cookie").orEmpty().contains("accessToken=b"))
+          request.reply(200, """{"success":true}""")
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val saved = mutableListOf<Session>()
+    val manager = EiosSessionManager(api) { saved += it }
+    manager.session = Session(
+      login = "alice",
+      access = "a",
+      refresh = "r",
+      teacherName = null,
+      accountType = AccountType.STUDENT,
+      cookies = listOf(
+        "accessToken=a; Path=/; Secure; HttpOnly",
+        "refreshToken=r; Path=/; Secure; HttpOnly",
+      ),
+    )
+    manager.read("/drop-access", emptyMap())
+    assertNull(manager.session?.access)
+    assertNull(saved.first().access)
+    assertTrue(saved.first().cookies.none { it.startsWith("accessToken=") })
+
+    manager.read("/after-drop", emptyMap())
+    assertEquals("b", manager.session?.access)
+    assertEquals(
+      listOf("/drop-access", "/api/security/auth/refresh-token", "/after-drop"),
+      paths,
+    )
+  }
 }

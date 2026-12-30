@@ -113,10 +113,10 @@ internal class AuthViewModel(
       try {
         authRepository.confirm(login, trimmed, password)
       } catch (error: AuthStorageUnavailable) {
-        publish {
-          pendingPassword = null
-          it.withoutChallenge()
-        }
+        resetChallengeUi()
+        throw error
+      } catch (error: EiosAuthFailure) {
+        if (error.problem == EiosAuthProblem.CHALLENGE_MISSING) resetChallengeUi()
         throw error
       }
     }
@@ -126,9 +126,17 @@ internal class AuthViewModel(
     if (authRepository.authorization.value.resendSecondsRemaining > 0L) return
     val login = state.value.pendingLogin ?: return
     val password = pendingPassword ?: return
+    val previousDeadline = authRepository.authorization.value.resendAvailableAt
     submit(codeStep = true) {
-      if (authRepository.login(login, password) == null) {
-        publish { it.copy(codeExpired = false) }
+      try {
+        if (authRepository.resendCode(login, password) == null &&
+          authRepository.authorization.value.resendAvailableAt !== previousDeadline
+        ) {
+          publish { it.copy(codeExpired = false) }
+        }
+      } catch (error: EiosAuthFailure) {
+        if (error.problem == EiosAuthProblem.CHALLENGE_MISSING) resetChallengeUi()
+        throw error
       }
     }
   }
@@ -167,8 +175,15 @@ internal class AuthViewModel(
     if (trimmed.isEmpty() || state.value.codeExpired) return
     val owner = recoveryCodeOwner() ?: return
     submit(owner, codeStep = true) {
-      authRepository.confirmRecovery(trimmed)
-      showRecoveryResult(needsCode = false)
+      try {
+        authRepository.confirmRecovery(trimmed)
+        showRecoveryResult(needsCode = false)
+      } catch (error: EiosAuthFailure) {
+        if (error.problem == EiosAuthProblem.CHALLENGE_MISSING) {
+          publish { it.withoutChallenge() }
+        }
+        throw error
+      }
     }
   }
 
@@ -201,6 +216,15 @@ internal class AuthViewModel(
 
   fun closeRecoveryDialog() {
     state.update { if (it.busy) it else it.copy(recoveryDialogVisible = false) }
+  }
+
+  /** Explicitly cancels an active recovery 2FA challenge rather than merely hiding the dialog. */
+  fun cancelRecoveryChallenge() {
+    val owner = state.value.account ?: return
+    submit(owner) {
+      authRepository.cancelRecoveryChallenge()
+      publish { it.withoutChallenge() }
+    }
   }
 
   fun closePasswordDialog() {
@@ -346,8 +370,18 @@ internal class AuthViewModel(
     }
   }
 
+  private fun ActiveOperation.resetChallengeUi() {
+    publish {
+      pendingPassword = null
+      it.withoutChallenge()
+    }
+  }
+
   private fun ActiveOperation.publishCodeError(error: Exception, notice: String?): Boolean {
     if (error !is EiosError && error !is AuthStorageUnavailable) return false
+    if (error is EiosAuthFailure && error.problem == EiosAuthProblem.CHALLENGE_MISSING) {
+      return false
+    }
     val form = state.value
     if (form.pendingLogin == null && !form.recoveryDialogVisible && error !is EiosAuthFailure) {
       return false

@@ -263,6 +263,175 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         assertTrue(server.saved.isEmpty())
     }
 
+  @Test
+  fun twoFactorConfirmAndResendEnforceChallengeOwnershipLoginBindingAndCooldown() = runBlocking {
+    val clock = TestTimeSource()
+    val server = Fixture(clock = clock) { request ->
+      when (request.url.encodedPath) {
+        EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+        "/api/auth-by-code" -> request.reply(200, TOKENS)
+        "/api/security/users" -> request.reply(200, PROFILE)
+        else -> error("Unexpected route: ${request.url.encodedPath}")
+      }
+    }
+
+    // Confirm and resend without an active challenge fail locally with zero network requests.
+    val missingConfirm = runCatching {
+      server.manager.confirm("alice", "123456", "pw")
+    }.exceptionOrNull()
+    assertEquals(EiosAuthProblem.CHALLENGE_MISSING, (missingConfirm as EiosAuthFailure).problem)
+    val missingResend = runCatching {
+      server.manager.resendCode("alice", "pw")
+    }.exceptionOrNull()
+    assertEquals(EiosAuthProblem.CHALLENGE_MISSING, (missingResend as EiosAuthFailure).problem)
+    assertTrue(server.paths.isEmpty())
+
+    // Start challenge for "alice"; mismatched login "bob" must fail locally without hitting server.
+    assertNull(server.manager.login("alice", "pw"))
+    assertEquals(1, server.paths.size)
+    val wrongLoginConfirm = runCatching {
+      server.manager.confirm("bob", "123456", "pw")
+    }.exceptionOrNull()
+    assertEquals(EiosAuthProblem.CHALLENGE_MISSING, (wrongLoginConfirm as EiosAuthFailure).problem)
+    val wrongLoginResend = runCatching {
+      server.manager.resendCode("bob", "pw")
+    }.exceptionOrNull()
+    assertEquals(EiosAuthProblem.CHALLENGE_MISSING, (wrongLoginResend as EiosAuthFailure).problem)
+    assertEquals(1, server.paths.size)
+
+    // Resend within 5-minute cooldown is ignored by owner without network call.
+    assertNull(server.manager.resendCode("alice", "pw"))
+    assertEquals(1, server.paths.size)
+
+    // After 5 minutes, resend sends a new login request and restarts cooldown.
+    clock += 5.minutes
+    assertNull(server.manager.resendCode("alice", "pw"))
+    assertEquals(2, server.paths.count { it == EiosApi.loginPath })
+    assertEquals(300L, server.manager.authorization.value.resendSecondsRemaining)
+
+    val confirmed = server.manager.confirm("alice", "123456", "pw")
+    assertEquals("alice", confirmed.login)
+  }
+
+  @Test
+  fun twoFactorErrorsSeparateForbiddenInvalidSchemaAndUnknown401FromCodeRejected() = runBlocking {
+    val responses = ArrayDeque(
+      listOf(
+        403 to """{"message":"access denied"}""",
+        200 to """{"success":true}""",
+        401 to """{"message":"unrecognized"}""",
+        200 to """{"twoFactorAuthEnabled":true}""",
+      ),
+    )
+    val server = Fixture { request ->
+      when (request.url.encodedPath) {
+        EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+        "/api/auth-by-code" -> responses.removeFirst().let { (s, b) -> request.reply(s, b) }
+        else -> error("Unexpected route: ${request.url.encodedPath}")
+      }
+    }
+    assertNull(server.manager.login("fixture-login", "pw"))
+
+    val forbidden = runCatching {
+      server.manager.confirm("fixture-login", "111111", "pw")
+    }.exceptionOrNull()
+    assertTrue(forbidden is EiosError && forbidden !is EiosAuthFailure)
+    assertEquals(403, (forbidden as EiosError).http?.status)
+
+    val missingToken = runCatching {
+      server.manager.confirm("fixture-login", "222222", "pw")
+    }.exceptionOrNull()
+    assertTrue(
+      "Missing accessToken must be EiosInvalidResponse",
+      missingToken is EiosInvalidResponse,
+    )
+
+    val unknown401 = runCatching {
+      server.manager.confirm("fixture-login", "333333", "pw")
+    }.exceptionOrNull()
+    assertTrue(unknown401 is EiosError && unknown401 !is EiosAuthFailure)
+    assertEquals(401, (unknown401 as EiosError).http?.status)
+
+    val nestedChallenge = runCatching {
+      server.manager.confirm("fixture-login", "444444", "pw")
+    }.exceptionOrNull()
+    assertTrue(nestedChallenge is EiosInvalidResponse)
+  }
+
+  @Test
+  fun recoveryKeepsSessionOnUnknown401RejectsConflictingUserIdAndAllowsCancellingChallenge() =
+    runBlocking {
+      var loginMode = 0
+      val server = Fixture { request ->
+        when (request.url.encodedPath) {
+          "/api/refresh-token" -> request.reply(403, "{}")
+
+          EiosApi.loginPath -> when (loginMode) {
+            0 -> request.reply(401, "{}")
+
+            1 -> request.reply(200, CODE_REQUIRED)
+
+            2 -> request.reply(
+              200,
+              """{"accessToken":"new-a","refreshToken":"new-r","userInfo":{"id":2002,"userType":"обучающийся"}}""",
+            )
+
+            else -> request.reply(
+              200,
+              """{"accessToken":"ok-a","refreshToken":"ok-r","userInfo":{"id":1001,"userType":"обучающийся"}}""",
+            )
+          }
+
+          "/api/security/users" -> request.reply(200, PROFILE)
+
+          else -> error("Unexpected route: ${request.url.encodedPath}")
+        }
+      }
+      val stored = Session(
+        login = "fixture-login",
+        access = "e30.eyJleHAiOjF9.signature",
+        refresh = "old-refresh",
+        teacherName = null,
+        password = "fixture-password",
+        accountType = AccountType.STUDENT,
+        userId = 1001L,
+      )
+      server.manager.session = stored
+      assertTrue(
+        runCatching { server.manager.restoreSession() }.exceptionOrNull()
+          is EiosRecoveryCodeRequired,
+      )
+
+      // Unconfirmed 401 {} must NOT flip passwordRejected=true.
+      val unknownFailure = runCatching { server.manager.requestRecoveryCode() }.exceptionOrNull()
+      assertTrue(unknownFailure is EiosError && unknownFailure !is EiosAuthFailure)
+      assertFalse(server.manager.session!!.passwordRejected)
+      assertEquals(EiosAuthPhase.RECOVERY_REQUIRED, server.manager.authorization.value.phase)
+      assertTrue(server.saved.isEmpty())
+
+      // Active RecoveryChallenge can be cancelled cleanly back to RECOVERY_REQUIRED.
+      loginMode = 1
+      assertNull(server.manager.requestRecoveryCode())
+      assertEquals(EiosAuthPhase.CODE_REQUIRED, server.manager.authorization.value.phase)
+      server.manager.cancelRecoveryChallenge()
+      assertEquals(EiosAuthPhase.RECOVERY_REQUIRED, server.manager.authorization.value.phase)
+      assertSame(stored, server.manager.session)
+
+      // Conflicting confirmed server userId (1001 vs 2002) must block recovery merge.
+      loginMode = 2
+      val conflict = runCatching { server.manager.requestRecoveryCode() }.exceptionOrNull()
+      assertTrue(conflict is EiosSessionUnavailable)
+      assertEquals(1001L, server.manager.session?.userId)
+      assertTrue(server.saved.isEmpty())
+
+      // Matching userId (1001 == 1001) completes recovery cleanly.
+      loginMode = 3
+      val recovered = checkNotNull(server.manager.requestRecoveryCode())
+      assertEquals(1001L, recovered.userId)
+      assertEquals("ok-a", recovered.access)
+      assertEquals(EiosAuthPhase.READY, server.manager.authorization.value.phase)
+    }
+
     private inner class Fixture(
         offline: Boolean = false,
         private val clock: TimeSource = TimeSource.Monotonic,

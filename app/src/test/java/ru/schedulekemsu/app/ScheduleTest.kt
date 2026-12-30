@@ -1337,16 +1337,28 @@ internal class ScheduleTest : EiosApiTestSupport() {
 
     @Test
     fun rejectedCodeAndNetworkFailureUseReferenceMessages() = runBlocking {
-        val fixture = Fixture {
-            if (it.route == "/api/auth-by-code") it.reply(401, """{"message":"private-server-response"}""")
-            else throw IOException()
+    var failLogin = false
+    val fixture = Fixture {
+      when (it.route) {
+        EiosApi.loginPath -> if (failLogin) {
+          throw IOException()
+        } else {
+          it.reply(200, """{"twoFactorAuthEnabled":true}""")
         }
+
+        "/api/auth-by-code" -> it.reply(401, """{"message":"private-server-response"}""")
+
+        else -> throw IOException()
+      }
+    }
+    assertNull(fixture.graph.authRepository.login("tester", "fixture-password"))
     assertEquals(
       "ЭИОС не подтвердила код входа (HTTP 401).",
       runCatching {
         fixture.graph.authRepository.confirm("tester", "012345", "fixture-password")
       }.exceptionOrNull()?.message
     )
+    failLogin = true
     assertEquals(
       "ЭИОС временно недоступна.",
       runCatching {

@@ -22,6 +22,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -255,6 +257,84 @@ internal class AuthScreenAndroidTest {
     }
   }
 
+  @Test
+  fun laterButtonInOfflineRecoveryPreservesSavedScheduleWithoutNetworkCallsOrSecretLeak() {
+    var networkCalls = 0
+    val container = createMockContainer { path ->
+      networkCalls++
+      404 to """{"message":"unexpected:$path"}"""
+    }
+    val savedSession = Session(
+      login = "student-offline-later",
+      access = EXPIRED_JWT,
+      refresh = "old-refresh",
+      teacherName = null,
+      password = "top-secret-password",
+      accountType = AccountType.STUDENT,
+      passwordRejected = true,
+    )
+    container.authRepository.session = savedSession
+    val cachedTable = TimeTable(
+      choice = Choice(77, "ПИ-251", ScheduleKind.GROUP),
+      body = Json.parseToJsonElement(SAMPLE_GROUP_SCHEDULE).jsonObject,
+      week = null,
+      personal = true,
+    )
+    assertTrue(
+      container.cacheStore.seedLocalCache(
+        listOf(cachedTable),
+        LocalAcademicCalendar(null, emptyMap()),
+      ),
+    )
+    val store = ViewModelStore()
+    val viewModel = ViewModelProvider(store, container.authViewModelFactory)[
+      AuthViewModel::class.java,
+    ]
+    try {
+      compose.setContent {
+        val state by viewModel.uiState.collectAsStateWithLifecycle()
+        ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
+          if (state.authorization.phase == EiosAuthPhase.PASSWORD_REQUIRED &&
+            state.passwordDialogVisible
+          ) {
+            LoginPasswordDialog(
+              state = state,
+              submit = viewModel::submitNewPassword,
+              close = viewModel::closePasswordDialog,
+            )
+          }
+        }
+      }
+
+      compose.runOnIdle { viewModel.startRecovery() }
+      compose.onNodeWithText("Введите актуальный пароль ЭИОС").assertIsDisplayed()
+      compose.onNodeWithText("Позже").performClick()
+
+      compose.waitUntil(timeoutMillis = 5_000L) { !viewModel.uiState.value.passwordDialogVisible }
+      assertEquals(0, networkCalls)
+      assertTrue(viewModel.uiState.value.hasSession)
+      assertEquals(
+        "Офлайн-занятие",
+        container.cacheStore.localCache.value.schedules
+          .single()
+          .days
+          .single()
+          .lessons
+          .single()
+          .subject,
+      )
+      assertFalse(viewModel.uiState.value.toString().contains("top-secret-password"))
+
+      // Re-opening after "Позже" still works without triggering background network calls.
+      compose.runOnIdle { viewModel.startRecovery() }
+      compose.onNodeWithText("Введите актуальный пароль ЭИОС").assertIsDisplayed()
+      assertEquals(0, networkCalls)
+    } finally {
+      store.clear()
+      runBlocking { container.close() }
+    }
+  }
+
   private fun createMockContainer(responder: (path: String) -> Pair<Int, String>): AppContainer {
     val policy = NetworkPolicy()
     val clock = SystemNetworkClock
@@ -294,5 +374,12 @@ internal class AuthScreenAndroidTest {
     const val REFRESHED_TOKENS =
       """{"accessToken":"refreshed-access","refreshToken":"refreshed-refresh"}"""
     const val STUDENT_PROFILE = """{"userType":"обучающийся"}"""
+    const val SAMPLE_GROUP_SCHEDULE =
+      """{"success":true,"result":{""" +
+        """"WeekList":[{"DayNum":1,"DayName":"Понедельник"}],""" +
+        """"CoupleList":[{"Num":1,"Description":"08:30–10:00"}],""" +
+        """"Table":{"weekDay1":{"coupleAll1":""" +
+        """[{"DiscName":"Офлайн-занятие","AuditoryName":"101"}],""" +
+        """"coupleOdd1":[],"coupleEven1":[]}}}}"""
   }
 }

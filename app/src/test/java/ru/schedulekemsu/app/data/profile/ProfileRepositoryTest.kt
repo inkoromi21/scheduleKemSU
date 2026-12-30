@@ -1484,6 +1484,137 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     cookies = if (browser) browserCookies(access, "refresh-$access") else emptyList(),
   )
 
+  @Test
+  fun browserPhotoDownloadJoinsSharedRefreshWhenTokenExpiresBetweenMetadataAndBinary() =
+    runBlocking {
+      val expiredJwt = "e30.eyJleHAiOjF9.signature"
+      val paths = CopyOnWriteArrayList<String>()
+      val api = testApi(browser = true) { request ->
+        paths += request.url.encodedPath
+        when (request.url.encodedPath) {
+          EiosApi.WEB_PROFILE -> request.reply(200, BROWSER_AREA_CONFIRMED_NO_USERTYPE)
+
+          "/api/security/users/photo" -> request.reply(
+            200,
+            """{"success":true,"photoPath":"private/user-photos/avatar.jpg"}""",
+            setCookies = listOf("accessToken=$expiredJwt; Path=/; Secure; HttpOnly"),
+          )
+
+          "/api/security/auth/refresh-token" -> request.reply(
+            200,
+            """{"success":true}""",
+            setCookies = browserCookies("refreshed-access", "refreshed-refresh"),
+          )
+
+          "/api/storage/private/user-photos/avatar.jpg" -> {
+            assertTrue(request.header("Cookie").orEmpty().contains("accessToken=refreshed-access"))
+            Response(
+              200,
+              "",
+              contentType = "image/jpeg",
+              channel = ByteReadChannel(VALID_JPEG_BYTES),
+            )
+          }
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val bundle = createBundle(api, browser = true, photoCodec = strictImagePhotoCodec())
+      val result = bundle.profileRepository.profile(
+        previous = null,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        onPart = {},
+      )
+      assertEquals(Base64.getEncoder().encodeToString(VALID_JPEG_BYTES), result.photo)
+      assertEquals("refreshed-access", bundle.authRepository.session?.access)
+      assertEquals(1, paths.count { it == "/api/security/auth/refresh-token" })
+      assertEquals(1, paths.count { it == "/api/storage/private/user-photos/avatar.jpg" })
+    }
+
+  @Test
+  fun unconfirmedBinaryPhotoUnauthorizedDoesNotTriggerRefreshAndPreservesCachedPhoto() =
+    runBlocking {
+      val paths = CopyOnWriteArrayList<String>()
+      val api = testApi(browser = true) { request ->
+        paths += request.url.encodedPath
+        when (request.url.encodedPath) {
+          EiosApi.WEB_PROFILE -> request.reply(200, BROWSER_AREA_CONFIRMED_NO_USERTYPE)
+
+          "/api/security/users/photo" -> request.reply(
+            200,
+            """{"success":true,"photoPath":"private/user-photos/avatar.jpg"}""",
+          )
+
+          "/api/storage/private/user-photos/avatar.jpg" -> Response(401, "")
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val bundle = createBundle(api, browser = true, photoCodec = strictImagePhotoCodec())
+      val previous = UserProfile(
+        role = AccountType.STUDENT,
+        name = "Иванов Иван Иванович",
+        photo = "EXISTING-PHOTO",
+      )
+      bundle.profileRepository.saveProfile(previous)
+      val error = runCatching {
+        bundle.profileRepository.profile(
+          previous = previous,
+          refreshOwnGroups = false,
+          onPartFinished = {},
+          forceRefresh = true,
+          onPart = {},
+        )
+      }.exceptionOrNull()
+      assertTrue("Expected EiosError on unconfirmed binary 401, got $error", error is EiosError)
+      assertEquals("EXISTING-PHOTO", bundle.profileRepository.cachedProfile()?.photo)
+      assertEquals(0, paths.count { it == "/api/security/auth/refresh-token" })
+      assertEquals(1, paths.count { it == "/api/storage/private/user-photos/avatar.jpg" })
+    }
+
+  @Test
+  fun lateBinaryPhotoDownloadAfterLogoutIsRejectedWithoutLeakingBytes() = runBlocking {
+    withTimeout(5_000L) {
+      val started = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val api = testApi(browser = true) { request ->
+        when (request.url.encodedPath) {
+          "/api/storage/private/user-photos/avatar.jpg" -> {
+            started.complete(Unit)
+            release.await()
+            Response(
+              200,
+              "",
+              contentType = "image/jpeg",
+              channel = ByteReadChannel(VALID_JPEG_BYTES),
+            )
+          }
+
+          "/api/security/auth/clear-tokens" -> request.reply(200, """{"success":true}""")
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val bundle = createBundle(api, browser = true, photoCodec = strictImagePhotoCodec())
+      val account = checkNotNull(bundle.authRepository.currentAccount())
+      val pending = async {
+        runCatching {
+          bundle.authorizedClient.downloadPhoto(
+            expected = account,
+            url = "https://example.test/api/storage/private/user-photos/avatar.jpg",
+            sameOriginOnly = true,
+          )
+        }.exceptionOrNull()
+      }
+      started.await()
+      bundle.authRepository.logout()
+      release.complete(Unit)
+      val failure = pending.await()
+      assertTrue(failure is CancellationException || failure is EiosSessionUnavailable)
+    }
+  }
+
   private fun Session.copyWithUserId(id: Long): Session = Session(
     login = login,
     access = access,

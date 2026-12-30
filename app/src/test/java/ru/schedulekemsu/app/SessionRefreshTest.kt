@@ -393,4 +393,223 @@ internal class SessionRefreshTest : EiosApiTestSupport() {
             assertSame(saved.single(), manager.session)
         }
     }
+
+  @Test
+  fun concurrentDenialBlocksLateRefreshFromPersistingOrLiftingDenial() = runBlocking {
+    withTimeout(5_000) {
+      val forbiddenInFlight = CompletableDeferred<Unit>()
+      val refreshStarted = CompletableDeferred<Unit>()
+      val releaseRefresh = CompletableDeferred<Unit>()
+      val saved = CopyOnWriteArrayList<Session>()
+      val paths = CopyOnWriteArrayList<String>()
+      val api = testApi(browser = true) { request ->
+        paths += request.url.encodedPath
+        when (request.url.encodedPath) {
+          "/denied" -> {
+            forbiddenInFlight.complete(Unit)
+            refreshStarted.await()
+            request.reply(403, """{"success":false,"message":"Нет доступа"}""")
+          }
+
+          "/expired" -> {
+            forbiddenInFlight.await()
+            request.reply(401, expiredReply)
+          }
+
+          "/api/security/auth/refresh-token" -> {
+            refreshStarted.complete(Unit)
+            releaseRefresh.await()
+            request.reply(
+              200,
+              """{"success":true}""",
+              setCookies = listOf(
+                "accessToken=new; Path=/; Secure; HttpOnly",
+                "refreshToken=next; Path=/; Secure; HttpOnly",
+              ),
+            )
+          }
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val manager = EiosSessionManager(api) { saved += it }
+      val original = Session(
+        login = "fixture",
+        access = "old",
+        refresh = "refresh",
+        teacherName = null,
+        accountType = AccountType.STUDENT,
+        cookies = listOf(
+          "accessToken=old; Path=/; Secure; HttpOnly",
+          "refreshToken=refresh; Path=/; Secure; HttpOnly",
+        ),
+      )
+      manager.session = original
+      val deniedCall = async(start = CoroutineStart.UNDISPATCHED) {
+        runCatching { manager.read("/denied", emptyMap()) }.exceptionOrNull()
+      }
+      val refreshCall = async(start = CoroutineStart.UNDISPATCHED) {
+        runCatching { manager.read("/expired", emptyMap()) }.exceptionOrNull()
+      }
+      val deniedFailure = deniedCall.await()
+      assertTrue(deniedFailure is EiosSessionUnavailable)
+      assertEquals(403, (deniedFailure as EiosSessionUnavailable).http?.status)
+      releaseRefresh.complete(Unit)
+      val refreshFailure = refreshCall.await()
+      assertTrue(refreshFailure is EiosSessionUnavailable)
+      assertEquals(403, (refreshFailure as EiosSessionUnavailable).http?.status)
+      assertTrue(saved.isEmpty())
+      assertSame(original, manager.session)
+      val after = runCatching { manager.read("/after", emptyMap()) }.exceptionOrNull()
+      assertTrue(after is EiosSessionUnavailable)
+      assertFalse("/after" in paths)
+    }
+  }
+
+  @Test
+  fun browserPartialRotationRequiresNewAccessTokenAndValidatesJsonTokenTypes() = runBlocking {
+    val initialCookies = listOf(
+      "accessToken=old; Path=/; Secure; HttpOnly",
+      "refreshToken=refresh; Path=/; Secure; HttpOnly",
+    )
+
+    // Case 1: rotating only refreshToken while keeping the stale accessToken must fail.
+    val unchangedAccessApi = testApi(browser = true) { request ->
+      when (request.url.encodedPath) {
+        "/data" -> request.reply(401, expiredReply)
+
+        "/api/security/auth/refresh-token" -> request.reply(
+          200,
+          """{"success":true}""",
+          setCookies = listOf(
+            "accessToken=old; Path=/; Secure; HttpOnly",
+            "refreshToken=next; Path=/; Secure; HttpOnly",
+          ),
+        )
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    var unchangedSaved = 0
+    val unchangedManager = EiosSessionManager(unchangedAccessApi) { unchangedSaved++ }
+    val unchangedOriginal = Session("fixture", "old", "refresh", null, cookies = initialCookies)
+    unchangedManager.session = unchangedOriginal
+    val unchangedError = runCatching {
+      unchangedManager.read("/data", emptyMap())
+    }.exceptionOrNull()
+    assertTrue(unchangedError is EiosRefreshFailure)
+    assertTrue(unchangedError?.cause is EiosInvalidResponse)
+    assertEquals(0, unchangedSaved)
+    assertSame(unchangedOriginal, unchangedManager.session)
+
+    // Case 2: non-string optional accessToken JSON field must fail as invalid response.
+    val badTypeApi = testApi(browser = true) { request ->
+      when (request.url.encodedPath) {
+        "/data" -> request.reply(401, expiredReply)
+
+        "/api/security/auth/refresh-token" -> request.reply(
+          200,
+          """{"success":true,"accessToken":123}""",
+          setCookies = listOf(
+            "accessToken=new; Path=/; Secure; HttpOnly",
+            "refreshToken=next; Path=/; Secure; HttpOnly",
+          ),
+        )
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    var badTypeSaved = 0
+    val badTypeManager = EiosSessionManager(badTypeApi) { badTypeSaved++ }
+    badTypeManager.session = Session("fixture", "old", "refresh", null, cookies = initialCookies)
+    val badTypeError = runCatching { badTypeManager.read("/data", emptyMap()) }.exceptionOrNull()
+    assertTrue(badTypeError is EiosRefreshFailure)
+    assertTrue(badTypeError?.cause is EiosInvalidResponse)
+    assertEquals(0, badTypeSaved)
+
+    // Case 3: rotating accessToken while reusing the existing valid refreshToken cookie succeeds.
+    val rotatedAccessApi = testApi(browser = true) { request ->
+      when (request.url.encodedPath) {
+        "/data" -> if (request.header("Cookie").orEmpty().contains("accessToken=old")) {
+          request.reply(401, expiredReply)
+        } else {
+          assertTrue(request.header("Cookie").orEmpty().contains("accessToken=new"))
+          assertTrue(request.header("Cookie").orEmpty().contains("refreshToken=refresh"))
+          request.reply(200, """{"ok":true}""")
+        }
+
+        "/api/security/auth/refresh-token" -> request.reply(
+          200,
+          """{"success":true}""",
+          setCookies = listOf("accessToken=new; Path=/; Secure; HttpOnly"),
+        )
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val rotatedSaved = CopyOnWriteArrayList<Session>()
+    val rotatedManager = EiosSessionManager(rotatedAccessApi) { rotatedSaved += it }
+    rotatedManager.session = Session("fixture", "old", "refresh", null, cookies = initialCookies)
+    rotatedManager.read("/data", emptyMap())
+    assertEquals("new", rotatedSaved.single().access)
+    assertEquals("refresh", rotatedSaved.single().refresh)
+  }
+
+  @Test
+  fun storageFailureAfterServerRefreshEntersBackoffWithoutImmediateRetryLoop() = runBlocking {
+    val calls = AtomicInteger()
+    val clock = FakeNetworkClock()
+    val api = testApi(coordinator = NetworkCoordinator(clock = clock)) { request ->
+      assertEquals(refreshPath, request.url.encodedPath)
+      calls.incrementAndGet()
+      request.reply(200, tokens)
+    }
+    val manager = EiosSessionManager(api, clock.monotonic) {
+      throw AuthStorageUnavailable()
+    }
+    val original = session()
+    manager.session = original
+    val first = runCatching { manager.restoreSession() }.exceptionOrNull()
+    assertTrue(first is AuthStorageUnavailable)
+    assertSame(original, manager.session)
+    assertEquals(1, calls.get())
+
+    clock.advanceBy(29.seconds)
+    repeat(3) {
+      val repeated = runCatching { manager.restoreSession() }.exceptionOrNull()
+      assertTrue(repeated is AuthStorageUnavailable)
+    }
+    assertEquals(1, calls.get())
+
+    clock.advanceBy(1.seconds)
+    val afterBackoff = runCatching { manager.restoreSession() }.exceptionOrNull()
+    assertTrue(afterBackoff is AuthStorageUnavailable)
+    assertEquals(2, calls.get())
+  }
+
+  @Test
+  fun refreshRejectsConflictingUserIdWithoutPersisting() = runBlocking {
+    val api = testApi { request ->
+      assertEquals(refreshPath, request.url.encodedPath)
+      request.reply(
+        200,
+        """{"accessToken":"new","refreshToken":"next","userInfo":{"id":2002}}""",
+      )
+    }
+    var saved = 0
+    val manager = EiosSessionManager(api) { saved++ }
+    val original = Session(
+      login = "fixture",
+      access = expired,
+      refresh = "refresh",
+      teacherName = null,
+      accountType = AccountType.STUDENT,
+      userId = 1001L,
+    )
+    manager.session = original
+    val failure = runCatching { manager.restoreSession() }.exceptionOrNull()
+    assertTrue(failure is EiosSessionUnavailable)
+    assertEquals(0, saved)
+    assertSame(original, manager.session)
+  }
 }

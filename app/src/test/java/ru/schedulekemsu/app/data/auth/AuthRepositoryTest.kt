@@ -1,11 +1,13 @@
 package ru.schedulekemsu.app.data.auth
 
+import io.ktor.utils.io.ByteReadChannel
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.TestTimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -499,10 +501,20 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
           "/photo/slow" -> {
             photoStarted.complete(Unit)
             releasePhoto.await()
-            Response(200, "img", contentType = "image/png")
+            Response(
+              200,
+              "",
+              contentType = "image/png",
+              channel = ByteReadChannel(VALID_PNG_HEADER),
+            )
           }
 
-          "/photo/current" -> Response(200, "ok", contentType = "image/png")
+          "/photo/current" -> Response(
+            200,
+            "",
+            contentType = "image/png",
+            channel = ByteReadChannel(VALID_PNG_HEADER),
+          )
 
           else -> error("Unexpected route: ${request.url.encodedPath}")
         }
@@ -554,7 +566,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       }
       assertTrue(stalePhoto.exceptionOrNull() is EiosSessionUnavailable)
       assertArrayEquals(
-        "ok".encodeToByteArray(),
+        VALID_PNG_HEADER,
         authorizedClient.downloadPhoto(identityB, "/photo/current", true),
       )
     }
@@ -694,6 +706,141 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       }
     }
 
+  @Test
+  fun interactiveAccountSwitchInvalidatesPreviousCachesBeforePublishingNewAccountRev08() =
+    runBlocking {
+      var mode = 0
+      val api = testApi { request ->
+        when (request.url.encodedPath) {
+          EiosApi.loginPath -> when (mode) {
+            0 -> request.reply(
+              401,
+              """{"success":false,"message":"Некорректный логин/пароль пользователя!"}""",
+            )
+
+            1 -> request.reply(200, STUDENT_TOKENS)
+
+            else -> request.reply(200, CODE_REQUIRED)
+          }
+
+          "/api/auth-by-code" -> request.reply(200, TEACHER_TOKENS)
+
+          EiosSessionManager.PROFILE -> when (mode) {
+            1 -> request.reply(200, STUDENT_PROFILE)
+            else -> request.reply(200, TEACHER_PROFILE)
+          }
+
+          else -> error("Unexpected route: ${request.url.encodedPath}")
+        }
+      }
+      val manager = EiosSessionManager(api) {}
+      val authRepository = AuthRepository(manager)
+      val authorizedClient = SessionAuthorizedClient(manager)
+      val profiles = createProfileRepository(api, authRepository, authorizedClient)
+
+      authRepository.session = Session(
+        login = "student-a",
+        access = "access-a",
+        refresh = "refresh-a",
+        teacherName = null,
+        password = "pass-a",
+        accountType = AccountType.STUDENT,
+      )
+      profiles.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Student A"))
+      assertEquals("Student A", profiles.cachedProfile()?.name)
+
+      // Failed interactive login must NOT wipe account A's offline cache.
+      assertTrue(runCatching { authRepository.login("student-b", "wrong") }.isFailure)
+      assertEquals("student-a", authRepository.currentAccount()?.login)
+      assertEquals("Student A", profiles.cachedProfile()?.name)
+
+      // Observe accountState synchronously on Dispatchers.Unconfined at the exact moment
+      // accountState.value is updated inside publishAuthorization().
+      val observedCacheOnPublish = CopyOnWriteArrayList<Pair<String?, String?>>()
+      val collector = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+        authRepository.account.collect { identity ->
+          observedCacheOnPublish += identity?.login to profiles.cachedProfile()?.name
+        }
+      }
+      try {
+        mode = 1
+        checkNotNull(authRepository.login("student-b", "good-pass"))
+        assertTrue(
+          "Previous cache must already be null when student-b is published",
+          observedCacheOnPublish.any { (login, cachedName) ->
+            login == "student-b" && cachedName == null
+          },
+        )
+        assertTrue(
+          "Old account A cache must never be visible alongside student-b",
+          observedCacheOnPublish.none { (login, cachedName) ->
+            login == "student-b" && cachedName != null
+          },
+        )
+
+        // Populate student-b cache, then switch via 2FA confirm to teacher-c.
+        profiles.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Student B"))
+        assertEquals("Student B", profiles.cachedProfile()?.name)
+        mode = 2
+        assertNull(authRepository.login("teacher-c", "pass-c"))
+        // Pending 2FA challenge must keep current account's offline cache intact until confirmed.
+        assertEquals("Student B", profiles.cachedProfile()?.name)
+
+        authRepository.confirm("teacher-c", "123456", "pass-c")
+        assertTrue(
+          "Previous cache must already be null when teacher-c is published",
+          observedCacheOnPublish.any { (login, cachedName) ->
+            login == "teacher-c" && cachedName == null
+          },
+        )
+        assertTrue(
+          "Old account B cache must never be visible alongside teacher-c",
+          observedCacheOnPublish.none { (login, cachedName) ->
+            login == "teacher-c" && cachedName != null
+          },
+        )
+      } finally {
+        collector.cancel()
+      }
+    }
+
+  @Test
+  fun logoutDuringInFlightTwoFactorConfirmPreventsStaleSessionPublication() = runBlocking {
+    withTimeout(5_000L) {
+      val confirmStarted = CompletableDeferred<Unit>()
+      val releaseConfirm = CompletableDeferred<Unit>()
+      val api = testApi { request ->
+        when (request.url.encodedPath) {
+          EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+
+          "/api/auth-by-code" -> {
+            confirmStarted.complete(Unit)
+            releaseConfirm.await()
+            request.reply(200, STUDENT_TOKENS)
+          }
+
+          EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
+
+          else -> error("Unexpected route: ${request.url.encodedPath}")
+        }
+      }
+      val authRepository = AuthRepository(EiosSessionManager(api) {})
+      assertNull(authRepository.login("student-2fa-logout", "secret-pass"))
+
+      val confirmJob = async(start = CoroutineStart.UNDISPATCHED) {
+        runCatching { authRepository.confirm("student-2fa-logout", "123456", "secret-pass") }
+      }
+      confirmStarted.await()
+      authRepository.logout()
+      releaseConfirm.complete(Unit)
+
+      assertTrue(confirmJob.await().isFailure)
+      assertNull(authRepository.session)
+      assertNull(authRepository.currentAccount())
+      assertEquals(EiosAuthPhase.SIGNED_OUT, authRepository.authorization.value.phase)
+    }
+  }
+
   private fun createProfileRepository(
     api: EiosApi,
     authRepository: AuthRepository,
@@ -745,6 +892,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
   )
 
   private companion object {
+    val VALID_PNG_HEADER = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
     const val EXPIRED_JWT = "e30.eyJleHAiOjF9.signature"
     const val CODE_REQUIRED = """{"twoFactorAuthEnabled":true}"""
     const val STUDENT_TOKENS =

@@ -23,6 +23,7 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
     private val schedule = "/api/schedule/integration/shedule"
     private val groupSchedule = "/api/schedule/integration/groupSchedule"
     private val prepScheduleById = "/api/schedule/integration/prepScheduleById"
+  private val teacherList2 = "/api/schedule/integration/teacherList2"
     private val calendar = "/api/schedule/integration/currentDayInfo"
     private val profile = "/api/person-area-user-info"
     private val auth = "/api/security/auth/"
@@ -45,7 +46,11 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
             assertNull(request.header("x-access-token"))
             assertNull(request.header("Origin"))
             assertNull(request.header("Referer"))
-            assertTrue(request.url.encodedQuery.isEmpty())
+      if (path == teacherList2) {
+        assertEquals("prepFio=", request.url.encodedQuery)
+      } else {
+        assertTrue(request.url.encodedQuery.isEmpty())
+      }
             assertEquals(if (path.startsWith(auth)) "POST" else "GET", request.method)
             when (path) {
                 auth + "auth" -> request.reply(200, """{"twoFactorAuthEnabled":true}""",
@@ -68,10 +73,16 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
                     "weekNum":17,"weekType":"нечётная","currentDate":"16.12.2026",
                     "currentDay":"Среда","currentDayNum":3,
                     "startOfWeek":"14.12.2026","endOfWeek":"20.12.2026"}}""")
+
+        teacherList2 -> request.reply(
+          200,
+          """{"teacherList":[{"prepId":3,"fio":"Иванов Иван Иванович"}]}""",
+        )
+
                 auth + "refresh-token" -> {
                     assertEquals("""{"useCookies":true}""", request.body?.decodeToString())
                     assertTrue(request.header("Cookie").orEmpty().contains("refreshToken=r"))
-                    request.reply(200, """{"accessToken":"b","refreshToken":"s"}""", setCookies = cookies("b", "s"))
+          request.reply(200, """{"success":true}""", setCookies = cookies("b", "s"))
                 }
                 auth + "clear-tokens" -> {
                     assertTrue(request.header("Cookie").orEmpty().contains("refreshToken=s"))
@@ -95,7 +106,10 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
     assertSame(table, table.tableOn(day, period))
     assertNull(table.tableOn(day + 7, period))
     assertEquals("G", table.choice.name)
-    assertTrue(runCatching { restored.directoryRepository.catalog(Catalog.TEACHERS) }.isFailure)
+    assertEquals(
+      listOf(Choice(3, "Иванов Иван Иванович", ScheduleKind.TEACHER)),
+      restored.directoryRepository.catalog(Catalog.TEACHERS),
+    )
     val lesson = table.snapshot.table().days.single().lessons.single()
     assertEquals("101", lesson.room)
     assertEquals("T", lesson.teacherName)
@@ -103,9 +117,101 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
     assertEquals("b", restored.authRepository.session?.access)
     restored.authRepository.logout()
     assertNull(restored.authRepository.session)
-        assertEquals(listOf(auth + "auth", auth + "auth-by-code", profile, schedule,
-            auth + "refresh-token", schedule, calendar, auth + "clear-tokens"), paths)
+    assertEquals(
+      listOf(
+        auth + "auth",
+        auth + "auth-by-code",
+        profile,
+        schedule,
+        auth + "refresh-token",
+        schedule,
+        calendar,
+        teacherList2,
+        auth + "clear-tokens",
+      ),
+      paths,
+    )
+  }
+
+  @Test
+  fun browserRefreshRejectsMissingSuccessFlagWithoutPersisting() = runBlocking {
+    val requests = mutableListOf<String>()
+    val api = testApi(browser = true) { request ->
+      requests += request.url.encodedPath
+      when (request.url.encodedPath) {
+        schedule -> request.reply(401, """{"message":"jwt expired"}""")
+
+        auth + "refresh-token" -> request.reply(
+          200,
+          """{"accessToken":"b","refreshToken":"s"}""",
+          setCookies = cookies("b", "s"),
+        )
+
+        else -> error("Unexpected route: ${request.url.encodedPath}")
+      }
     }
+    var saved = 0
+    val manager = EiosSessionManager(api) { saved++ }
+    val original = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+    manager.session = original
+    val error = runCatching { manager.read(schedule, emptyMap()) }.exceptionOrNull()
+    assertTrue(error is EiosRefreshFailure)
+    assertTrue(error?.cause is EiosInvalidResponse)
+    assertEquals(0, saved)
+    assertSame(original, manager.session)
+    assertFalse(manager.authorization.value.phase.waitsForUser)
+    assertEquals(listOf(schedule, auth + "refresh-token"), requests)
+  }
+
+  @Test
+  fun browserTeacherCatalogInvalidPayloadFailsWithTypedErrorAndKeepsSession() = runBlocking {
+    val api = testApi(browser = true) { request ->
+      assertEquals(teacherList2, request.url.encodedPath)
+      assertEquals("prepFio=", request.url.encodedQuery)
+      request.reply(200, """{"success":true}""")
+    }
+    val graph = scheduleRepositoryTestGraph(api)
+    val original = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+    graph.authRepository.session = original
+    val failure = runCatching {
+      graph.directoryRepository.catalog(Catalog.TEACHERS)
+    }.exceptionOrNull()
+    assertTrue(failure is SerializationException || failure is EiosInvalidResponse)
+    assertEquals(original.login, graph.authRepository.session?.login)
+    assertEquals(original.access, graph.authRepository.session?.access)
+    assertEquals(original.refresh, graph.authRepository.session?.refresh)
+    assertEquals(EiosAuthPhase.READY, graph.authRepository.authorization.value.phase)
+  }
+
+  @Test
+  fun trimmedJwtExpiredMessageTriggersRefreshConsistently() = runBlocking {
+    val paths = mutableListOf<String>()
+    val api = testApi(browser = true) { request ->
+      paths += request.url.encodedPath
+      when (request.url.encodedPath) {
+        schedule -> if (paths.count { it == schedule } == 1) {
+          request.reply(401, """{"message":" jwt expired "}""")
+        } else {
+          assertTrue(request.header("Cookie").orEmpty().contains("accessToken=b"))
+          request.reply(200, matrix)
+        }
+
+        auth + "refresh-token" -> request.reply(
+          200,
+          """{"success":true}""",
+          setCookies = cookies("b", "s"),
+        )
+
+        else -> error("Unexpected route: ${request.url.encodedPath}")
+      }
+    }
+    val manager = EiosSessionManager(api) {}
+    manager.session = Session("test", "a", "r", null, cookies = cookies("a", "r"))
+    val reply = manager.read(schedule, emptyMap())
+    assertEquals("G", reply.text("groupName"))
+    assertEquals("b", manager.session?.access)
+    assertEquals(listOf(schedule, auth + "refresh-token", schedule), paths)
+  }
 
     @Test
     fun forbiddenStopsSubsequentReadsAndDoesNotTriggerRefresh() = runBlocking {
