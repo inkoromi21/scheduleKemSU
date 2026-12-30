@@ -33,6 +33,7 @@ import ru.schedulekemsu.app.ProfileCache
 import ru.schedulekemsu.app.ProfileDiagnostics
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.UserProfile
+import ru.schedulekemsu.app.awaitScheduleResult
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.data.profile.ProfileRepository
@@ -75,6 +76,12 @@ internal class ProfileViewModel(
   private var screenStarted = false
 
   @Volatile
+  private var backgrounded = false
+
+  @Volatile
+  private var pendingBackgroundReconnect = false
+
+  @Volatile
   private var profileScreenVisible = false
 
   val uiState: StateFlow<ProfileUiState> = combine(
@@ -113,11 +120,22 @@ internal class ProfileViewModel(
 
   fun onScreenStarted() {
     screenStarted = true
+    backgrounded = false
+    val shouldRefresh = pendingBackgroundReconnect
+    pendingBackgroundReconnect = false
     applySavedProfile()
+    if (shouldRefresh &&
+      profileScreenVisible &&
+      connections.value.online &&
+      authRepository.currentAccount() != null
+    ) {
+      refreshProfile(immediate = true)
+    }
   }
 
   fun onScreenStopped() {
     screenStarted = false
+    backgrounded = true
     applySavedProfile()
   }
 
@@ -295,8 +313,14 @@ internal class ProfileViewModel(
       connections.collect { connection ->
         val reconnected = !wasOnline && connection.online
         wasOnline = connection.online
-        if (reconnected && profileScreenVisible && authRepository.currentAccount() != null) {
-          refreshProfile(immediate = true)
+        if (!connection.online) {
+          pendingBackgroundReconnect = false
+        } else if (reconnected && profileScreenVisible && authRepository.currentAccount() != null) {
+          if (backgrounded) {
+            pendingBackgroundReconnect = true
+          } else {
+            refreshProfile(immediate = true)
+          }
         }
       }
     }
@@ -412,36 +436,39 @@ internal class ProfileViewModel(
       }
     }
     try {
-      val localProfile = profileRepository.profileCache(stillCurrent)
-      if (!stillCurrent()) {
-        return
-      }
-      val cachedProfile = localProfile?.profile ?: localState.value.profile
-      ProfileDiagnostics.log(
-        "profile_cache",
-        "read_ok cached=${cachedProfile != null} photo_cached=${cachedProfile?.photo != null}",
-      )
-      val handled = handleEarlyRefreshExit(
-        stillCurrent = stillCurrent,
-        cachedProfile = cachedProfile,
-        localProfile = localProfile,
-        userRequested = userRequested,
-      )
-      if (handled) {
-        return
-      }
-      executeNetworkProfileLoad(
-        account = account,
-        requestJob = requestJob,
-        cachedProfile = cachedProfile,
-        immediate = immediate,
-        userRequested = userRequested,
-        stillCurrent = stillCurrent,
-      )
-      if (stillCurrent()) {
-        localState.update { current ->
-          if (!stillCurrent()) return@update current
-          current.copy(profileMessage = null, profileRetryable = false)
+      val timeout = if (immediate || userRequested) FOREGROUND_TIMEOUT_MS else BACKGROUND_TIMEOUT_MS
+      awaitScheduleResult(timeout) {
+        val localProfile = profileRepository.profileCache(stillCurrent)
+        if (!stillCurrent()) {
+          return@awaitScheduleResult
+        }
+        val cachedProfile = localProfile?.profile ?: localState.value.profile
+        ProfileDiagnostics.log(
+          "profile_cache",
+          "read_ok cached=${cachedProfile != null} photo_cached=${cachedProfile?.photo != null}",
+        )
+        val handled = handleEarlyRefreshExit(
+          stillCurrent = stillCurrent,
+          cachedProfile = cachedProfile,
+          localProfile = localProfile,
+          userRequested = userRequested,
+        )
+        if (handled) {
+          return@awaitScheduleResult
+        }
+        executeNetworkProfileLoad(
+          account = account,
+          requestJob = requestJob,
+          cachedProfile = cachedProfile,
+          immediate = immediate,
+          userRequested = userRequested,
+          stillCurrent = stillCurrent,
+        )
+        if (stillCurrent()) {
+          localState.update { current ->
+            if (!stillCurrent()) return@update current
+            current.copy(profileMessage = null, profileRetryable = false)
+          }
         }
       }
     } catch (cancelled: CancellationException) {
@@ -641,5 +668,7 @@ internal class ProfileViewModel(
 
   private companion object {
     const val AUTH_REQUIRED_MESSAGE = "Восстановите вход, чтобы загрузить данные профиля."
+    const val FOREGROUND_TIMEOUT_MS = 60_000L
+    const val BACKGROUND_TIMEOUT_MS = 180_000L
   }
 }

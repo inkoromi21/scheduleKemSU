@@ -107,6 +107,9 @@ internal class OwnScheduleViewModel(
 
   @Volatile
   private var externalVisible = false
+
+  @Volatile
+  private var pendingBackgroundReconnect = false
   private val started = MutableStateFlow(false)
   private val screenStarted get() = started.value
   private val connections = networkStatus.connections
@@ -144,9 +147,14 @@ internal class OwnScheduleViewModel(
           )
         }
         if (!connection.online) {
+          pendingBackgroundReconnect = false
           loads.cancelTask(ScheduleTask.RECONNECT)
         } else if (reconnected && screen.value.hasSession) {
-          scheduleReconnectSync()
+          if (screenStarted) {
+            scheduleReconnectSync()
+          } else {
+            pendingBackgroundReconnect = true
+          }
         }
       }
     }
@@ -185,17 +193,31 @@ internal class OwnScheduleViewModel(
           screen.update { it.withAccount(account) }
         }
         if (recovering) {
+          pendingBackgroundReconnect = false
           onSessionRecovered()
         } else if (active && (changed || becameVisible)) {
+          val hadBackgroundReconnect = pendingBackgroundReconnect
+          pendingBackgroundReconnect = false
           applySavedSchedules()
           // Initial disk data came from LocalSessionRestorer. Reconcile only on a later start.
           if (startedFor == access) applyLocalSchedules()
           startedFor = access
-          synchronizeInBackground()
+          startVisibleSynchronization(auth.authorization.phase, hadBackgroundReconnect)
         } else if (changed && access.synchronize) {
           synchronizeInBackground()
         }
       }
+  }
+
+  private fun startVisibleSynchronization(phase: EiosAuthPhase, hadBackgroundReconnect: Boolean) {
+    if (phase == EiosAuthPhase.READY && resumePendingAction()) {
+      return
+    }
+    if (hadBackgroundReconnect && scheduleOperations.syncJob() != null) {
+      scheduleReconnectSync()
+    } else {
+      synchronizeInBackground()
+    }
   }
 
   private fun isCurrentAdmission(access: ScheduleAdmission.Prepared, account: AccountIdentity) =
@@ -207,6 +229,7 @@ internal class OwnScheduleViewModel(
     (waiting || loads.destination()?.let(scheduleOperations::awaits) == true)
 
   private fun resetScreen(access: ScheduleAdmission) {
+    pendingBackgroundReconnect = false
     val clearing = access == ScheduleAdmission.Clearing
     val defaultDay = kemerovoDay()
     screen.update { current ->
@@ -246,7 +269,12 @@ internal class OwnScheduleViewModel(
     loads.launchTracked(viewModelScope, ScheduleTask.RECONNECT) { current ->
       scheduleOperations.syncJob()?.join()
       coroutineContext.ensureActive()
-      if (current() && connections.value.online && screen.value.hasSession) {
+      if (current() && connections.value.online && screen.value.hasSession && screenStarted) {
+        if (authRepository.authorization.value.phase == EiosAuthPhase.READY &&
+          resumePendingAction()
+        ) {
+          return@launchTracked
+        }
         synchronizeInBackground()
       }
     }
@@ -280,6 +308,7 @@ internal class OwnScheduleViewModel(
   fun onScreenStopped() {
     started.value = false
     loads.cancelTask(ScheduleTask.LOCAL)
+    loads.cancelTask(ScheduleTask.RECONNECT)
     applySavedSchedules()
   }
 
@@ -379,9 +408,11 @@ internal class OwnScheduleViewModel(
     if (!current.hasSession ||
       !current.hasSameAccount(account) ||
       authRepository.authorization.value.phase.waitsForUser ||
+      !connections.value.online ||
       current.cacheClearing ||
       current.logoutPending ||
-      scheduleOperations.syncJob() != null
+      scheduleOperations.syncJob() != null ||
+      !ownScheduleRepository.shouldRefreshPersonalSchedule(force = userRequested)
     ) {
       return
     }
@@ -869,25 +900,31 @@ internal class OwnScheduleViewModel(
     if (screen.value.account?.matchesScheduleAccount(owner) != true) return
     screen.update { it.copy(message = null).withAccount(owner) }
     val destination = loads.destination() ?: return
-    val action = scheduleOperations.take(destination)
-    if (action == null) {
-      if (!externalVisible) synchronizeInBackground()
-      return
+    if (scheduleOperations.awaits(destination)) {
+      resumePendingAction()
+    } else if (!externalVisible) {
+      synchronizeInBackground()
     }
-    if (!dayActions.canRefreshSchedule(screen.value)) return
+  }
+
+  private fun resumePendingAction(): Boolean {
+    if (!dayActions.canRefreshSchedule(screen.value)) return false
+    val destination = loads.destination() ?: return false
+    val action = scheduleOperations.take(destination) ?: return false
     when (action.slot) {
       null -> synchronizeInBackground(userRequested = true)
 
       ScheduleRefreshSlot.DAY -> dayActions.refreshVisibleSchedule(
         action.requestedDay,
-        missingDay = true
+        missingDay = true,
       )
 
       ScheduleRefreshSlot.MANUAL -> dayActions.refreshVisibleSchedule(
         action.requestedDay,
-        missingDay = false
+        missingDay = false,
       )
     }
+    return true
   }
 
   fun syncSectionFromNavigation(section: ScheduleSection) {

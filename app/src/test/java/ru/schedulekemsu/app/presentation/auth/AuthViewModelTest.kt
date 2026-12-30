@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -23,6 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.AuthStorageUnavailable
+import ru.schedulekemsu.app.DeadlineDispatcher
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.EiosAuthPhase
@@ -830,6 +832,36 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
         container.close()
       }
     }
+
+  @Test
+  fun loginSubmissionRespectsDeadlineAndReleasesBusyState() = runBlocking {
+    val timer = DeadlineDispatcher(coroutineContext)
+    val scope = CoroutineScope(SupervisorJob() + timer)
+    val loginEntered = CompletableDeferred<Unit>()
+    val api = testApi { request ->
+      if (request.url.encodedPath == EiosApi.loginPath) {
+        loginEntered.complete(Unit)
+        awaitCancellation()
+      }
+      request.reply(200, "{}")
+    }
+    val authRepository = AuthRepository(EiosSessionManager(api) {})
+    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    try {
+      viewModel.setLogin("student-timeout")
+      viewModel.login("secret-pass")
+      withTimeout(5_000L) { loginEntered.await() }
+      assertTrue(viewModel.uiState.value.busy)
+
+      timer.advanceBy(60_000L)
+      val timedOut = viewModel.awaitState { state -> !state.busy && state.message != null }
+      assertFalse(timedOut.hasSession)
+      assertEquals("Не удалось обновить данные. Попробуйте позже.", timedOut.message)
+    } finally {
+      scope.cancel()
+      api.close()
+    }
+  }
 
   private suspend fun AuthViewModel.awaitState(predicate: (AuthUiState) -> Boolean): AuthUiState =
     withTimeout(5_000L) {

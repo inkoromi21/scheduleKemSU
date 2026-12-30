@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -26,6 +28,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.AccountType
+import ru.schedulekemsu.app.DeadlineDispatcher
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.EiosSessionManager
@@ -602,6 +605,121 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
       assertEquals("Офлайн Бывший Студент", offline.profile?.name)
       assertEquals("09.03.03", offline.profile?.study?.specialtyCode)
       assertFalse(offline.profileRetryable)
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
+  @Test
+  fun profileRefreshRespectsInteractiveDeadlineAndReleasesLoadingState() = runBlocking {
+    val timer = DeadlineDispatcher(coroutineContext)
+    val vmScope = CoroutineScope(SupervisorJob() + timer)
+    val entered = CompletableDeferred<Unit>()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+      when (request.url.encodedPath) {
+        EiosSessionManager.PROFILE -> request.reply(200, STUDENT_IDENTITY_FULL)
+
+        "/api/schedule/integration/currentGroupList" -> request.reply(200, OWN_GROUPS)
+
+        ProfileRequest.USER_INFO.path -> {
+          entered.complete(Unit)
+          awaitCancellation()
+        }
+
+        else -> request.reply(200, "{}")
+      }
+    }
+    val container = createContainer(api = api, clock = clock)
+    try {
+      container.authRepository.session = studentSession("student-profile-timeout")
+      container.profileRepository.saveProfile(
+        UserProfile(role = AccountType.STUDENT, name = "Кэшированный Студент"),
+      )
+      val viewModel = ProfileViewModel(
+        studyRepository = container.studyRepository,
+        profileRepository = container.profileRepository,
+        authRepository = container.authRepository,
+        network = container.network,
+        networkStatus = container.networkStatus,
+        coroutineScope = vmScope,
+      )
+      viewModel.onProfileScreenVisible(true)
+      withTimeout(5_000L) { entered.await() }
+      assertTrue(viewModel.uiState.value.profileLoading)
+
+      timer.advanceBy(60_000L)
+      val timedOut = viewModel.awaitState { state ->
+        !state.profileLoading && state.profileMessage != null
+      }
+      assertEquals("Петров Пётр Петрович", timedOut.profile?.name)
+      assertTrue(timedOut.pendingProfileParts.isEmpty())
+      assertTrue(timedOut.profileRetryable)
+      assertEquals("Не удалось обновить данные. Попробуйте позже.", timedOut.profileMessage)
+    } finally {
+      vmScope.cancel()
+      container.close()
+    }
+  }
+
+  @Test
+  fun backgroundReconnectWaitsForForegroundBeforeRefreshingProfile() = runBlocking {
+    val profileCalls = AtomicInteger()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = false))
+    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+      when (request.url.encodedPath) {
+        EiosSessionManager.PROFILE -> {
+          profileCalls.incrementAndGet()
+          request.reply(200, STUDENT_IDENTITY_FULL)
+        }
+
+        "/api/schedule/integration/currentGroupList" -> request.reply(200, OWN_GROUPS)
+
+        ProfileRequest.USER_INFO.path -> request.reply(200, USER_INFO_WITHOUT_PHOTO)
+
+        else -> request.reply(404, "{}")
+      }
+    }
+    val container = createContainer(api = api, clock = clock, networkStatus = networkStatus)
+    val store = ViewModelStore()
+    try {
+      container.authRepository.session = studentSession("student-profile-bg")
+      container.profileRepository.saveProfile(
+        UserProfile(role = AccountType.STUDENT, name = "Кэшированный Студент"),
+      )
+      val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+      val viewModel = ProfileViewModel(
+        studyRepository = container.studyRepository,
+        profileRepository = container.profileRepository,
+        authRepository = container.authRepository,
+        network = container.network,
+        networkStatus = container.networkStatus,
+        coroutineScope = vmScope,
+      )
+      try {
+        viewModel.onScreenStarted()
+        viewModel.onProfileScreenVisible(true)
+        viewModel.awaitState { state -> state.offline && !state.profileLoading }
+        assertEquals(0, profileCalls.get())
+
+        // Reconnecting while backgrounded must not trigger network requests until foreground.
+        viewModel.onScreenStopped()
+        networkStatus.setOnline(true)
+        viewModel.awaitState { state -> !state.offline }
+        assertEquals(0, profileCalls.get())
+        assertFalse(viewModel.uiState.value.profileLoading)
+
+        viewModel.onScreenStarted()
+        val refreshed = viewModel.awaitState { state ->
+          !state.profileLoading && state.profile?.name == "Петров Пётр Петрович"
+        }
+        assertEquals(1, profileCalls.get())
+        assertNull(refreshed.profileMessage)
+      } finally {
+        vmScope.cancel()
+      }
     } finally {
       store.clear()
       container.close()

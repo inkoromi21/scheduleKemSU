@@ -90,6 +90,7 @@ internal class AppContainer internal constructor(
     authorizedClient = authorizedClient,
     clock = clock,
     browser = api.browser,
+    promote = network::promote,
   )
 
   val authRepository = AuthRepository(

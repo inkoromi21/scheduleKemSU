@@ -4,7 +4,10 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
@@ -29,6 +32,7 @@ import ru.schedulekemsu.app.ScheduleNavigationTarget
 import ru.schedulekemsu.app.ScheduleVisitIds
 import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.academicPeriod
+import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
@@ -397,6 +401,124 @@ internal class ExternalScheduleViewModelTest : EiosApiTestSupport() {
       assertNull(visit.uiState.value.schedule.message)
     } finally {
       refreshRelease.complete(Unit)
+      store.clear()
+      container.close()
+    }
+  }
+
+  @Test
+  fun reconnectRefreshesStaleExternalCacheAndResumesDeferredManualRefresh() = runBlocking {
+    val refreshCalls = AtomicInteger()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val networkStatus = object : NetworkStatusProvider {
+      val state = MutableStateFlow(ScheduleConnection(online = false))
+      override val connections = state
+      override fun current(): ScheduleConnection = state.value
+    }
+    val api = testApi(coordinator = testCoordinator(clock)) { req ->
+      when (req.url.encodedPath) {
+        EiosApi.loginPath -> req.reply(200, STUDENT_TOKENS)
+
+        EiosSessionManager.PROFILE -> req.reply(200, STUDENT_PROFILE)
+
+        "/api/schedule/integration/currentDayInfo" -> req.reply(200, CURRENT_DAY_INFO)
+
+        "/api/schedule/integration/weekList" -> req.reply(200, WEEK_LIST)
+
+        "/api/schedule/integration/getGroupSheduleTable" -> {
+          refreshCalls.incrementAndGet()
+          req.reply(200, GROUP_RESPONSE)
+        }
+
+        else -> req.reply(503, "{}")
+      }
+    }
+    val container = createContainer(
+      api = api,
+      clock = clock,
+      networkStatus = networkStatus,
+      readStoredSession = { studentSession("student-ext-reconnect") },
+    )
+    val store = ViewModelStore()
+    try {
+      val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+        AppSessionViewModel::class.java,
+      ]
+      withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
+
+      val anchorMonday = mondayOf(kemerovoDay(FIXED_NOW_MILLIS))
+      val staleTable = coveredSemesterMatrix(anchorMonday, anchorMonday, anchorMonday + 6).let {
+        it.snapshot.copy(
+          personal = false,
+          receivedAt = FIXED_NOW_MILLIS - 25.hours.inWholeMilliseconds,
+        ).table()
+      }
+      container.cacheStore.seedLocalCache(
+        listOf(staleTable),
+        LocalAcademicCalendar(
+          period = AcademicPeriod("2026-fall", anchorMonday, anchorMonday + 6, anchorMonday),
+          observedWeeks = mapOf(anchorMonday to ObservedAcademicWeek(anchorMonday, 1, Week.ODD)),
+        ),
+      )
+
+      val visit = container.open(store, 31L, anchorMonday)
+      val offline = visit.awaitVisit {
+        it.offline && it.schedule != null && it.openingSchedules.isEmpty()
+      }
+      assertEquals(0, refreshCalls.get())
+      assertEquals(staleTable.snapshot.receivedAt, offline.schedule?.snapshot?.receivedAt)
+
+      // Reconnecting while viewing a stale external cache refreshes it automatically once.
+      networkStatus.state.value = ScheduleConnection(online = true)
+      val refreshed = visit.awaitVisit {
+        !it.offline &&
+          refreshCalls.get() == 1 &&
+          it.schedule?.snapshot?.receivedAt == FIXED_NOW_MILLIS
+      }
+      assertEquals(FIXED_NOW_MILLIS, refreshed.schedule?.snapshot?.receivedAt)
+
+      // Defer a manual refresh under PASSWORD_REQUIRED, go offline as auth becomes READY,
+      // then reconnect: the deferred manual refresh must survive and execute once.
+      val existing = checkNotNull(container.authRepository.session)
+      container.authRepository.session = existing.withPasswordRejected()
+      val newVisit = container.open(ViewModelStore(), 32L, anchorMonday)
+      val newStore = ViewModelStore()
+      try {
+        val deferredVisit = container.open(newStore, 33L, anchorMonday)
+        deferredVisit.awaitVisit {
+          it.authorization.phase == EiosAuthPhase.PASSWORD_REQUIRED &&
+            it.openingSchedules.isEmpty()
+        }
+        container.cacheStore.seedLocalCache(
+          listOf(staleTable),
+          LocalAcademicCalendar(
+            period = AcademicPeriod("2026-fall", anchorMonday, anchorMonday + 6, anchorMonday),
+            observedWeeks = mapOf(anchorMonday to ObservedAcademicWeek(anchorMonday, 1, Week.ODD)),
+          ),
+        )
+        deferredVisit.retry()
+        withTimeout(5_000L) { shell.recoveryRequests.first() }
+        val beforeRecovery = refreshCalls.get()
+
+        networkStatus.state.value = ScheduleConnection(online = false)
+        deferredVisit.awaitVisit { it.offline }
+        container.authRepository.replacePassword("updated-password")
+        deferredVisit.awaitVisit { it.authorization.phase == EiosAuthPhase.READY }
+        assertEquals(beforeRecovery, refreshCalls.get())
+
+        clock.advanceBy(2.minutes)
+        networkStatus.state.value = ScheduleConnection(online = true)
+        val resumed = deferredVisit.awaitVisit {
+          !it.offline &&
+            refreshCalls.get() > beforeRecovery &&
+            it.manualRefreshes.isEmpty()
+        }
+        assertEquals(clock.epochMillis(), resumed.schedule?.snapshot?.receivedAt)
+      } finally {
+        newVisit.cover(false)
+        newStore.clear()
+      }
+    } finally {
       store.clear()
       container.close()
     }

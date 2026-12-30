@@ -410,4 +410,39 @@ internal class RateLimitTransportTest : EiosApiTestSupport() {
     assertTrue(invalid is IOException)
     assertEquals(3, count)
   }
+
+  @Test
+  fun offlineDisconnectDoesNotRetryOrTriggerServerBackoffPause() = runBlocking {
+    val calls = AtomicInteger()
+    val network = coordinator()
+    val offlineApi = testApi(offline = true, coordinator = network) {
+      calls.incrementAndGet()
+      throw EOFException("network lost")
+    }
+    val offlineTransport = offlineApi.SessionTransport()
+
+    repeat(3) { index ->
+      val error = runCatching { offlineTransport.send("/drop/$index") }.exceptionOrNull()
+      assertTrue(error is EiosAuthFailure)
+      assertEquals(EiosAuthProblem.OFFLINE, (error as EiosAuthFailure).problem)
+    }
+    assertEquals(3, calls.get())
+    assertNull(network.paused())
+
+    val photoError = runCatching {
+      offlineApi.photo("/photo-drop", "token", true)
+    }.exceptionOrNull()
+    assertTrue(photoError is IOException)
+    assertEquals(NetworkFailureKind.OFFLINE, NetworkFailure.classify(photoError as Exception).kind)
+    assertEquals(4, calls.get())
+    assertNull(network.paused())
+    assertNull(network.paused(NetworkTarget.PHOTO_HOST))
+
+    val onlineApi = testApi(offline = false, coordinator = network) { request ->
+      calls.incrementAndGet()
+      request.reply(200, """{"ok":true}""")
+    }
+    assertEquals(200, onlineApi.SessionTransport().send("/recover").status)
+    assertEquals(5, calls.get())
+  }
 }

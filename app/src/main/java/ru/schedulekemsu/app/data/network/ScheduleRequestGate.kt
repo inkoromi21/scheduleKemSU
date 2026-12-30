@@ -11,6 +11,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import ru.schedulekemsu.app.EiosSessionUnavailable
 import ru.schedulekemsu.app.NetworkClock
+import ru.schedulekemsu.app.NetworkPriority
+import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.SystemNetworkClock
 import ru.schedulekemsu.app.UnconfirmedSchedule
 import ru.schedulekemsu.app.data.auth.SessionChangeEvent
@@ -36,14 +38,20 @@ internal class ScheduleRequestGate(
   private val clock: NetworkClock = SystemNetworkClock,
   private val browser: Boolean = false,
   private val nanoClock: () -> Long = System::nanoTime,
+  private val promote: (NetworkWork, NetworkPriority) -> Unit = { _, _ -> },
 ) {
   private data class RequestKey(val epoch: Any, val method: String, val query: Map<String, Int>)
 
   private data class RecentResponse(val recordedAtNanos: Long, val response: ScheduleResponse)
 
+  private class ActiveRequest(
+    val deferred: CompletableDeferred<ScheduleResponse>,
+    val work: NetworkWork?,
+  )
+
   @Volatile
   private var requestEpoch: Any = Any()
-  private val requests = ConcurrentHashMap<RequestKey, CompletableDeferred<ScheduleResponse>>()
+  private val requests = ConcurrentHashMap<RequestKey, ActiveRequest>()
   private val recentResponses = linkedMapOf<RequestKey, RecentResponse>()
 
   val supportsPerWeekDownload: Boolean
@@ -87,23 +95,28 @@ internal class ScheduleRequestGate(
   ): ScheduleResponse {
     ensureSupportedMethod(method, query)
     val batchStartedAt = startedAt ?: currentCoroutineContext()[ScheduleReadBatch]?.startedAt
+    val callerWork = currentCoroutineContext()[NetworkWork]
+    val callerPriority = callerWork?.priority ?: NetworkPriority.INTERACTIVE
     val epoch = requestEpoch
     val key = RequestKey(epoch, method, query)
     while (true) {
       if (epoch !== requestEpoch) {
         throw EiosSessionUnavailable()
       }
-      val response = CompletableDeferred<ScheduleResponse>()
-      val active = requests.putIfAbsent(key, response)
+      val entry = ActiveRequest(CompletableDeferred(), callerWork)
+      val active = requests.putIfAbsent(key, entry)
       if (active != null) {
+        active.work
+          ?.takeIf { callerPriority.rank < it.priority.rank }
+          ?.let { promote(it, callerPriority) }
         try {
-          return active.await()
+          return active.deferred.await()
         } catch (_: CancellationException) {
           currentCoroutineContext().ensureActive()
           continue
         }
       }
-      return executeOwnedRequest(key, epoch, method, query, batchStartedAt, response)
+      return executeOwnedRequest(key, epoch, method, query, batchStartedAt, entry)
     }
   }
 
@@ -113,19 +126,19 @@ internal class ScheduleRequestGate(
     method: String,
     query: Map<String, Int>,
     startedAt: Long?,
-    response: CompletableDeferred<ScheduleResponse>,
+    entry: ActiveRequest,
   ): ScheduleResponse {
     try {
       val cached = findRecentResponse(key, startedAt)
       val completed = cached ?: fetchAndCache(key, epoch, method, query)
-      response.complete(completed)
+      entry.deferred.complete(completed)
       return completed
     } catch (error: Throwable) {
-      requests.remove(key, response)
-      response.completeExceptionally(error)
+      requests.remove(key, entry)
+      entry.deferred.completeExceptionally(error)
       throw error
     } finally {
-      requests.remove(key, response)
+      requests.remove(key, entry)
     }
   }
 

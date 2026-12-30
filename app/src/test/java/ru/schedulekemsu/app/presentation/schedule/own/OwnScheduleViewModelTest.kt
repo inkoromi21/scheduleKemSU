@@ -1414,6 +1414,219 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
     }
   }
 
+  @Test
+  fun backgroundReconnectWaitsForForegroundAndOfflineSyncPreservesError() = runBlocking {
+    val failSync = AtomicBoolean(false)
+    val groupCalls = AtomicInteger()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = true))
+    val api = testApi(coordinator = testCoordinator(clock)) { req ->
+      when (req.url.encodedPath) {
+        "/api/schedule/integration/currentGroupList" -> {
+          groupCalls.incrementAndGet()
+          if (failSync.get()) {
+            req.reply(503, """{"message":"unavailable"}""")
+          } else {
+            req.reply(200, OWN_GROUPS)
+          }
+        }
+
+        "/api/schedule/integration/currentDayInfo" -> req.reply(200, CURRENT_DAY_INFO)
+
+        "/api/schedule/integration/weekList" -> req.reply(200, WEEK_LIST)
+
+        "/api/schedule/integration/getGroupSheduleTable" -> req.reply(200, GROUP_RESPONSE)
+
+        else -> req.reply(503, "{}")
+      }
+    }
+    val container = createContainer(
+      api = api,
+      clock = clock,
+      networkStatus = networkStatus,
+      readStoredSession = { studentSession("student-bg-reconnect") },
+    )
+    val store = ViewModelStore()
+    val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    try {
+      val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+        AppSessionViewModel::class.java,
+      ]
+      val viewModel = OwnScheduleViewModel(
+        scheduleOperations = container.scheduleOperations,
+        authRepository = container.authRepository,
+        ownScheduleRepository = container.ownScheduleRepository,
+        externalScheduleRepository = container.externalScheduleRepository,
+        cacheStore = container.cacheStore,
+        directoryRepository = container.directoryRepository,
+        settingsRepository = container.settingsRepository,
+        networkStatus = container.networkStatus,
+        coroutineScope = vmScope,
+      )
+      withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
+
+      val anchorMonday = mondayOf(kemerovoDay(FIXED_NOW_MILLIS))
+      val seeded = coveredSemesterMatrix(anchorMonday, anchorMonday, anchorMonday + 6)
+      container.cacheStore.seedLocalCache(
+        listOf(seeded),
+        LocalAcademicCalendar(
+          period = checkNotNull(academicPeriod("semester:1", anchorMonday, 1, listOf(1, 2))),
+          observedWeeks = mapOf(anchorMonday to ObservedAcademicWeek(anchorMonday, 1, Week.ODD)),
+        ),
+      )
+      viewModel.onScreenStarted()
+      viewModel.awaitSchedule { state -> state.visibleSchedule != null }
+      assertEquals(0, groupCalls.get())
+
+      // Background the app, expire TTL, then flap offline -> online in background.
+      viewModel.onScreenStopped()
+      clock.advanceBy(2.hours)
+      networkStatus.setOnline(false)
+      viewModel.awaitSchedule { state -> state.offline }
+      networkStatus.setOnline(true)
+      viewModel.awaitSchedule { state -> !state.offline }
+      assertNull(container.scheduleOperations.syncJob())
+      assertEquals(0, groupCalls.get())
+
+      // Returning to foreground runs the deferred reconnect sync once.
+      viewModel.onScreenStarted()
+      viewModel.awaitSchedule { state ->
+        groupCalls.get() == 1 && !state.personalSyncActive
+      }
+      assertEquals(1, groupCalls.get())
+    } finally {
+      vmScope.cancel()
+      store.clear()
+      container.close()
+    }
+
+    // Returning to foreground while offline must preserve an earlier sync.error.
+    failSync.set(true)
+    val errorClock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val errorNetwork = MutableNetworkStatusProvider(ScheduleConnection(online = true))
+    val errorApi = testApi(coordinator = testCoordinator(errorClock)) { req ->
+      req.reply(503, """{"message":"unavailable"}""")
+    }
+    val errorContainer = createContainer(
+      api = errorApi,
+      clock = errorClock,
+      networkStatus = errorNetwork,
+      readStoredSession = { studentSession("student-offline-error") },
+    )
+    val errorStore = ViewModelStore()
+    val errorVmScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    try {
+      val shell = ViewModelProvider(errorStore, errorContainer.appSessionViewModelFactory)[
+        AppSessionViewModel::class.java,
+      ]
+      val viewModel = OwnScheduleViewModel(
+        scheduleOperations = errorContainer.scheduleOperations,
+        authRepository = errorContainer.authRepository,
+        ownScheduleRepository = errorContainer.ownScheduleRepository,
+        externalScheduleRepository = errorContainer.externalScheduleRepository,
+        cacheStore = errorContainer.cacheStore,
+        directoryRepository = errorContainer.directoryRepository,
+        settingsRepository = errorContainer.settingsRepository,
+        networkStatus = errorContainer.networkStatus,
+        coroutineScope = errorVmScope,
+      )
+      withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
+      viewModel.onScreenStarted()
+      val failed = viewModel.awaitSchedule { state ->
+        !state.personalSyncActive && state.sync.error != null
+      }
+      val originalError = failed.sync.error
+      errorNetwork.setOnline(false)
+      viewModel.awaitSchedule { state -> state.offline }
+      viewModel.onScreenStopped()
+      viewModel.onScreenStarted()
+      assertEquals(originalError, viewModel.uiState.value.schedule.sync.error)
+      assertFalse(viewModel.uiState.value.schedule.personalSyncActive)
+    } finally {
+      errorVmScope.cancel()
+      errorStore.clear()
+      errorContainer.close()
+    }
+  }
+
+  @Test
+  fun deferredManualRefreshSurvivesOfflineAuthRecoveryAndRunsOnReconnect() = runBlocking {
+    val refreshCalls = AtomicInteger()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = true))
+    val api = testApi(coordinator = testCoordinator(clock)) { req ->
+      when (req.url.encodedPath) {
+        EiosApi.loginPath -> req.reply(200, STUDENT_TOKENS)
+
+        EiosSessionManager.PROFILE -> req.reply(200, STUDENT_PROFILE)
+
+        "/api/schedule/integration/currentDayInfo" -> req.reply(200, CURRENT_DAY_INFO)
+
+        "/api/schedule/integration/weekList" -> req.reply(200, WEEK_LIST)
+
+        "/api/schedule/integration/getGroupSheduleTable" -> {
+          refreshCalls.incrementAndGet()
+          req.reply(200, GROUP_RESPONSE)
+        }
+
+        else -> req.reply(503, "{}")
+      }
+    }
+    val container = createContainer(
+      api = api,
+      clock = clock,
+      networkStatus = networkStatus,
+      readStoredSession = { studentSession("student-defer-offline").withPasswordRejected() },
+    )
+    val store = ViewModelStore()
+    try {
+      val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+        AppSessionViewModel::class.java,
+      ]
+      val viewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
+      ]
+      withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
+
+      val anchorMonday = mondayOf(kemerovoDay(FIXED_NOW_MILLIS))
+      val seeded = coveredSemesterMatrix(anchorMonday, anchorMonday, anchorMonday + 6)
+      container.cacheStore.seedLocalCache(
+        listOf(seeded),
+        LocalAcademicCalendar(
+          period = checkNotNull(academicPeriod("semester:1", anchorMonday, 1, listOf(1, 2))),
+          observedWeeks = mapOf(anchorMonday to ObservedAcademicWeek(anchorMonday, 1, Week.ODD)),
+        ),
+      )
+      viewModel.onScreenStarted()
+      viewModel.awaitSchedule { state ->
+        state.visibleSchedule != null &&
+          state.authorization.phase == EiosAuthPhase.PASSWORD_REQUIRED
+      }
+
+      viewModel.dayActions.refreshVisibleSchedule(anchorMonday, missingDay = false)
+      withTimeout(5_000L) { shell.recoveryRequests.first() }
+      assertEquals(0, refreshCalls.get())
+
+      // Network drops before auth recovery completes; recovery reaches READY while offline.
+      networkStatus.setOnline(false)
+      viewModel.awaitSchedule { state -> state.offline }
+      container.authRepository.replacePassword("new-password")
+      viewModel.awaitSchedule { state -> state.authorization.phase == EiosAuthPhase.READY }
+      assertEquals(0, refreshCalls.get())
+
+      // Reconnecting must execute the preserved deferred manual refresh without dropping it.
+      clock.advanceBy(2.minutes)
+      networkStatus.setOnline(true)
+      val refreshed = viewModel.awaitSchedule { state ->
+        !state.offline && refreshCalls.get() == 1 && state.manualRefreshes.isEmpty()
+      }
+      assertEquals(clock.epochMillis(), refreshed.visibleSchedule?.snapshot?.receivedAt)
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
   private suspend fun OwnScheduleViewModel.awaitSchedule(
     predicate: (ScheduleDisplay) -> Boolean,
   ): ScheduleDisplay = withTimeout(5_000L) {

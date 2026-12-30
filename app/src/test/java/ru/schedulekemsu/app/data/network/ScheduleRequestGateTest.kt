@@ -4,7 +4,10 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
@@ -21,9 +24,15 @@ import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.EiosHttpFailure
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.FakeNetworkClock
+import ru.schedulekemsu.app.NetworkCoordinator
+import ru.schedulekemsu.app.NetworkOperation
+import ru.schedulekemsu.app.NetworkPolicy
+import ru.schedulekemsu.app.NetworkPriority
+import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.UnconfirmedSchedule
 import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.reply
 
 internal class ScheduleRequestGateTest : EiosApiTestSupport() {
@@ -292,6 +301,76 @@ internal class ScheduleRequestGateTest : EiosApiTestSupport() {
       release.complete(Unit)
 
       assertTrue(inFlight.await().exceptionOrNull() is CancellationException)
+    }
+  }
+
+  @Test
+  fun interactiveWaiterPromotesQueuedBackgroundRequestToInteractiveSlot() = runBlocking {
+    withTimeout(5_000L) {
+      val holderEntered = CompletableDeferred<Unit>()
+      val releaseHolder = CompletableDeferred<Unit>()
+      val hits = AtomicInteger()
+      val clock = FakeNetworkClock(1_700_000_000_000L)
+      val policy = NetworkPolicy(maxConcurrentRequests = 2, maxBackgroundRequests = 1)
+      val network = NetworkCoordinator(policy = policy, clock = clock, jitter = { 0 })
+      val api = testApi(coordinator = network) { request ->
+        hits.incrementAndGet()
+        request.reply(200, """{"success":true,"promoted":true}""")
+      }
+      val container = AppContainer(
+        policy = policy,
+        clock = clock,
+        network = network,
+        networkStatus = StaticNetworkStatusProvider(),
+        api = api,
+        containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+      )
+      try {
+        container.authRepository.session = testSession("student-promote", "access-promote")
+        val holder = async(
+          NetworkWork(NetworkPriority.SYNC),
+          start = CoroutineStart.UNDISPATCHED,
+        ) {
+          network.execute(NetworkOperation.PERSONAL_SCHEDULE) {
+            holderEntered.complete(Unit)
+            releaseHolder.await()
+          }
+        }
+        holderEntered.await()
+
+        val prefetch = async(
+          NetworkWork(NetworkPriority.PREFETCH),
+          start = CoroutineStart.UNDISPATCHED,
+        ) {
+          container.requestGate.requestOnce(
+            "getGroupSheduleTable",
+            mapOf("groupId" to 42, "semesterWeekId" to 7),
+          )
+        }
+        while (network.pending().isEmpty()) {
+          yield()
+        }
+        assertEquals(NetworkPriority.PREFETCH, network.pending().single().priority)
+
+        // Joining with INTERACTIVE must promote the queued background request into the idle slot
+        // without waiting for the background holder to release.
+        val interactive = async(NetworkWork(NetworkPriority.INTERACTIVE)) {
+          container.requestGate.requestOnce(
+            "getGroupSheduleTable",
+            mapOf("groupId" to 42, "semesterWeekId" to 7),
+          )
+        }
+        val interactiveResult = withTimeout(1_000L) { interactive.await() }
+        val prefetchResult = withTimeout(1_000L) { prefetch.await() }
+        assertEquals(interactiveResult, prefetchResult)
+        assertEquals(1, hits.get())
+        assertTrue(holder.isActive)
+        releaseHolder.complete(Unit)
+        holder.await()
+      } finally {
+        releaseHolder.complete(Unit)
+        container.close()
+      }
     }
   }
 

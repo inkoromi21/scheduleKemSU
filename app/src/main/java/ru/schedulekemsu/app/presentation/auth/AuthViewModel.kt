@@ -27,6 +27,7 @@ import ru.schedulekemsu.app.EiosRecoveryCodeRequired
 import ru.schedulekemsu.app.FailedOperation
 import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
+import ru.schedulekemsu.app.awaitScheduleResult
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.domain.model.AccountIdentity
@@ -320,8 +321,10 @@ internal class AuthViewModel(
   ) {
     var message: String? = null
     try {
-      authSubmissions.withLock {
-        if (synchronized(operationLock) { current() }) action()
+      awaitScheduleResult(AUTH_TIMEOUT_MS) {
+        authSubmissions.withLock {
+          if (synchronized(operationLock) { current() }) action()
+        }
       }
     } catch (cancelled: CancellationException) {
       throw cancelled
@@ -381,4 +384,8 @@ internal class AuthViewModel(
     cached = false,
     phase = authRepository.authorization.value.phase,
   ).record().message
+
+  private companion object {
+    const val AUTH_TIMEOUT_MS = 60_000L
+  }
 }

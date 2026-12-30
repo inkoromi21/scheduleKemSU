@@ -286,6 +286,8 @@ internal class EiosApi(
             }
     } catch (paused: NetworkPaused) {
             throw IOException(paused)
+    } catch (offline: EiosAuthFailure) {
+      throw IOException(offline)
     } catch (error: IOException) {
             currentCoroutineContext().ensureActive()
             photoLog("error=${ProfileDiagnostics.failure(error)}")
@@ -360,25 +362,47 @@ internal class EiosApi(
         throw InvalidPhoto()
     }
 
-    private suspend fun <T> coordinated(
-        operation: NetworkOperation,
-        target: NetworkTarget,
-        safeGet: Boolean,
-        block: suspend ((NetworkHttpInfo) -> Unit) -> T
-    ): T = coordinator.exchange(operation, target, safeGet) { received ->
-        val lifetime = currentCoroutineContext()[TransportLifetime]
-        synchronized(lifecycleLock) {
-            if (closed) throw CancellationException("EiosApi is closed")
-            // Cancelling an active request can wake a waiter before invalidate() reaches its Job.
-            if (lifetime?.closed == true) throw CancellationException("Session transport is closed")
+  private suspend fun <T> coordinated(
+    operation: NetworkOperation,
+    target: NetworkTarget,
+    safeGet: Boolean,
+    block: suspend ((NetworkHttpInfo) -> Unit) -> T,
+  ): T = coordinator.exchange(operation, target, safeGet) { received ->
+    val lifetime = currentCoroutineContext()[TransportLifetime]
+    synchronized(lifecycleLock) {
+      if (closed) throw CancellationException("EiosApi is closed")
+      // Cancelling an active request can wake a waiter before invalidate() reaches its Job.
+      if (lifetime?.closed == true) throw CancellationException("Session transport is closed")
+    }
+    lifetime?.denied?.let { throw EiosSessionUnavailable("ЭИОС отказала в доступе.", it) }
+    try {
+      block { http ->
+        if (browser && http.status == 403 && lifetime != null &&
+          operation != NetworkOperation.TWO_FACTOR && operation != NetworkOperation.LOGIN
+        ) {
+          lifetime.denied = http
         }
-        lifetime?.denied?.let { throw EiosSessionUnavailable("ЭИОС отказала в доступе.", it) }
-        block { http ->
-            if (browser && http.status == 403 && lifetime != null &&
-                operation != NetworkOperation.TWO_FACTOR && operation != NetworkOperation.LOGIN
-            ) lifetime.denied = http
-            received(http)
-        }
+        received(http)
+      }
+    } catch (error: IOException) {
+      if (!error.isTlsOrProtocolFailure() &&
+        error !is InvalidPhoto &&
+        error !is PhotoHttpFailure &&
+        isOffline()
+      ) {
+        throw EiosAuthFailure(EiosAuthProblem.OFFLINE)
+      }
+      throw error
+    }
+  }
+
+  private fun Throwable.isTlsOrProtocolFailure(): Boolean =
+    generateSequence(this) { it.cause }.any {
+      it is SSLException ||
+        it is CertificateException ||
+        it is ProtocolException ||
+        it is javax.net.ssl.SSLHandshakeException ||
+        it is javax.net.ssl.SSLPeerUnverifiedException
     }
 
     private fun operation(path: String, work: NetworkWork?): NetworkOperation = when (path.substringAfterLast('/')) {

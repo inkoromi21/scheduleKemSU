@@ -180,6 +180,7 @@ internal class ExternalScheduleViewModel(
             warmedVisitId = null
             install(account)
           }
+          val reconnected = screen.value.offline && connection.online
           screen.update {
             val current = it.withAccount(account)
             if (current.offline && connection.online) {
@@ -188,7 +189,16 @@ internal class ExternalScheduleViewModel(
               current.copy(offline = !connection.online)
             }
           }
-          if (active.value) activate()
+          if (active.value) {
+            activate()
+            if (reconnected && !needsOpen) {
+              dayActions.refreshOpenedIfStale(
+                target.choice,
+                screen.value.visibleSchedule,
+                screen.value.selectedDay,
+              )
+            }
+          }
         }
     }
   }
@@ -222,6 +232,7 @@ internal class ExternalScheduleViewModel(
       readOpenedSchedule(target.choice)
     }
     if (authRepository.authorization.value.phase != EiosAuthPhase.READY) return
+    if (!dayActions.canRefreshSchedule(screen.value)) return
     val destination = loads.destination() ?: return
     val action = scheduleOperations.take(destination) ?: return
     dayActions.refreshVisibleSchedule(action.requestedDay, action.slot == ScheduleRefreshSlot.DAY)
