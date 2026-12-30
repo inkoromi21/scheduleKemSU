@@ -66,6 +66,7 @@ internal class EiosApi(
     val browser: Boolean = false,
     private val diagnosticLog: (String, String) -> Unit = ::androidEiosLog,
   private val diagnosticSafariReference: Boolean = false,
+  acceptLanguage: () -> ResolvedAcceptLanguage = { EiosAcceptLanguage.resolve() },
     private val isOffline: () -> Boolean = { false }
 ) {
   constructor(
@@ -79,6 +80,7 @@ internal class EiosApi(
     browser: Boolean = false,
     diagnosticLog: (String, String) -> Unit = ::androidEiosLog,
     diagnosticSafariReference: Boolean = false,
+    acceptLanguage: () -> ResolvedAcceptLanguage = { EiosAcceptLanguage.resolve() },
     isOffline: () -> Boolean = { false },
   ) : this(
     androidVersion = androidVersion,
@@ -91,6 +93,7 @@ internal class EiosApi(
     browser = browser,
     diagnosticLog = diagnosticLog,
     diagnosticSafariReference = diagnosticSafariReference,
+    acceptLanguage = acceptLanguage,
     isOffline = isOffline,
   )
     private val photoLogger = photoLog
@@ -98,7 +101,12 @@ internal class EiosApi(
 
     fun paused() = coordinator.paused()
 
-    private val identity = EiosClientIdentity(androidVersion, version, systemUserAgent)
+  private val identity = EiosClientIdentity(
+    androidVersion = androidVersion,
+    appVersion = version,
+    systemUserAgent = systemUserAgent,
+    acceptLanguageProvider = acceptLanguage,
+  )
     private val client = client ?: clientBuilder(identity)
     private val lifecycleLock = Any()
     private var closed = false
@@ -232,7 +240,6 @@ internal class EiosApi(
             val request = client.prepareGet(address.toString()) {
                 headers {
                     append(HttpHeaders.Accept, "image/*")
-                    append(HttpHeaders.AcceptLanguage, "ru")
                     if (browser) {
                         val matched = EiosCookies(baseUrl, saved).loadForRequest(address)
                         if (matched.isNotEmpty()) append(HttpHeaders.Cookie, matched.joinToString("; ") { "${it.name}=${it.value}" })
@@ -406,7 +413,6 @@ internal class EiosApi(
             applyClientIdentity(this, url)
                         if (!browser) token?.let { append("x-access-token", it) }
                         append(HttpHeaders.Accept, "application/json, text/plain, */*")
-                        append(HttpHeaders.AcceptLanguage, "ru")
                         cookieHeader?.let { append(HttpHeaders.Cookie, it) }
                     }
                     if (body != null) {

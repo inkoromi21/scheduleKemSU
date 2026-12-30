@@ -383,6 +383,7 @@ internal class AppContainer internal constructor(
         coordinator = network,
         browser = BuildConfig.DEBUG,
         systemUserAgent = { EiosClientIdentity.androidUserAgent(appContext) },
+        acceptLanguage = EiosClientIdentity.androidAcceptLanguageProvider(appContext),
         isOffline = { !networkStatus.current().online },
       )
       val localData = LocalData(appContext)

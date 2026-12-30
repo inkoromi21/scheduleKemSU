@@ -38,7 +38,7 @@ internal class EiosClientIdentityAndroidTest {
     assertTrue(resolved.isNotBlank())
     assertTrue(resolved.all { ch -> ch in ' '..'~' })
 
-    val identity = EiosClientIdentity("15", "1.0.0") { fromBackground }
+    val identity = EiosClientIdentity("15", "1.0.0", systemUserAgent = { fromBackground })
     assertFalse(identity.usesFallback)
     assertEquals(resolved, identity.userAgent)
 
@@ -46,5 +46,26 @@ internal class EiosClientIdentityAndroidTest {
       0,
       Bundle().apply { putString("system_user_agent", resolved) },
     )
+  }
+
+  @Test
+  fun resolvesPlatformAcceptLanguageFromApplicationContext() {
+    val appContext = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+    val resolved = EiosClientIdentity.androidAcceptLanguageProvider(appContext)()
+
+    assertTrue(
+      resolved.source == AcceptLanguageSource.APP ||
+        resolved.source == AcceptLanguageSource.SYSTEM,
+    )
+    val header = checkNotNull(resolved.headerValue)
+    assertTrue(EiosAcceptLanguage.isValidFormattedHeader(header))
+
+    val expectedApp = EiosAcceptLanguage.format(
+      EiosClientIdentity.androidAppLanguageTags(appContext),
+    )
+    val expectedSystem = EiosAcceptLanguage.format(
+      EiosClientIdentity.androidSystemLanguageTags(appContext),
+    )
+    assertEquals(expectedApp ?: expectedSystem, header)
   }
 }

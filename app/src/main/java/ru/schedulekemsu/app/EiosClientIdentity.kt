@@ -1,11 +1,15 @@
 package ru.schedulekemsu.app
 
+import android.app.LocaleManager
 import android.content.Context
+import android.os.Build
 import android.os.Handler
+import android.os.LocaleList
 import android.os.Looper
 import android.webkit.WebSettings
 import io.ktor.http.HeadersBuilder
 import io.ktor.http.HttpHeaders
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -15,10 +19,14 @@ import kotlinx.coroutines.CancellationException
  * Single client-identity owner per [EiosApi] instance.
  *
  * Resolves the platform Android System WebView `User-Agent` once during initialization without
- * retaining [Context] or the provider lambda, so all HTTP requests (auth, JSON, photos) on any
- * thread reuse the cached value without re-initializing WebView. Sending the system WebView
- * `User-Agent` over Ktor/OkHttp is an operator-agreed header format only and does not turn the
- * client into a browser transport.
+ * retaining [Context] or the `User-Agent` provider lambda, so all HTTP requests (auth, JSON,
+ * photos) on any thread reuse the cached value without re-initializing WebView. Sending the system
+ * WebView `User-Agent` over Ktor/OkHttp is an operator-agreed header format only and does not turn
+ * the client into a browser transport.
+ *
+ * Resolves `Accept-Language` dynamically per request via [acceptLanguageProvider] so changes to
+ * app or Android system language preferences take effect without reinstalling the app. When no
+ * valid language preference is available, `Accept-Language` is omitted.
  *
  * When the system WebView is unavailable or returns an unsafe value, falls back to a sanitized
  * native application identifier (`KemsuSchedule/<appVersion> (Android <androidVersion>)`) and
@@ -28,14 +36,33 @@ internal class EiosClientIdentity(
   androidVersion: String,
   appVersion: String,
   systemUserAgent: (() -> String?)? = null,
+  private val acceptLanguageProvider: () -> ResolvedAcceptLanguage = {
+    EiosAcceptLanguage.resolve()
+  },
 ) {
-  // Resolve once before any requests. Do not retain the provider or its Context.
+  // Resolve User-Agent once before any requests. Do not retain the User-Agent provider.
   private val resolved: String? = resolve(systemUserAgent)
   val usesFallback: Boolean = resolved == null
   val userAgent: String = resolved ?: buildFallbackUserAgent(appVersion, androidVersion)
 
+  fun resolveAcceptLanguage(): ResolvedAcceptLanguage = try {
+    acceptLanguageProvider()
+  } catch (cancelled: CancellationException) {
+    throw cancelled
+  } catch (_: RuntimeException) {
+    ResolvedAcceptLanguage(null, AcceptLanguageSource.ABSENT)
+  } catch (_: LinkageError) {
+    ResolvedAcceptLanguage(null, AcceptLanguageSource.ABSENT)
+  }
+
   fun applyTo(headers: HeadersBuilder) {
     headers[HttpHeaders.UserAgent] = userAgent
+    val acceptLanguage = resolveAcceptLanguage().headerValue
+    if (acceptLanguage != null) {
+      headers[HttpHeaders.AcceptLanguage] = acceptLanguage
+    } else {
+      headers.remove(HttpHeaders.AcceptLanguage)
+    }
   }
 
   companion object {
@@ -59,6 +86,44 @@ internal class EiosClientIdentity(
         dispatchToMain = { action -> Handler(mainLooper).post(action) },
         read = { WebSettings.getDefaultUserAgent(appContext) },
       )
+    }
+
+    /**
+     * Creates an on-demand Android `Accept-Language` provider bound strictly to
+     * `applicationContext` so language changes take effect without reinstalling the app.
+     */
+    fun androidAcceptLanguageProvider(context: Context): () -> ResolvedAcceptLanguage {
+      val appContext = context.applicationContext
+      return {
+        EiosAcceptLanguage.resolve(
+          appLanguageTags = { androidAppLanguageTags(appContext) },
+          systemLanguageTags = { androidSystemLanguageTags(appContext) },
+        )
+      }
+    }
+
+    internal fun androidAppLanguageTags(appContext: Context): List<String> {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return emptyList()
+      val manager = appContext.getSystemService(LocaleManager::class.java)
+      return localeListToTags(manager?.applicationLocales)
+    }
+
+    internal fun androidSystemLanguageTags(appContext: Context): List<String> {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val manager = appContext.getSystemService(LocaleManager::class.java)
+        val managerTags = localeListToTags(manager?.systemLocales)
+        if (managerTags.isNotEmpty()) return managerTags
+      }
+      val defaultListTags = localeListToTags(LocaleList.getDefault())
+      if (defaultListTags.isNotEmpty()) return defaultListTags
+      val configTags = localeListToTags(appContext.resources?.configuration?.locales)
+      if (configTags.isNotEmpty()) return configTags
+      return listOfNotNull(Locale.getDefault()?.toLanguageTag())
+    }
+
+    private fun localeListToTags(localeList: LocaleList?): List<String> {
+      if (localeList == null || localeList.isEmpty) return emptyList()
+      return List(localeList.size()) { index -> localeList[index].toLanguageTag() }
     }
 
     internal fun resolveOnMainThread(

@@ -77,11 +77,15 @@ internal class EiosClientIdentityTest {
       "A".repeat(513),
     )
     for (value in invalidValues) {
-      val identity = EiosClientIdentity("16", "1.2.3") { value }
+      val identity = EiosClientIdentity("16", "1.2.3", systemUserAgent = { value })
       assertTrue(identity.usesFallback)
       assertEquals(fallback, identity.userAgent)
     }
-    val linkageFailure = EiosClientIdentity("16", "1.2.3") { throw UnsatisfiedLinkError() }
+    val linkageFailure = EiosClientIdentity(
+      "16",
+      "1.2.3",
+      systemUserAgent = { throw UnsatisfiedLinkError() },
+    )
     assertTrue(linkageFailure.usesFallback)
     assertEquals(fallback, linkageFailure.userAgent)
   }
@@ -105,7 +109,7 @@ internal class EiosClientIdentityTest {
   @Test
   fun providerCancellationIsPropagated() {
     assertThrows(CancellationException::class.java) {
-      EiosClientIdentity("16", "1.2.3") { throw CancellationException() }
+      EiosClientIdentity("16", "1.2.3", systemUserAgent = { throw CancellationException() })
     }
   }
 
@@ -231,6 +235,7 @@ internal class EiosClientIdentityTest {
       val seenAgents = mutableListOf<String?>()
       val seenOrigins = mutableListOf<String?>()
       val seenReferers = mutableListOf<String?>()
+      val seenLanguages = mutableListOf<List<String>?>()
       val client = HttpClient(MockEngine) {
         configureEiosHttp()
         engine {
@@ -238,6 +243,7 @@ internal class EiosClientIdentityTest {
             seenAgents += request.headers[HttpHeaders.UserAgent]
             seenOrigins += request.headers["Origin"]
             seenReferers += request.headers["Referer"]
+            seenLanguages += request.headers.getAll(HttpHeaders.AcceptLanguage)
             when (request.url.encodedPath) {
               "/api/security/auth/auth" -> respond("", HttpStatusCode.Forbidden)
 
@@ -262,6 +268,9 @@ internal class EiosClientIdentityTest {
         photoLog = {},
         systemUserAgent = { systemWebViewSample },
         browser = true,
+        acceptLanguage = {
+          EiosAcceptLanguage.resolve(systemLanguageTags = { listOf("ru-RU", "en-US") })
+        },
       )
       try {
         val transport = api.SessionTransport()
@@ -277,6 +286,7 @@ internal class EiosClientIdentityTest {
         assertEquals(List(6) { null }, seenOrigins)
         val expectedReferer = if (BuildConfig.DEBUG) "https://eios.kemsu.ru/" else null
         assertEquals(List(6) { expectedReferer }, seenReferers)
+        assertEquals(List(6) { listOf("ru-RU,en-US;q=0.9") }, seenLanguages)
       } finally {
         api.close()
       }
@@ -371,9 +381,90 @@ internal class EiosClientIdentityTest {
   }
 
   @Test
-  fun wireDiagnosticsReportsOriginAbsenceWithoutLeakingHeaderValues() {
+  fun acceptLanguageUpdatesDynamicallyAcrossJsonAndPhotoRequestsWithoutDuplicates() = runBlocking {
+    var appTags: List<String?> = emptyList()
+    var systemTags: List<String?> = listOf("ru-RU")
+    val seenLanguages = mutableListOf<List<String>?>()
+    val seenAgents = mutableListOf<String?>()
+    val seenOrigins = mutableListOf<String?>()
+    val seenReferers = mutableListOf<String?>()
+    val client = HttpClient(MockEngine) {
+      configureEiosHttp()
+      engine {
+        addHandler { request ->
+          seenLanguages += request.headers.getAll(HttpHeaders.AcceptLanguage)
+          seenAgents += request.headers[HttpHeaders.UserAgent]
+          seenOrigins += request.headers["Origin"]
+          seenReferers += request.headers["Referer"]
+          if (request.url.encodedPath.startsWith("/api/storage/")) {
+            respond(byteArrayOf(1), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+          } else {
+            respond("{}", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+          }
+        }
+      }
+    }
+    val api = EiosApi(
+      androidVersion = "15",
+      version = "1.0.0",
+      baseUrl = "https://api-next.kemsu.ru/".toHttpUrl(),
+      client = client,
+      photoLog = {},
+      systemUserAgent = { systemWebViewSample },
+      browser = true,
+      acceptLanguage = {
+        EiosAcceptLanguage.resolve(
+          appLanguageTags = { appTags },
+          systemLanguageTags = { systemTags },
+        )
+      },
+    )
+    try {
+      val transport = api.SessionTransport()
+      transport.send(EiosApi.WEB_PROFILE)
+      api.photo("/api/storage/private/user-photos/sample.png", "token", sameOriginOnly = true)
+
+      appTags = listOf("en-US")
+      transport.send(EiosApi.OWN_SCHEDULE)
+
+      appTags = emptyList()
+      systemTags = listOf("en-US", "ru-RU")
+      transport.send(EiosApi.WEB_AUTH + "refresh-token", body = buildJsonObject {})
+
+      systemTags = listOf("und", "")
+      transport.send(EiosApi.WEB_AUTH + "clear-tokens", body = buildJsonObject {})
+      api.photo("/api/storage/private/user-photos/sample.png", "token", sameOriginOnly = true)
+
+      assertEquals(
+        listOf(
+          listOf("ru-RU"),
+          listOf("ru-RU"),
+          listOf("en-US"),
+          listOf("en-US,ru-RU;q=0.9"),
+          null,
+          null,
+        ),
+        seenLanguages,
+      )
+      assertEquals(List(6) { systemWebViewSample }, seenAgents)
+      assertEquals(List(6) { null }, seenOrigins)
+      val expectedReferer = if (BuildConfig.DEBUG) "https://eios.kemsu.ru/" else null
+      assertEquals(List(6) { expectedReferer }, seenReferers)
+    } finally {
+      api.close()
+    }
+  }
+
+  @Test
+  fun wireDiagnosticsReportsOriginAbsenceAndAcceptLanguageWithoutLeakingHeaderValues() {
     val emitted = mutableListOf<String>()
-    val identity = EiosClientIdentity("15", "1.0.0") { systemWebViewSample }
+    var resolvedLang = ResolvedAcceptLanguage("ru-RU,en-US;q=0.9", AcceptLanguageSource.SYSTEM)
+    val identity = EiosClientIdentity(
+      androidVersion = "15",
+      appVersion = "1.0.0",
+      systemUserAgent = { systemWebViewSample },
+      acceptLanguageProvider = { resolvedLang },
+    )
     val interceptor = EiosLoginDiagnostics(identity) { emitted += it }
     val client = OkHttpClient.Builder()
       .addInterceptor(interceptor)
@@ -392,6 +483,7 @@ internal class EiosClientIdentityTest {
       Request.Builder()
         .url("https://api-next.kemsu.ru/api/security/auth/auth")
         .header("User-Agent", systemWebViewSample)
+        .header("Accept-Language", "ru-RU,en-US;q=0.9")
         .post("{}".toRequestBody())
         .build(),
     ).execute().close()
@@ -401,21 +493,55 @@ internal class EiosClientIdentityTest {
         .url("https://api-next.kemsu.ru/api/storage/private/user-photos/secret-name.jpg")
         .header("User-Agent", systemWebViewSample)
         .header("Origin", "https://should-not-leak.example")
+        .header("Accept-Language", "secret-raw-header")
+        .get()
+        .build(),
+    ).execute().close()
+
+    resolvedLang = ResolvedAcceptLanguage(null, AcceptLanguageSource.ABSENT)
+    client.newCall(
+      Request.Builder()
+        .url("https://api-next.kemsu.ru/api/person-area-user-info")
+        .header("User-Agent", systemWebViewSample)
+        .get()
+        .build(),
+    ).execute().close()
+
+    client.newCall(
+      Request.Builder()
+        .url("https://api-next.kemsu.ru/api/schedule/integration/shedule")
+        .header("User-Agent", systemWebViewSample)
+        .addHeader("Accept-Language", "ru-RU")
+        .addHeader("Accept-Language", "en-US")
         .get()
         .build(),
     ).execute().close()
 
     if (BuildConfig.DEBUG) {
       val wireLogs = emitted.filter { line -> !line.startsWith("SESSION ") }
-      assertEquals(2, wireLogs.size)
+      assertEquals(4, wireLogs.size)
       assertTrue(wireLogs[0].contains("POST /api/security/auth/auth"))
       assertTrue(wireLogs[0].contains("origin=absent"))
       assertTrue(wireLogs[0].contains("source=system ua=webview"))
       assertTrue(wireLogs[0].contains("matches=true"))
+      assertTrue(
+        wireLogs[0].contains(
+          "langSource=system lang=ru-RU,en-US;q=0.9 langCount=1 langMatches=true",
+        ),
+      )
+
       assertTrue(wireLogs[1].contains("GET /api/storage/{photoPath}"))
       assertTrue(wireLogs[1].contains("origin=present"))
+      assertTrue(wireLogs[1].contains("lang=invalid langCount=1 langMatches=false"))
       assertFalse(wireLogs[1].contains("secret-name.jpg"))
       assertFalse(wireLogs[1].contains("should-not-leak.example"))
+      assertFalse(wireLogs[1].contains("secret-raw-header"))
+
+      assertTrue(wireLogs[2].contains("GET /api/person-area-user-info"))
+      assertTrue(wireLogs[2].contains("langSource=absent lang=absent langCount=0 langMatches=true"))
+
+      assertTrue(wireLogs[3].contains("GET /api/schedule/integration/shedule"))
+      assertTrue(wireLogs[3].contains("lang=multiple langCount=2 langMatches=false"))
     }
   }
 

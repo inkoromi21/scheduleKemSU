@@ -79,12 +79,26 @@ internal class EiosLoginDiagnostics(
 
         val source = if (identity.usesFallback) "fallback" else "system"
     val origin = if (request.headers.values("Origin").isEmpty()) "absent" else "present"
+    val langValues = request.headers.values("Accept-Language")
+    val resolvedLang = identity.resolveAcceptLanguage()
+    val expectedLangValues = listOfNotNull(resolvedLang.headerValue)
+    val langValue = formatLangForDiagnostics(langValues)
+    val langMatches = langValues == expectedLangValues
         val method = if (request.method == "POST") "POST" else "GET"
     emit(
       "$method $route status=${response.code} source=$source ua=$kind count=${values.size} " +
-        "matches=${values == listOf(identity.userAgent)} origin=$origin type=$type " +
+        "matches=${values == listOf(identity.userAgent)} origin=$origin " +
+        "langSource=${resolvedLang.source.wireLabel} lang=$langValue " +
+        "langCount=${langValues.size} langMatches=$langMatches type=$type " +
         "server=$product present=$flags protocol=${response.protocol}",
     )
+  }
+
+  private fun formatLangForDiagnostics(values: List<String>): String = when {
+    values.isEmpty() -> "absent"
+    values.size > 1 -> "multiple"
+    EiosAcceptLanguage.isValidFormattedHeader(values.single()) -> values.single()
+    else -> "invalid"
   }
 
   private fun fallbackRoute(path: String, status: Int): String? = when {
