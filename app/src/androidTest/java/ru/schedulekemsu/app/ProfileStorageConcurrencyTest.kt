@@ -318,11 +318,96 @@ internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
       assertTrue(leakedPrevious is AuthStorageUnavailable)
     }
 
-  private fun createTinyPng(): ByteArray {
-    val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+  @Test
+  fun androidPhotoCodecHandlesJpegPngEdgesTallCorruptAndOfflineRestartAndLogout() = runBlocking {
+    val smallJpeg = createCompressedImage(64, 64, Bitmap.CompressFormat.JPEG)
+    val smallPng = createCompressedImage(64, 64, Bitmap.CompressFormat.PNG)
+    val exact512 = createCompressedImage(512, 512, Bitmap.CompressFormat.JPEG)
+    val edge513 = createCompressedImage(513, 513, Bitmap.CompressFormat.JPEG)
+    val edge1025 = createCompressedImage(1025, 500, Bitmap.CompressFormat.JPEG)
+    val tallNarrow = createCompressedImage(100, 1200, Bitmap.CompressFormat.PNG)
+
+    for (bytes in listOf(smallJpeg, smallPng, exact512, edge513, edge1025, tallNarrow)) {
+      val encoded = AndroidPhotoCodec.validateAndEncode(bytes)
+      assertTrue(encoded.isNotBlank())
+      val decoded = AndroidPhotoCodec.decodeProfileBitmap(bytes)
+      assertNotNull(decoded)
+      try {
+        assertTrue(decoded!!.width in 1..MAX_PROFILE_PHOTO_PX)
+        assertTrue(decoded.height in 1..MAX_PROFILE_PHOTO_PX)
+      } finally {
+        decoded?.recycle()
+      }
+    }
+
+    // Invalid and corrupted payloads must be rejected cleanly.
+    val pngMagic = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+    val invalidSamples = listOf(
+      ByteArray(0),
+      "not-an-image".encodeToByteArray(),
+      pngMagic + byteArrayOf(0x01, 0x02, 0x03),
+      byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x00, 0x01),
+    )
+    for (bad in invalidSamples) {
+      val error = runCatching { AndroidPhotoCodec.validateAndEncode(bad) }.exceptionOrNull()
+      assertTrue("Expected IOException for corrupt image sample", error is IOException)
+      assertNull(AndroidPhotoCodec.decodeProfileBitmap(bad))
+    }
+
+    // Save real JPEG photo, restore offline after simulated restart, then verify logout wipes it.
+    val encodedJpeg = AndroidPhotoCodec.validateAndEncode(smallJpeg)
+    val session = Session(
+      login = "student-photo-restart",
+      access = "access-p",
+      refresh = "refresh-p",
+      teacherName = null,
+      password = "secret",
+      accountType = AccountType.STUDENT,
+      userId = 72_001L,
+    )
+    store.saveSession(session)
+    withContext(store.accountContext) {
+      store.saveProfile(
+        session.login,
+        UserProfile(
+          role = AccountType.STUDENT,
+          name = "Фото Студент",
+          photo = encodedJpeg,
+          userId = 72_001L,
+        ),
+      )
+    }
+
+    val restarted = LocalData(context)
+    store = restarted
+    assertEquals(session.login, restarted.readSession()?.login)
+    val restored = withContext(restarted.accountContext) {
+      restarted.readProfile(session.login)
+    }
+    assertEquals(encodedJpeg, restored?.photo)
+
+    restarted.clearAccount()
+    assertNull(restarted.readSession())
+    val afterLogout = runCatching {
+      withContext(restarted.accountContext) { restarted.readProfile(session.login) }
+    }.exceptionOrNull()
+    assertTrue(afterLogout is AuthStorageUnavailable)
+  }
+
+  private fun createTinyPng(): ByteArray = createCompressedImage(4, 4, Bitmap.CompressFormat.PNG)
+
+  private fun createCompressedImage(
+    width: Int,
+    height: Int,
+    format: Bitmap.CompressFormat,
+  ): ByteArray {
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val output = ByteArrayOutputStream()
-    bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-    bitmap.recycle()
+    try {
+      bitmap.compress(format, 90, output)
+    } finally {
+      bitmap.recycle()
+    }
     return output.toByteArray()
   }
 

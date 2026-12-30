@@ -7,6 +7,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -36,6 +37,7 @@ import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.EiosSessionUnavailable
 import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.GroupListState
+import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.Response
@@ -568,17 +570,22 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     assertEquals("Иванов Иван Иванович", withPhoto.name)
     assertEquals(Base64.getEncoder().encodeToString(photoBytes), withPhoto.photo)
 
-    // Confirmed absence of student photo clears previously cached photo cleanly.
+    // Unconfirmed null photoPath preserves existing cached photo and marks update incomplete.
     photoResponseMode.set(1)
-    val withoutPhoto = bundle.profileRepository.profile(
-      previous = withPhoto,
-      refreshOwnGroups = false,
-      onPartFinished = {},
-      forceRefresh = true,
-      onPart = {},
+    val nullFailure = runCatching {
+      bundle.profileRepository.profile(
+        previous = withPhoto,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        forceRefresh = true,
+        onPart = {},
+      )
+    }.exceptionOrNull()
+    assertTrue(nullFailure is EiosError)
+    assertEquals(
+      Base64.getEncoder().encodeToString(photoBytes),
+      bundle.profileRepository.cachedProfile()?.photo,
     )
-    assertNull(withoutPhoto.photo)
-    assertNull(bundle.profileRepository.cachedProfile()?.photo)
 
     // Missing photo for a teacher who previously had one marks profile update incomplete.
     val teacherApi = testApi { request ->
@@ -1145,6 +1152,191 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
       assertNull(bundle.profileRepository.cachedProfile())
     }
 
+  @Test
+  fun browserPhotoPreservesCachedPhotoOnUncertainMetadataErrorsAndReplacesOnValidJpeg() =
+    runBlocking {
+      val mode = AtomicInteger(0)
+      val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+      val coordinator = NetworkCoordinator(NetworkPolicy(), clock, jitter = { 0 })
+      val jpegA = VALID_JPEG_BYTES + byteArrayOf(0x01, 0x02)
+      val jpegB = VALID_JPEG_BYTES + byteArrayOf(0x03, 0x04)
+      val metadataReplies = listOf(
+        200 to """{"success":true,"photoPath":"private/user-photos/a.jpg"}""",
+        200 to """{"success":true}""",
+        200 to """{"success":true,"photoPath":null}""",
+        200 to """{"success":true,"photoPath":""}""",
+        200 to """{"success":true,"photoPath":123}""",
+        404 to """{"message":"not found"}""",
+        200 to """{"success":true,"photoPath":"private/user-photos/404.jpg"}""",
+        503 to """{"message":"unavailable"}""",
+        200 to """{"success":true,"photoPath":"private/user-photos/mm.jpg"}""",
+        200 to """{"success":true,"photoPath":"private/user-photos/bad.png"}""",
+        200 to """{"success":true,"photoPath":"private/user-photos/b.jpg"}""",
+      )
+      val api = testApi(browser = true, coordinator = coordinator) { request ->
+        when (request.url.encodedPath) {
+          EiosApi.WEB_PROFILE -> request.reply(200, BROWSER_AREA_NO_STUDY)
+
+          "/api/security/users/photo" -> {
+            val (status, body) = metadataReplies[mode.get()]
+            request.reply(status, body)
+          }
+
+          "/api/storage/private/user-photos/a.jpg" ->
+            Response(200, "", contentType = "image/jpeg", channel = ByteReadChannel(jpegA))
+
+          "/api/storage/private/user-photos/404.jpg" ->
+            Response(404, "not found", contentType = "text/plain")
+
+          "/api/storage/private/user-photos/mm.jpg" -> Response(
+            200,
+            "",
+            contentType = "image/jpeg",
+            channel = ByteReadChannel(VALID_PNG_BYTES),
+          )
+
+          "/api/storage/private/user-photos/bad.png" -> Response(
+            200,
+            "",
+            contentType = "image/png",
+            channel = ByteReadChannel(VALID_PNG_BYTES + byteArrayOf(0x00, 0x01)),
+          )
+
+          "/api/storage/private/user-photos/b.jpg" ->
+            Response(200, "", contentType = "image/jpeg", channel = ByteReadChannel(jpegB))
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val rejectingCorruptCodec = object : PhotoCodec {
+        override suspend fun validateAndEncode(bytes: ByteArray): String {
+          if (bytes.contentEquals(VALID_PNG_BYTES + byteArrayOf(0x00, 0x01))) {
+            throw IOException("Corrupt PNG body")
+          }
+          return Base64.getEncoder().encodeToString(bytes)
+        }
+      }
+      val bundle = createBundle(api, browser = true, photoCodec = rejectingCorruptCodec)
+
+      // Photo loads and persists even when study fields (group/specialty) are absent.
+      val initial = bundle.profileRepository.profile(
+        previous = null,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        onPart = {},
+      )
+      val expectedA = Base64.getEncoder().encodeToString(jpegA)
+      assertNull(initial.study)
+      assertEquals(expectedA, initial.photo)
+
+      // Modes 1..9 must all fail cleanly as incomplete while preserving the valid cached photo.
+      for (failureMode in 1..9) {
+        mode.set(failureMode)
+        clock.advanceBy(2.minutes)
+        val error = runCatching {
+          bundle.profileRepository.profile(
+            previous = initial,
+            refreshOwnGroups = false,
+            onPartFinished = {},
+            forceRefresh = true,
+            onPart = {},
+          )
+        }.exceptionOrNull()
+        assertTrue("Expected EiosError for mode $failureMode, got $error", error is EiosError)
+        assertEquals(
+          "Cached photo lost in mode $failureMode",
+          expectedA,
+          bundle.profileRepository.cachedProfile()?.photo,
+        )
+      }
+
+      // Subsequent valid JPEG replaces the cached photo cleanly.
+      mode.set(10)
+      clock.advanceBy(2.minutes)
+      val replaced = bundle.profileRepository.profile(
+        previous = initial,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        forceRefresh = true,
+        onPart = {},
+      )
+      assertEquals(Base64.getEncoder().encodeToString(jpegB), replaced.photo)
+      assertEquals(replaced.photo, bundle.profileRepository.cachedProfile()?.photo)
+    }
+
+  @Test
+  fun concurrentPhotoDownloadsDeduplicateAndHttp403KeepsAccessDenialGuard() = runBlocking {
+    val photoStarted = CompletableDeferred<Unit>()
+    val releasePhoto = CompletableDeferred<Unit>()
+    val fileCalls = AtomicInteger()
+    val jpegBytes = VALID_JPEG_BYTES + byteArrayOf(0x05, 0x06)
+    val api = testApi(browser = true) { request ->
+      when (request.url.encodedPath) {
+        EiosApi.WEB_PROFILE -> request.reply(200, BROWSER_AREA_CONFIRMED_NO_USERTYPE)
+
+        "/api/security/users/photo" ->
+          request.reply(200, """{"success":true,"photoPath":"private/user-photos/shared.jpg"}""")
+
+        "/api/storage/private/user-photos/shared.jpg" -> {
+          fileCalls.incrementAndGet()
+          photoStarted.complete(Unit)
+          releasePhoto.await()
+          Response(200, "", contentType = "image/jpeg", channel = ByteReadChannel(jpegBytes))
+        }
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api, browser = true, photoCodec = strictImagePhotoCodec())
+
+    coroutineScope {
+      val first = async(start = CoroutineStart.UNDISPATCHED) {
+        bundle.profileRepository.profile(
+          previous = null,
+          refreshOwnGroups = false,
+          onPartFinished = {},
+          forceRefresh = false,
+          onPart = {},
+        )
+      }
+      val second = async(start = CoroutineStart.UNDISPATCHED) {
+        bundle.profileRepository.profile(
+          previous = null,
+          refreshOwnGroups = true,
+          onPartFinished = {},
+          forceRefresh = true,
+          onPart = {},
+        )
+      }
+      withTimeout(5_000L) { photoStarted.await() }
+      releasePhoto.complete(Unit)
+      val results = awaitAll(first, second)
+      val expected = Base64.getEncoder().encodeToString(jpegBytes)
+      assertEquals(expected, results[0].photo)
+      assertEquals(expected, results[1].photo)
+      assertEquals(1, fileCalls.get())
+    }
+
+    // HTTP 403 on metadata continues to stop cleanly via EiosSessionUnavailable (PROF-09 preserved).
+    val forbiddenApi = testApi(browser = true) { request ->
+      when (request.url.encodedPath) {
+        EiosApi.WEB_PROFILE -> request.reply(200, BROWSER_AREA_CONFIRMED_NO_USERTYPE)
+        "/api/security/users/photo" -> request.reply(403, """{"message":"Нет доступа"}""")
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val forbiddenBundle = createBundle(forbiddenApi, browser = true)
+    val forbiddenError = runCatching {
+      forbiddenBundle.profileRepository.profile(
+        previous = null,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        onPart = {},
+      )
+    }.exceptionOrNull()
+    assertTrue(forbiddenError is EiosSessionUnavailable)
+  }
+
   private data class TestBundle(
     val authRepository: AuthRepository,
     val authorizedClient: SessionAuthorizedClient,
@@ -1262,6 +1454,15 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     }
   }
 
+  private fun strictImagePhotoCodec(): PhotoCodec = object : PhotoCodec {
+    override suspend fun validateAndEncode(bytes: ByteArray): String {
+      if (ru.schedulekemsu.app.detectPhotoImageFormat(bytes) == null) {
+        throw IOException("Unsupported image header")
+      }
+      return Base64.getEncoder().encodeToString(bytes)
+    }
+  }
+
   private fun browserCookies(access: String, refresh: String): List<String> = listOf(
     "accessToken=$access; Path=/; Secure; HttpOnly",
     "refreshToken=$refresh; Path=/; Secure; HttpOnly",
@@ -1298,6 +1499,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
   private companion object {
     const val FIXED_NOW_MILLIS = 1_796_363_400_000L
     val VALID_PNG_BYTES = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+    val VALID_JPEG_BYTES = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
     const val STUDENT_IDENTITY_FULL =
       """{"userType":"обучающийся","lastName":"Петров",""" +
         """"firstName":"Пётр","middleName":"Петрович"}"""

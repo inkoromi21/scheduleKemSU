@@ -230,8 +230,7 @@ internal class EiosApi(
             photoLog("invalid_address")
             throw InvalidPhoto()
         }
-        val allowed = target.isHttps && if (sameOriginOnly) target.hasSameOrigin(baseUrl)
-            else target.host in setOf("api.kemsu.ru", "api-next.kemsu.ru")
+    val allowed = isAllowedPhotoTarget(url, target, sameOriginOnly)
         if (!allowed) photoLog("address_rejected")
         require(allowed)
         val address = target.newBuilder().removeAllQueryParameters("accessToken").build()
@@ -258,7 +257,11 @@ internal class EiosApi(
                     } catch (_: BadContentTypeFormatException) {
                         null
                     }
-                    if (mime?.match(ContentType.Image.Any) != true) {
+          val expectedFormat = mimeToPhotoImageFormat(
+            mime?.contentType,
+            mime?.contentSubtype,
+          )
+          if (expectedFormat == null) {
                         photoLog("non_image_content_type")
                         throw InvalidPhoto()
                     }
@@ -267,11 +270,12 @@ internal class EiosApi(
                         photoLog("missing_body")
                         throw InvalidPhoto()
                     }
-                    try {
+          val bytes = try {
                         readPhoto(input)
                     } finally {
                         input.cancel()
                     }
+          validateDownloadedPhoto(bytes, expectedFormat)
                 }
             }
         } catch (paused: NetworkPaused) {
@@ -283,6 +287,51 @@ internal class EiosApi(
             throw error
         }
     }
+
+  private fun isAllowedPhotoTarget(
+    rawUrl: String,
+    target: HttpUrl,
+    sameOriginOnly: Boolean,
+  ): Boolean {
+    if (containsUnsafePhotoUrlPattern(rawUrl) ||
+      target.username.isNotEmpty() ||
+      target.password.isNotEmpty() ||
+      target.fragment != null ||
+      !target.isHttps
+    ) {
+      return false
+    }
+    val originAllowed = if (sameOriginOnly) {
+      target.hasSameOrigin(baseUrl)
+    } else {
+      target.hasSameOrigin(baseUrl) ||
+        (target.port == HTTPS_PORT && target.host in ALLOWED_LEGACY_PHOTO_HOSTS)
+    }
+    if (!originAllowed) {
+      return false
+    }
+    if (!browser) {
+      return true
+    }
+    if (target.query != null || !target.encodedPath.startsWith(BROWSER_STORAGE_PREFIX)) {
+      return false
+    }
+    return isSafeBrowserPhotoPath(target.encodedPath.removePrefix(BROWSER_STORAGE_PREFIX))
+  }
+
+  private fun validateDownloadedPhoto(
+    bytes: ByteArray,
+    expectedFormat: PhotoImageFormat,
+  ): ByteArray {
+    if (bytes.isEmpty()) {
+      throw InvalidPhoto()
+    }
+    if (detectPhotoImageFormat(bytes) != expectedFormat) {
+      photoLog("format_mismatch")
+      throw InvalidPhoto()
+    }
+    return bytes
+  }
 
     private suspend fun readPhoto(input: ByteReadChannel): ByteArray {
         val output = ByteArrayOutputStream()
@@ -599,7 +648,9 @@ internal class EiosApi(
         "(KHTML, like Gecko) Version/27.2 Safari/605.1.15"
 
         private val TEXT_JSON = ContentType("text", "json")
-        private const val MAX_PHOTO_BYTES = 5_000_000
+    private const val MAX_PHOTO_BYTES = MAX_PROFILE_PHOTO_BYTES
+    private const val BROWSER_STORAGE_PREFIX = "/api/storage/"
+    private val ALLOWED_LEGACY_PHOTO_HOSTS = setOf("api.kemsu.ru", "api-next.kemsu.ru")
         private const val MAX_REDIRECTS = 5
         private val GET_REDIRECTS = setOf(301, 302, 303, 307, 308)
         private val POST_REDIRECTS = setOf(303)

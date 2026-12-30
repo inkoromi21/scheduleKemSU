@@ -342,6 +342,38 @@ internal class ProfileScreenAndroidTest {
     compose.onNodeWithText("Учебная группа").assertDoesNotExist()
   }
 
+  @Test
+  fun corruptBase64PhotoRendersFallbackWithoutCrashOrStuckSpinner() {
+    val state = ProfileUiState(
+      account = AccountIdentity(
+        login = "student-corrupt-photo",
+        role = AccountType.STUDENT,
+        teacherName = null,
+        sessionGeneration = 1L,
+        userId = 99_004L,
+      ),
+      profile = UserProfile(
+        role = AccountType.STUDENT,
+        name = "Иванов Сергей Петрович",
+        photo = "!!!corrupt-base64-payload!!!",
+        userId = 99_004L,
+      ),
+    )
+
+    compose.setContent {
+      ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
+        ProfileContent(
+          state = state,
+          onRetry = {},
+          subgroups = {},
+        )
+      }
+    }
+
+    compose.onNodeWithText("Иванов Сергей Петрович").assertIsDisplayed()
+    compose.onNodeWithText("Студент").assertIsDisplayed()
+  }
+
   private fun personalGroupWithSubgroups(anchorMonday: Int): TimeTable {
     val snapshot = ScheduleSnapshot(
       id = GROUP_ID,

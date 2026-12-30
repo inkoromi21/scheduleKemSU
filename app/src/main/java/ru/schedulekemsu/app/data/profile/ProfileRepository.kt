@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheFreshness
 import ru.schedulekemsu.app.EiosApi
@@ -40,6 +41,7 @@ import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.extractPositiveUserId
 import ru.schedulekemsu.app.flag
 import ru.schedulekemsu.app.hasProfileStudyFields
+import ru.schedulekemsu.app.isSafeBrowserPhotoPath
 import ru.schedulekemsu.app.mergeProfileStudySummary
 import ru.schedulekemsu.app.objects
 import ru.schedulekemsu.app.text
@@ -69,7 +71,22 @@ internal class ProfileRepository(
     val forceRefresh: Boolean,
   )
 
-  private data class PhotoFieldInfo(val field: JsonElement?, val rawUrl: String?)
+  private data class PhotoDownloadKey(
+    val sessionGeneration: Long,
+    val cacheEpoch: Any,
+    val url: String,
+  )
+
+  private enum class MissingPhotoKind {
+    EXPLICIT_EMPTY,
+    MISSING_FIELD,
+  }
+
+  private data class PhotoFieldInfo(
+    val field: JsonElement?,
+    val validUrl: String?,
+    val missingKind: MissingPhotoKind?,
+  )
 
   private val freshness = CacheFreshness(policy)
   private val stateFlow = MutableStateFlow(ProfileState())
@@ -78,6 +95,7 @@ internal class ProfileRepository(
   @Volatile
   private var cacheEpoch: Any = Any()
   private val inFlightLoads = ConcurrentHashMap<ProfileLoadKey, CompletableDeferred<UserProfile>>()
+  private val inFlightPhotos = ConcurrentHashMap<PhotoDownloadKey, CompletableDeferred<String>>()
 
   fun onSessionChanged(event: SessionChangeEvent) {
     when (event) {
@@ -360,7 +378,7 @@ internal class ProfileRepository(
     }
     loadRoleMetadataPart(context, tracker)
     runProfilePart(context, tracker, ProfileRequest.USER_INFO) {
-      val photoUpdated = loadPhotoPart(account, tracker.profile, tracker.area) { updated ->
+      val photoUpdated = loadPhotoPart(context, tracker.profile, tracker.area) { updated ->
         publishProfileUpdate(context, tracker, updated)
       }
       if (!photoUpdated) {
@@ -569,11 +587,12 @@ internal class ProfileRepository(
   }
 
   /**
-   * Returns true if photo metadata/download completed cleanly (including confirmed absence of a
-   * student photo), or false when the part should be marked incomplete.
+   * Returns true if photo metadata/download completed cleanly (or the user has no cached photo
+   * and EIOS explicitly returned null/empty), or false when the part must remain incomplete so an
+   * unconfirmed response does not overwrite or falsely reconfirm an existing cached photo.
    */
   private suspend fun loadPhotoPart(
-    account: AccountIdentity,
+    context: ProfileLoadContext,
     currentProfile: UserProfile,
     area: JsonObject?,
     publish: suspend (UserProfile) -> Unit,
@@ -585,7 +604,7 @@ internal class ProfileRepository(
     }
     val userInfo = info["userInfo"] as? JsonObject
     val photoInfo = resolvePhotoFieldInfo(userInfo)
-    val url = photoInfo.rawUrl?.trim()?.takeIf(String::isNotEmpty)
+    val url = photoInfo.validUrl
     if (verboseDiagnostics) {
       ProfileDiagnostics.log(
         "user_info",
@@ -595,62 +614,116 @@ internal class ProfileRepository(
       )
     }
     if (url == null) {
-      return handleMissingPhotoUrl(currentProfile, photoInfo, publish)
+      return handleMissingPhotoUrl(currentProfile, photoInfo)
     }
     val activeAccount = authorizedClient.currentAccount()
-      ?.takeIf { candidate -> account.matchesScheduleAccount(candidate) }
+      ?.takeIf { candidate -> context.account.matchesScheduleAccount(candidate) }
       ?: throw EiosSessionUnavailable()
     if (authorization.value.phase != EiosAuthPhase.READY) {
       throw EiosSessionUnavailable()
     }
-    val bytes = authorizedClient.downloadPhoto(
-      expected = activeAccount,
+    val encoded = downloadAndEncodeDeduplicated(
+      context = context,
+      activeAccount = activeAccount,
       url = url,
       sameOriginOnly = browser || currentProfile.role != AccountType.TEACHER,
     )
-    val encoded = photoCodec.validateAndEncode(bytes)
     publish(currentProfile.copy(photo = encoded))
     return true
   }
 
-  private suspend fun resolvePhotoFieldInfo(userInfo: JsonObject?): PhotoFieldInfo {
-    if (!browser) {
-      return PhotoFieldInfo(userInfo?.get("PHOTO_URL"), userInfo?.text("PHOTO_URL"))
+  private suspend fun downloadAndEncodeDeduplicated(
+    context: ProfileLoadContext,
+    activeAccount: AccountIdentity,
+    url: String,
+    sameOriginOnly: Boolean,
+  ): String {
+    val key = PhotoDownloadKey(activeAccount.sessionGeneration, context.startEpoch, url)
+    while (true) {
+      ensureEpochAndAccount(context)
+      val candidate = CompletableDeferred<String>()
+      val existing = inFlightPhotos.putIfAbsent(key, candidate)
+      if (existing != null) {
+        val joined = try {
+          existing.await()
+        } catch (_: CancellationException) {
+          currentCoroutineContext().ensureActive()
+          continue
+        }
+        ensureEpochAndAccount(context)
+        return joined
+      }
+      return try {
+        val bytes = authorizedClient.downloadPhoto(
+          expected = activeAccount,
+          url = url,
+          sameOriginOnly = sameOriginOnly,
+        )
+        val encoded = photoCodec.validateAndEncode(bytes)
+        candidate.complete(encoded)
+        encoded
+      } catch (error: Throwable) {
+        inFlightPhotos.remove(key, candidate)
+        candidate.completeExceptionally(error)
+        throw error
+      } finally {
+        inFlightPhotos.remove(key, candidate)
+      }
     }
-    val metadata = authorizedClient.read(BROWSER_PHOTO_METADATA_PATH)
-    if (metadata.flag("success") != true) {
-      throw EiosInvalidResponse()
-    }
-    val rawUrl = metadata.text("photoPath")?.let(::validatedBrowserPhotoPath)
-    return PhotoFieldInfo(metadata["photoPath"], rawUrl)
   }
 
-  private fun validatedBrowserPhotoPath(path: String): String {
-    val clean = path.trim()
-    if (clean.isBlank()) {
-      return ""
+  private suspend fun resolvePhotoFieldInfo(userInfo: JsonObject?): PhotoFieldInfo {
+    val field = if (browser) {
+      val metadata = authorizedClient.read(BROWSER_PHOTO_METADATA_PATH)
+      if (metadata.flag("success") != true) {
+        throw EiosInvalidResponse()
+      }
+      metadata["photoPath"]
+    } else {
+      userInfo?.get("PHOTO_URL")
     }
-    val segment = clean.substringAfterLast('/')
-    if (!BROWSER_PHOTO_PATH_REGEX.matches(clean) || segment in INVALID_PATH_SEGMENTS) {
+    return classifyPhotoField(field)
+  }
+
+  private fun classifyPhotoField(field: JsonElement?): PhotoFieldInfo = when (field) {
+    null -> PhotoFieldInfo(null, validUrl = null, missingKind = MissingPhotoKind.MISSING_FIELD)
+
+    JsonNull ->
+      PhotoFieldInfo(JsonNull, validUrl = null, missingKind = MissingPhotoKind.EXPLICIT_EMPTY)
+
+    is JsonPrimitive -> {
+      if (!field.isString) {
+        throw EiosInvalidResponse()
+      }
+      val clean = field.content.trim()
+      if (clean.isEmpty()) {
+        PhotoFieldInfo(field, validUrl = null, missingKind = MissingPhotoKind.EXPLICIT_EMPTY)
+      } else {
+        val resolved = if (browser) validatedBrowserPhotoPath(clean) else clean
+        PhotoFieldInfo(field, validUrl = resolved, missingKind = null)
+      }
+    }
+
+    else -> throw EiosInvalidResponse()
+  }
+
+  private fun validatedBrowserPhotoPath(clean: String): String {
+    if (!isSafeBrowserPhotoPath(clean)) {
       throw EiosInvalidResponse()
     }
     return "/api/storage/$clean"
   }
 
-  private suspend fun handleMissingPhotoUrl(
+  private fun handleMissingPhotoUrl(
     currentProfile: UserProfile,
     photoInfo: PhotoFieldInfo,
-    publish: suspend (UserProfile) -> Unit,
   ): Boolean {
-    if (currentProfile.role == AccountType.STUDENT || currentProfile.role == null) {
-      if ((photoInfo.field == JsonNull || photoInfo.rawUrl != null) &&
-        currentProfile.photo != null
-      ) {
-        publish(currentProfile.copy(photo = null))
-      }
-      return true
+    // Server semantics of null/empty photo metadata are unconfirmed on live EIOS.
+    // Never delete an existing valid cached photo and never mark an uncertain response fresh.
+    if (photoInfo.missingKind == MissingPhotoKind.MISSING_FIELD) {
+      return false
     }
-    return currentProfile.photo == null && (photoInfo.field == JsonNull || photoInfo.rawUrl != null)
+    return currentProfile.photo == null
   }
 
   private fun recordFailure(
@@ -732,8 +805,6 @@ internal class ProfileRepository(
 
   private companion object {
     const val BROWSER_PHOTO_METADATA_PATH = "/api/security/users/photo"
-    val BROWSER_PHOTO_PATH_REGEX = Regex("private/user-photos/[A-Za-z0-9._-]+")
-    val INVALID_PATH_SEGMENTS = setOf(".", "..")
     val NAME_FIELDS = listOf(
       "lastName" to "LAST_NAME",
       "firstName" to "FIRST_NAME",
