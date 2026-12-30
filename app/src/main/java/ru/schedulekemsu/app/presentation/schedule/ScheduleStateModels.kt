@@ -1,6 +1,7 @@
 package ru.schedulekemsu.app.presentation.schedule
 
 import ru.schedulekemsu.app.Choice
+import ru.schedulekemsu.app.PersonalScheduleAvailability
 import ru.schedulekemsu.app.ScheduleKind
 
 internal enum class ScheduleSection(val title: String) {
@@ -33,4 +34,5 @@ internal data class PersonalSyncState(
   val owner: Any? = null,
   val error: String? = null,
   val partial: Boolean = false,
+  val availability: PersonalScheduleAvailability = PersonalScheduleAvailability.UNKNOWN,
 )

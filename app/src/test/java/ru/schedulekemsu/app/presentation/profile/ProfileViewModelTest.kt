@@ -30,9 +30,11 @@ import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.FakeNetworkClock
+import ru.schedulekemsu.app.GroupListState
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ProfileRequest
+import ru.schedulekemsu.app.ProfileStudySummary
 import ru.schedulekemsu.app.Response
 import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.Session
@@ -464,6 +466,119 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
     }
   }
 
+  @Test
+  fun unknownRoleCompletesWithoutErrorAndNullToStudentRefinementPreservesInFlightLoad() =
+    runBlocking {
+      val started = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+      val api = testApi(browser = true, coordinator = testCoordinator(clock)) { request ->
+        when (request.url.encodedPath) {
+          EiosApi.WEB_PROFILE -> {
+            started.complete(Unit)
+            release.await()
+            request.reply(200, BROWSER_PARTIAL_PROFILE_NO_GROUP)
+          }
+
+          "/api/security/users/photo" ->
+            request.reply(200, """{"success":true,"photoPath":null}""")
+
+          else -> request.reply(404, "{}")
+        }
+      }
+      val container = createContainer(api = api, clock = clock)
+      val store = ViewModelStore()
+      try {
+        val unresolved = Session(
+          login = "former-student-vm",
+          access = "access-former",
+          refresh = "refresh-former",
+          teacherName = null,
+          accountType = null,
+          cookies = browserCookies("access-former", "refresh-former"),
+          userId = 88_001L,
+        )
+        container.authRepository.session = unresolved
+        container.profileRepository.saveProfile(
+          UserProfile(role = null, name = "Стартовый Кэш", userId = 88_001L),
+        )
+        val viewModel = ViewModelProvider(store, container.profileViewModelFactory)[
+          ProfileViewModel::class.java,
+        ]
+        viewModel.onProfileScreenVisible(true)
+        withTimeout(5_000L) { started.await() }
+
+        // Refining null -> STUDENT must keep the cached profile and let the in-flight load finish.
+        val unresolvedAccount = checkNotNull(container.authRepository.currentAccount())
+        container.authorizedClient.recognizeStudentIfUnresolved(unresolvedAccount)
+        val refined = viewModel.awaitState { state ->
+          state.accountType == AccountType.STUDENT && state.profile != null
+        }
+        assertEquals("Стартовый Кэш", refined.profile?.name)
+
+        release.complete(Unit)
+        val loaded = viewModel.awaitState { state ->
+          !state.profileLoading && state.profile?.name == "Соколов Алексей Петрович"
+        }
+        assertNull(loaded.profileMessage)
+        assertFalse(loaded.profileRetryable)
+        assertEquals("09.03.03", loaded.profile?.study?.specialtyCode)
+        assertNull(loaded.profile?.study?.groupName)
+      } finally {
+        release.complete(Unit)
+        store.clear()
+        container.close()
+      }
+    }
+
+  @Test
+  fun offlineRestorePreservesUnknownRoleProfileWithoutInfiniteLoading() = runBlocking {
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = false))
+    val api = testApi(browser = true, coordinator = testCoordinator(clock)) {
+      error("No network expected offline")
+    }
+    val container = createContainer(api = api, clock = clock, networkStatus = networkStatus)
+    val store = ViewModelStore()
+    try {
+      container.authRepository.session = Session(
+        login = "offline-unknown-role",
+        access = "access-off",
+        refresh = "refresh-off",
+        teacherName = null,
+        accountType = null,
+        userId = 88_002L,
+      )
+      container.profileRepository.saveProfile(
+        UserProfile(
+          role = null,
+          name = "Офлайн Бывший Студент",
+          userId = 88_002L,
+          study = ProfileStudySummary(
+            groupName = null,
+            groupListState = GroupListState.ABSENT,
+            specialtyCode = "09.03.03",
+          ),
+        ),
+      )
+      val viewModel = ViewModelProvider(store, container.profileViewModelFactory)[
+        ProfileViewModel::class.java,
+      ]
+      viewModel.onProfileScreenVisible(true)
+
+      val offline = viewModel.awaitState { state ->
+        state.offline && !state.profileLoading && state.profile != null
+      }
+      assertNull(offline.accountType)
+      assertEquals("Офлайн Бывший Студент", offline.profile?.name)
+      assertEquals("09.03.03", offline.profile?.study?.specialtyCode)
+      assertFalse(offline.profileRetryable)
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
   private suspend fun ProfileViewModel.awaitState(
     predicate: (ProfileUiState) -> Boolean,
   ): ProfileUiState = withTimeout(5_000L) {
@@ -479,6 +594,11 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
     refresh = "refresh-$login",
     teacherName = null,
     accountType = AccountType.STUDENT,
+  )
+
+  private fun browserCookies(access: String, refresh: String): List<String> = listOf(
+    "accessToken=$access; Path=/; Secure; HttpOnly",
+    "refreshToken=$refresh; Path=/; Secure; HttpOnly",
   )
 
   private fun createContainer(
@@ -540,5 +660,9 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
         """"facultyId":5,"facultyName":"ИЦ","studyYear":2,"semesterId":101}]}"""
     const val USER_INFO_WITH_PHOTO = """{"userInfo":{"PHOTO_URL":"/photos/student.png"}}"""
     const val USER_INFO_WITHOUT_PHOTO = """{"userInfo":{"PHOTO_URL":null}}"""
+    const val BROWSER_PARTIAL_PROFILE_NO_GROUP =
+      """{"success":true,"userInfo":{"LAST_NAME":"Соколов","FIRST_NAME":"Алексей",""" +
+        """"MIDDLE_NAME":"Петрович","SPEC_CODE":"09.03.03",""" +
+        """"GROUP_NAME":null,"GROUP_NAME_LIST":null}}"""
   }
 }

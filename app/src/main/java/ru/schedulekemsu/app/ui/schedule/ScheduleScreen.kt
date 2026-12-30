@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthPhase
+import ru.schedulekemsu.app.PersonalScheduleAvailability
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
@@ -500,8 +501,21 @@ private fun ScheduleEmptyItem(
     Text(
       when {
         state.offline -> "Нет интернета. Сохранённого личного расписания нет."
+
         state.sync.error != null -> state.sync.error
-        state.account?.role == null -> "ЭИОС пока не сообщила тип аккаунта."
+
+        state.sync.availability == PersonalScheduleAvailability.NO_PERSONAL_SCHEDULE ->
+          "Сведения о группе и личном расписании отсутствуют в ответе ЭИОС. " +
+            "Можно воспользоваться поиском расписания."
+
+        state.sync.availability == PersonalScheduleAvailability.EMPTY_SCHEDULE ->
+          "ЭИОС вернула пустое личное расписание на текущий период."
+
+        state.sync.availability == PersonalScheduleAvailability.ACCESS_RESTRICTED ->
+          "Доступ к личному расписанию ограничен ЭИОС."
+
+        state.account?.role == null -> "Личное расписание пока недоступно."
+
         else -> "Расписание пока недоступно."
       },
       Modifier.semantics { liveRegion = LiveRegionMode.Polite },

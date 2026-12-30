@@ -81,8 +81,18 @@ internal class ProfileViewModel(
     authRepository.state,
     connections,
   ) { local, session, connection ->
-    val owned =
-      local.takeIf { it.account == session.account } ?: ProfileUiState(account = session.account)
+    val owned = when {
+      local.account == session.account -> local
+
+      local.account?.matchesScheduleAccount(session.account) == true -> local.copy(
+        account = session.account,
+        profile = session.account?.let { current ->
+          local.profile?.let { cached -> refineProfileForAccount(cached, current) }
+        },
+      )
+
+      else -> ProfileUiState(account = session.account)
+    }
     owned.copy(authorization = session.authorization, offline = !connection.online)
   }.stateIn(
     scope = viewModelScope,
@@ -124,7 +134,7 @@ internal class ProfileViewModel(
 
   fun refreshProfile(immediate: Boolean = false, userRequested: Boolean = false) {
     val account = authRepository.currentAccount() ?: return
-    if (localState.value.account != account) return
+    if (localState.value.account?.matchesScheduleAccount(account) != true) return
     if (promoteExistingRequest(immediate, userRequested)) {
       return
     }
@@ -156,17 +166,34 @@ internal class ProfileViewModel(
         val account = sessionState.account
         val waitsForUser = sessionState.authorization.phase.waitsForUser
         if (localState.value.account != account) {
-          cancelProfileRequest()
-          val cached = if (account != null) profileRepository.cachedProfile() else null
-          localState.update { current ->
-            if (current.account == account) {
-              current
-            } else {
-              ProfileUiState(account = account, profile = cached)
+          val continuingSession = account != null &&
+            localState.value.account?.matchesScheduleAccount(account) == true
+          if (continuingSession) {
+            localState.update { current ->
+              if (current.account?.matchesScheduleAccount(account) == true) {
+                current.copy(
+                  account = account,
+                  profile = current.profile?.let { cached ->
+                    refineProfileForAccount(cached, account)
+                  },
+                )
+              } else {
+                current
+              }
             }
-          }
-          if (profileScreenVisible && account != null) {
-            refreshProfile(immediate = true)
+          } else {
+            cancelProfileRequest()
+            val cached = if (account != null) profileRepository.cachedProfile() else null
+            localState.update { current ->
+              if (current.account == account) {
+                current
+              } else {
+                ProfileUiState(account = account, profile = cached)
+              }
+            }
+            if (profileScreenVisible && account != null) {
+              refreshProfile(immediate = true)
+            }
           }
         } else if (wasWaiting && !waitsForUser && profileScreenVisible &&
           connections.value.online
@@ -199,11 +226,13 @@ internal class ProfileViewModel(
         val matchingProfile = snapshot.profile?.takeIf { cached ->
           snapshot.sessionGeneration == account.sessionGeneration &&
             snapshot.login == account.login &&
-            cached.role == account.role
+            cached.matchesAccount(account.role, account.userId)
         }
         if (matchingProfile != null && (localState.value.profile == null || !screenStarted)) {
           localState.update { current ->
-            if (current.account == account && isSameAccount(account)) {
+            if (current.account?.matchesScheduleAccount(account) == true &&
+              isSameAccount(account)
+            ) {
               current.copy(profile = matchingProfile)
             } else {
               current
@@ -275,11 +304,11 @@ internal class ProfileViewModel(
   private fun applySavedProfile() {
     val account = authRepository.currentAccount() ?: return
     val cached = profileRepository.cachedProfile() ?: return
-    if (cached.role != account.role) {
+    if (!cached.matchesAccount(account.role, account.userId)) {
       return
     }
     localState.update { current ->
-      if (current.account == account && isSameAccount(account)) {
+      if (current.account?.matchesScheduleAccount(account) == true && isSameAccount(account)) {
         current.copy(profile = cached)
       } else {
         current
@@ -372,6 +401,15 @@ internal class ProfileViewModel(
       synchronized(requestLock) { activeRequest?.job === requestJob } && isSameAccount(account)
     }
     ProfileDiagnostics.log("profile", "load_start")
+    if (localState.value.profile == null) {
+      localState.update { current ->
+        if (!stillCurrent() || current.profile != null) {
+          current
+        } else {
+          current.copy(profileCacheReading = true)
+        }
+      }
+    }
     try {
       val localProfile = profileRepository.profileCache(stillCurrent)
       if (!stillCurrent()) {
@@ -577,8 +615,28 @@ internal class ProfileViewModel(
     active?.job?.cancel()
   }
 
+  private fun refineProfileForAccount(
+    cached: UserProfile,
+    account: AccountIdentity,
+  ): UserProfile? {
+    if (!cached.matchesAccount(account.role, account.userId)) {
+      return null
+    }
+    val refinedRole = if (cached.role == null && account.role == AccountType.STUDENT) {
+      AccountType.STUDENT
+    } else {
+      cached.role
+    }
+    val refinedUserId = cached.userId ?: account.userId
+    return if (refinedRole == cached.role && refinedUserId == cached.userId) {
+      cached
+    } else {
+      cached.copy(role = refinedRole, userId = refinedUserId)
+    }
+  }
+
   private fun isSameAccount(expected: AccountIdentity): Boolean =
-    expected.matchesAccount(authRepository.currentAccount())
+    expected.matchesScheduleAccount(authRepository.currentAccount())
 
   private companion object {
     const val AUTH_REQUIRED_MESSAGE = "Восстановите вход, чтобы загрузить данные профиля."

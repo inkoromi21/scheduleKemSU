@@ -1,5 +1,7 @@
 package ru.schedulekemsu.app.ui.profile
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,10 +43,11 @@ import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.schedulekemsu.app.AccountType
+import ru.schedulekemsu.app.GroupListState
 import ru.schedulekemsu.app.ProfileDiagnostics
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.ProfileStudy
-import ru.schedulekemsu.app.decodeProfileBitmap
+import ru.schedulekemsu.app.ProfileStudySummary
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.profile.ProfileUiState
 import ru.schedulekemsu.app.presentation.profile.SubgroupUiState
@@ -112,8 +115,7 @@ private fun isWaitingForName(
   }
   return state.profileLoading ||
     state.profileCacheReading ||
-    ProfileRequest.IDENTITY in pending ||
-    state.profileMessage == null
+    ProfileRequest.IDENTITY in pending
 }
 
 private fun isWaitingForPhoto(
@@ -194,7 +196,10 @@ private fun buildProfileDisplayModel(
   val canShowStudies = state.accountType == AccountType.STUDENT &&
     !cacheClearing &&
     !logoutPending
-  val studies = if (canShowStudies) state.profileStudies.orEmpty() else emptyList()
+  val studies = resolveDisplayStudies(
+    ownStudies = if (canShowStudies) state.profileStudies.orEmpty() else emptyList(),
+    profileStudy = profile?.study.takeUnless { cacheClearing || logoutPending },
+  )
   val loaded = profile != null || studies.isNotEmpty() || departments.isNotEmpty()
   val waitingForName = isWaitingForName(state, pending, name, loaded)
   val waitingForPhoto = isWaitingForPhoto(state, pending, photo, loaded)
@@ -208,8 +213,9 @@ private fun buildProfileDisplayModel(
     loaded = loaded,
     loadingStudies = loadingStudies,
   )
-  val loadingInstitute = studies.any { study -> study.institute.isNullOrBlank() } &&
-    (loadingStudies || groupsDirectoryLoading)
+  val loadingInstitute = studies.any { study ->
+    study.serverGroupId != null && study.institute.isNullOrBlank()
+  } && (loadingStudies || groupsDirectoryLoading)
   return ProfileDisplayModel(
     name = name,
     photo = photo,
@@ -223,6 +229,65 @@ private fun buildProfileDisplayModel(
   )
 }
 
+private fun resolveDisplayStudies(
+  ownStudies: List<ProfileStudy>,
+  profileStudy: ProfileStudySummary?,
+): List<ProfileStudy> {
+  if (ownStudies.isNotEmpty()) {
+    val specialtyCode = profileStudy?.specialtyCode
+    if (specialtyCode.isNullOrBlank()) {
+      return ownStudies
+    }
+    val confirmedGroup = profileStudy.displayableGroupName
+    return ownStudies.map { study ->
+      val matches = confirmedGroup == null || study.group == confirmedGroup
+      if (matches && study.specialtyCode.isNullOrBlank()) {
+        study.copy(specialtyCode = specialtyCode)
+      } else {
+        study
+      }
+    }
+  }
+  if (profileStudy == null || !profileStudy.hasDisplayableData) {
+    return emptyList()
+  }
+  return listOf(
+    ProfileStudy(
+      group = profileStudy.displayableGroupName.orEmpty(),
+      institute = null,
+      course = null,
+      specialtyCode = profileStudy.specialtyCode,
+      groupListAmbiguous = profileStudy.groupListState == GroupListState.AMBIGUOUS,
+    ),
+  )
+}
+
+private const val MAX_PROFILE_PHOTO_PX = 512
+
+private fun decodeProfileImageBitmap(bytes: ByteArray): Bitmap? {
+  val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+  BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+  if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+    ProfileDiagnostics.log("photo_decode", "invalid_image_bounds")
+    return null
+  }
+  val options = BitmapFactory.Options().apply {
+    var sample = 1
+    while (bounds.outWidth / sample > MAX_PROFILE_PHOTO_PX ||
+      bounds.outHeight / sample > MAX_PROFILE_PHOTO_PX
+    ) {
+      sample *= 2
+    }
+    inSampleSize = sample
+  }
+  val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+  ProfileDiagnostics.log(
+    "photo_decode",
+    if (bitmap == null) "bitmap_decode_failed" else "bitmap_decoded",
+  )
+  return bitmap
+}
+
 @Composable
 private fun rememberProfilePhoto(photo: String?): ImageBitmap? {
   val bitmap by key(photo) {
@@ -232,7 +297,7 @@ private fun rememberProfilePhoto(photo: String?): ImageBitmap? {
           try {
             val bytes = Base64.decode(photo, Base64.NO_WRAP)
             ProfileDiagnostics.log("photo_decode", "base64_decoded")
-            decodeProfileBitmap(bytes)?.asImageBitmap()
+            decodeProfileImageBitmap(bytes)?.asImageBitmap()
           } catch (_: IllegalArgumentException) {
             ProfileDiagnostics.log("photo_decode", "invalid_argument")
             null
@@ -393,21 +458,29 @@ private fun ProfileStudiesSection(display: ProfileDisplayModel) {
   display.studies.forEach { study ->
     ProfileDivider()
     Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)) {
-      if (study.institute.isNullOrBlank() && (display.loadingInstitute || display.showSkeleton)) {
+      val canExpectCatalogMetadata = study.serverGroupId != null
+      if (canExpectCatalogMetadata &&
+        study.institute.isNullOrBlank() &&
+        (display.loadingInstitute || display.showSkeleton)
+      ) {
         ProfileFieldSkeleton("Институт")
       } else {
         ProfileField("Институт", study.institute)
       }
-      if (display.showSkeleton && (study.course ?: 0) <= 0) {
+      if (canExpectCatalogMetadata && display.showSkeleton && (study.course ?: 0) <= 0) {
         ProfileFieldSkeleton("Курс")
       } else {
         ProfileField("Курс", study.course?.takeIf { course -> course > 0 }?.toString())
       }
-      if (display.showSkeleton && study.group.isBlank()) {
+      if (display.showSkeleton && study.group.isBlank() && !study.groupListAmbiguous) {
         ProfileFieldSkeleton("Учебная группа")
       } else {
         ProfileField("Учебная группа", study.group)
       }
+      if (study.groupListAmbiguous && study.group.isBlank()) {
+        ProfileNote("Учебная группа не определена однозначно.")
+      }
+      ProfileField("Код специальности", study.specialtyCode)
     }
   }
 }

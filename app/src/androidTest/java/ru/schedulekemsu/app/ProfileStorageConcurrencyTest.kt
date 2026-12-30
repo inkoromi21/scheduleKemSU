@@ -220,6 +220,104 @@ internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
     assertFalse(staleCache?.isFresh == true)
   }
 
+  @Test
+  fun localDataPreservesCourseAndRestoresFormerStudentAcrossRestartAndAccountSwitch() =
+    runBlocking {
+      val activeSession = Session(
+        login = "student-active-switch",
+        access = "access-active",
+        refresh = "refresh-active",
+        teacherName = null,
+        password = "password-active",
+        accountType = AccountType.STUDENT,
+        userId = 71_001L,
+      )
+      store.saveSession(activeSession)
+      withContext(store.accountContext) {
+        store.saveOwnGroups(
+          activeSession.login,
+          listOf(
+            OwnGroup(
+              id = 42,
+              name = "ПИ-251",
+              instituteId = 5,
+              instituteName = "ИЦ",
+              studyYear = 2,
+              semesterId = 101,
+            ),
+          ),
+        )
+        store.saveProfile(
+          activeSession.login,
+          UserProfile(
+            role = AccountType.STUDENT,
+            name = "Действующий Студент",
+            userId = 71_001L,
+            study = ProfileStudySummary(
+              groupName = "ПИ-251",
+              groupListState = GroupListState.SINGLE,
+              rawGroupList = "ПИ-251",
+              specialtyCode = "09.03.03",
+            ),
+          ),
+        )
+      }
+
+      val activeStudies = withContext(store.accountContext) {
+        store.readProfileStudies(activeSession.login)
+      }
+      assertEquals(1, activeStudies.size)
+      assertEquals(2, activeStudies.single().course)
+      assertEquals(42, activeStudies.single().serverGroupId)
+
+      // Switching from active student to former student clears previous account data cleanly.
+      store.clearAccount()
+      val formerSession = Session(
+        login = "former-student-restart",
+        access = "access-former",
+        refresh = "refresh-former",
+        teacherName = null,
+        password = "password-former",
+        accountType = null,
+        userId = 71_002L,
+      )
+      val formerProfile = UserProfile(
+        role = null,
+        name = "Синтетический Бывший Студент",
+        userId = 71_002L,
+        study = ProfileStudySummary(
+          groupName = null,
+          groupListState = GroupListState.ABSENT,
+          specialtyCode = "09.03.03",
+        ),
+      )
+      store.saveSession(formerSession)
+      withContext(store.accountContext) {
+        store.saveProfile(formerSession.login, formerProfile)
+      }
+
+      // Simulate process restart with a fresh LocalData instance.
+      val restarted = LocalData(context)
+      val restoredSession = restarted.readSession()
+      assertNotNull(restoredSession)
+      assertEquals("former-student-restart", restoredSession?.login)
+      assertNull(restoredSession?.role)
+      assertEquals(71_002L, restoredSession?.userId)
+
+      val restoredProfile = withContext(restarted.accountContext) {
+        restarted.readProfile("former-student-restart")
+      }
+      assertEquals(formerProfile, restoredProfile)
+      val restoredStudies = withContext(restarted.accountContext) {
+        restarted.readProfileStudies("former-student-restart")
+      }
+      assertTrue(restoredStudies.isEmpty())
+      val leakedPrevious = runCatching {
+        withContext(restarted.accountContext) { restarted.readProfile(activeSession.login) }
+      }.exceptionOrNull()
+      assertTrue(leakedPrevious is AuthStorageUnavailable)
+    }
+
   private fun createTinyPng(): ByteArray {
     val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
     val output = ByteArrayOutputStream()

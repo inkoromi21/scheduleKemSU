@@ -24,9 +24,11 @@ import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.FailedOperation
+import ru.schedulekemsu.app.NetworkFailureKind
 import ru.schedulekemsu.app.NetworkOperation
 import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
+import ru.schedulekemsu.app.PersonalScheduleAvailability
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleNavigationRequest
 import ru.schedulekemsu.app.ScheduleSynchronization
@@ -440,7 +442,7 @@ internal class OwnScheduleViewModel(
       context.received += result.received
       context.unavailable += result.unavailable
       completed = result.completed
-      publishPersonalSyncCompletion(context)
+      publishPersonalSyncCompletion(context, result.personalAvailability)
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (error: Exception) {
@@ -525,7 +527,13 @@ internal class OwnScheduleViewModel(
         return@update it
       }
       val status = it.withAccount(latestOwner)
-        .copy(sync = it.sync.copy(preparing = false, error = null))
+        .copy(
+          sync = it.sync.copy(
+            preparing = false,
+            error = null,
+            availability = PersonalScheduleAvailability.AVAILABLE,
+          ),
+        )
       if (screenStarted && it.visibleSchedule != null) {
         status
       } else {
@@ -542,8 +550,14 @@ internal class OwnScheduleViewModel(
     }
   }
 
-  private fun publishPersonalSyncCompletion(context: PersonalSyncContext) {
+  private fun publishPersonalSyncCompletion(
+    context: PersonalSyncContext,
+    personalAvailability: PersonalScheduleAvailability,
+  ) {
     val finalCache = cacheFor(context.syncAccount())
+    val confirmedUnavailable =
+      personalAvailability == PersonalScheduleAvailability.NO_PERSONAL_SCHEDULE ||
+        personalAvailability == PersonalScheduleAvailability.EMPTY_SCHEDULE
     screen.update {
       val latestOwner = context.syncAccount()
       if (!it.hasSession ||
@@ -553,18 +567,46 @@ internal class OwnScheduleViewModel(
         (!it.hasSameAccount(latestOwner) && !it.resolvesStudent(latestOwner))
       ) {
         it
+      } else if (confirmedUnavailable && context.received.isEmpty()) {
+        it.withAccount(latestOwner).copy(
+          sync = it.sync.copy(
+            preparing = false,
+            error = null,
+            availability = personalAvailability,
+          ),
+        )
       } else if (it.sync.preparing && context.unavailable.isEmpty()) {
-        it.copy(sync = it.sync.copy(error = "ЭИОС пока не вернула личное расписание."))
+        it.copy(
+          sync = it.sync.copy(
+            preparing = false,
+            error = "ЭИОС пока не вернула личное расписание.",
+            availability = PersonalScheduleAvailability.TEMPORARILY_UNAVAILABLE,
+          ),
+        )
       } else {
         val snapshot = finalCache?.takeIf { candidate ->
           candidate.owner?.matchesScheduleAccount(latestOwner) == true
         } ?: cacheFor(latestOwner)
         if (snapshot == null) {
-          it
+          it.copy(sync = it.sync.copy(preparing = false))
         } else {
-          it.afterSynchronization(snapshot.schedules, screenStarted, latestOwner)
+          it.afterSynchronization(snapshot.schedules, screenStarted, latestOwner).let { updated ->
+            updated.copy(
+              sync = updated.sync.copy(
+                preparing = false,
+                availability = if (context.received.isNotEmpty()) {
+                  PersonalScheduleAvailability.AVAILABLE
+                } else {
+                  updated.sync.availability
+                },
+              ),
+            )
+          }
         }
       }
+    }
+    if (context.stillCurrent() && !authRepository.authorization.value.phase.waitsForUser) {
+      scheduleOperations.markPersonalScheduleSettled(context.syncAccount())
     }
   }
 
@@ -586,13 +628,21 @@ internal class OwnScheduleViewModel(
     if (failure.recovery != null) {
       return true
     }
+    val availability = if (failure.category == NetworkFailureKind.FORBIDDEN) {
+      PersonalScheduleAvailability.ACCESS_RESTRICTED
+    } else {
+      PersonalScheduleAvailability.TEMPORARILY_UNAVAILABLE
+    }
     if (key != null &&
       key !in context.received &&
       (context.userRequested || key !in context.unavailable)
     ) {
       markRefreshFailed(key, context.syncAccount(), failure.message)
     }
-    initialScheduleFailed(failure.message, context.syncAccount())
+    initialScheduleFailed(failure.message, context.syncAccount(), availability)
+    if (!authRepository.authorization.value.phase.waitsForUser) {
+      scheduleOperations.markPersonalScheduleSettled(context.syncAccount())
+    }
     return false
   }
 
@@ -762,7 +812,12 @@ internal class OwnScheduleViewModel(
     canWrite = { !screen.value.logoutPending && !screen.value.cacheClearing },
   )
 
-  private fun initialScheduleFailed(message: String?, account: AccountIdentity? = null) {
+  private fun initialScheduleFailed(
+    message: String?,
+    account: AccountIdentity? = null,
+    availability: PersonalScheduleAvailability =
+      PersonalScheduleAvailability.TEMPORARILY_UNAVAILABLE,
+  ) {
     screen.update {
       val needsInitialError = it.sync.preparing ||
         (it.personalSchedules.isEmpty() && it.refreshableSchedule == null)
@@ -772,7 +827,13 @@ internal class OwnScheduleViewModel(
             account.matchesScheduleAccount(authRepository.currentAccount())
           )
       if (needsInitialError && matchesAccount) {
-        it.copy(sync = it.sync.copy(error = message ?: "Не удалось загрузить личное расписание."))
+        it.copy(
+          sync = it.sync.copy(
+            preparing = false,
+            error = message ?: "Не удалось загрузить личное расписание.",
+            availability = availability,
+          ),
+        )
       } else {
         it
       }

@@ -37,7 +37,10 @@ import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.extractPositiveUserId
 import ru.schedulekemsu.app.flag
+import ru.schedulekemsu.app.hasProfileStudyFields
+import ru.schedulekemsu.app.mergeProfileStudySummary
 import ru.schedulekemsu.app.objects
 import ru.schedulekemsu.app.text
 
@@ -78,9 +81,20 @@ internal class ProfileRepository(
 
   fun onSessionChanged(event: SessionChangeEvent) {
     when (event) {
-      SessionChangeEvent.STUDENT_ROLE_RESOLVED -> discardCachedProfile()
+      SessionChangeEvent.STUDENT_ROLE_RESOLVED -> refineCachedStudentRole()
       SessionChangeEvent.SESSION_REPLACED -> clearMemoryCache()
       SessionChangeEvent.LOGGED_OUT -> clearMemoryCache()
+    }
+  }
+
+  private fun refineCachedStudentRole() {
+    stateFlow.update { current ->
+      val profile = current.profile ?: return@update current
+      if (profile.role == null) {
+        current.copy(profile = profile.copy(role = AccountType.STUDENT))
+      } else {
+        current
+      }
     }
   }
 
@@ -102,16 +116,20 @@ internal class ProfileRepository(
     ) {
       return null
     }
-    return snapshot.profile?.takeIf { cached -> cached.role == account.role }
+    return snapshot.profile
+      ?.takeIf { cached -> cached.matchesAccount(account.role, account.userId) }
+      ?.let { cached -> alignProfileWithAccount(cached, account) }
   }
 
   suspend fun restoreLocalProfile(account: AccountIdentity): UserProfile? {
     val startEpoch = cacheEpoch
-    if (!authorizedClient.isSameAccount(account)) {
+    if (!authorizedClient.isSameScheduleAccount(account)) {
       return null
     }
-    val restored = local?.readProfile(account.login)?.takeIf { item -> item.role == account.role }
-    if (!authorizedClient.isSameAccount(account) || cacheEpoch !== startEpoch) {
+    val restored = local?.readProfile(account.login)
+      ?.takeIf { item -> item.matchesAccount(account.role, account.userId) }
+      ?.let { item -> alignProfileWithAccount(item, account) }
+    if (!authorizedClient.isSameScheduleAccount(account) || cacheEpoch !== startEpoch) {
       return null
     }
     updateProfileState(account, startEpoch) { current ->
@@ -130,7 +148,9 @@ internal class ProfileRepository(
     if (!isOperationCurrent(account, stillCurrent)) {
       return null
     }
-    val stored = local?.readProfile(account.login)?.takeIf { item -> item.role == account.role }
+    val stored = local?.readProfile(account.login)
+      ?.takeIf { item -> item.matchesAccount(account.role, account.userId) }
+      ?.let { item -> alignProfileWithAccount(item, account) }
     if (!isOperationCurrent(account, stillCurrent)) {
       return null
     }
@@ -177,15 +197,16 @@ internal class ProfileRepository(
     stillCurrent: () -> Boolean,
   ) {
     val account = authorizedClient.currentAccount() ?: throw EiosSessionUnavailable()
-    if (profile.role != account.role ||
+    if (!profile.matchesAccount(account.role, account.userId) ||
       !isOperationCurrent(account, stillCurrent) ||
       cacheEpoch !== startEpoch
     ) {
       throw EiosSessionUnavailable()
     }
+    val aligned = alignProfileWithAccount(profile, account)
     if (local != null && storageContext != null) {
       local.withCapturedGeneration(storageContext) {
-        local.saveProfile(account.login, profile)
+        local.saveProfile(account.login, aligned)
       }
     }
     if (!isOperationCurrent(account, stillCurrent) || cacheEpoch !== startEpoch) {
@@ -195,7 +216,7 @@ internal class ProfileRepository(
       current.copy(
         sessionGeneration = account.sessionGeneration,
         login = account.login,
-        profile = profile,
+        profile = aligned,
       )
     }
   }
@@ -329,8 +350,9 @@ internal class ProfileRepository(
     )
     val resultFromLocal = if (previous == null) profileCache(stillCurrent) else null
     val initial = (previous ?: resultFromLocal?.profile)
-      ?.takeIf { item -> item.role == account.role }
-      ?: UserProfile(role = account.role)
+      ?.takeIf { item -> item.matchesAccount(account.role, account.userId) }
+      ?.let { item -> alignProfileWithAccount(item, account) }
+      ?: UserProfile(role = account.role, userId = account.userId)
     val tracker = ProfileLoadTracker(initial)
 
     runProfilePart(context, tracker, ProfileRequest.IDENTITY) {
@@ -369,6 +391,16 @@ internal class ProfileRepository(
     }
     val identity = response["userInfo"] as? JsonObject ?: response
     val name = extractProfileName(response)
+    val parsedStudy = if (browser || hasProfileStudyFields(identity)) {
+      mergeProfileStudySummary(tracker.profile.study, identity)
+    } else {
+      tracker.profile.study
+    }
+    val currentAccount = authorizedClient.currentAccount()
+    val resolvedRole = currentAccount?.role ?: tracker.profile.role
+    val resolvedUserId = currentAccount?.userId
+      ?: extractPositiveUserId(identity)
+      ?: tracker.profile.userId
     ProfileDiagnostics.log(
       "identity",
       "name_present=${name.isNotEmpty()} role_field_present=${identity.containsKey("userType")}",
@@ -380,8 +412,10 @@ internal class ProfileRepository(
       context,
       tracker,
       tracker.profile.copy(
-        role = authorizedClient.currentAccount()?.role,
+        role = resolvedRole,
         name = name.ifEmpty { tracker.profile.name.orEmpty() }.ifBlank { null },
+        userId = resolvedUserId,
+        study = parsedStudy,
       ),
     )
   }
@@ -390,11 +424,14 @@ internal class ProfileRepository(
     context: ProfileLoadContext,
     tracker: ProfileLoadTracker,
   ) {
+    val activeAccount = authorizedClient.currentAccount()
+      ?.takeIf { candidate -> context.account.matchesScheduleAccount(candidate) }
+      ?: context.account
     when (tracker.profile.role) {
       AccountType.STUDENT -> runProfilePart(context, tracker, ProfileRequest.OWN_GROUPS) {
         ensureEpochAndAccount(context)
         studyRepository.loadProfileGroups(
-          account = context.account,
+          account = activeAccount,
           refresh = context.refreshOwnGroups,
           browser = browser,
           stillCurrent = { cacheEpoch === context.startEpoch && context.stillCurrent() },
@@ -411,7 +448,7 @@ internal class ProfileRepository(
       }
 
       null -> {
-        tracker.incomplete = true
+        // UNKNOWN role is a valid state when EIOS omits userType; do not fail the profile load.
         ProfileDiagnostics.log("profile", "role_unresolved")
       }
     }
@@ -561,7 +598,7 @@ internal class ProfileRepository(
       return handleMissingPhotoUrl(currentProfile, photoInfo, publish)
     }
     val activeAccount = authorizedClient.currentAccount()
-      ?.takeIf { candidate -> candidate.matchesAccount(account) }
+      ?.takeIf { candidate -> account.matchesScheduleAccount(candidate) }
       ?: throw EiosSessionUnavailable()
     if (authorization.value.phase != EiosAuthPhase.READY) {
       throw EiosSessionUnavailable()
@@ -605,7 +642,7 @@ internal class ProfileRepository(
     photoInfo: PhotoFieldInfo,
     publish: suspend (UserProfile) -> Unit,
   ): Boolean {
-    if (currentProfile.role == AccountType.STUDENT) {
+    if (currentProfile.role == AccountType.STUDENT || currentProfile.role == null) {
       if ((photoInfo.field == JsonNull || photoInfo.rawUrl != null) &&
         currentProfile.photo != null
       ) {
@@ -663,7 +700,21 @@ internal class ProfileRepository(
   }
 
   private fun isOperationCurrent(account: AccountIdentity, stillCurrent: () -> Boolean): Boolean =
-    stillCurrent() && authorizedClient.isSameAccount(account)
+    stillCurrent() && authorizedClient.isSameScheduleAccount(account)
+
+  private fun alignProfileWithAccount(profile: UserProfile, account: AccountIdentity): UserProfile {
+    val resolvedRole = if (profile.role == null && account.role == AccountType.STUDENT) {
+      AccountType.STUDENT
+    } else {
+      profile.role
+    }
+    val resolvedUserId = profile.userId ?: account.userId
+    return if (resolvedRole == profile.role && resolvedUserId == profile.userId) {
+      profile
+    } else {
+      profile.copy(role = resolvedRole, userId = resolvedUserId)
+    }
+  }
 
   private fun updateProfileState(
     account: AccountIdentity,
@@ -671,7 +722,7 @@ internal class ProfileRepository(
     transform: (ProfileState) -> ProfileState,
   ) {
     stateFlow.update { current ->
-      if (!authorizedClient.isSameAccount(account) || cacheEpoch !== startEpoch) {
+      if (!authorizedClient.isSameScheduleAccount(account) || cacheEpoch !== startEpoch) {
         current
       } else {
         transform(current)

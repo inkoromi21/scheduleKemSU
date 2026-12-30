@@ -19,6 +19,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -34,6 +35,7 @@ import ru.schedulekemsu.app.EiosError
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.EiosSessionUnavailable
 import ru.schedulekemsu.app.FakeNetworkClock
+import ru.schedulekemsu.app.GroupListState
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.Response
@@ -50,6 +52,7 @@ import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.study.StudyRepository
+import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.reply
 
 internal class ProfileRepositoryTest : EiosApiTestSupport() {
@@ -752,6 +755,396 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     assertEquals(savedTables, merged)
   }
 
+  @Test
+  fun browserAuthConfirmsStudentRoleAndUserIdBeforeScheduleAndTwoFactorPreservesIdentity() =
+    runBlocking {
+      val paths = CopyOnWriteArrayList<String>()
+      val api = testApi(browser = true) { request ->
+        paths += request.url.encodedPath
+        when (request.url.encodedPath) {
+          EiosApi.WEB_AUTH + "auth" -> request.reply(
+            200,
+            BROWSER_AUTH_STUDENT_CONFIRMED,
+            setCookies = browserCookies("browser-access-1", "browser-refresh-1"),
+          )
+
+          EiosApi.WEB_PROFILE -> request.reply(200, BROWSER_AREA_CONFIRMED_NO_USERTYPE)
+
+          "/api/security/users/photo" ->
+            request.reply(200, """{"success":true,"photoPath":null}""")
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val bundle = createBundle(api, browser = true, signInInitialSession = false)
+
+      val signedIn = checkNotNull(bundle.authRepository.login("student-confirmed", "secret-pass"))
+      assertEquals(AccountType.STUDENT, signedIn.role)
+      assertEquals(77_001L, signedIn.userId)
+      assertEquals(AccountType.STUDENT, bundle.authRepository.currentAccount()?.role)
+      assertEquals(77_001L, bundle.authRepository.currentAccount()?.userId)
+      assertEquals(1, paths.count { it == EiosApi.WEB_PROFILE })
+
+      val profile = bundle.profileRepository.profile(
+        previous = null,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        onPart = {},
+      )
+      assertEquals(AccountType.STUDENT, profile.role)
+      assertEquals(77_001L, profile.userId)
+      assertEquals("Иванов Иван Иванович", profile.name)
+      assertEquals("ПИ-251", profile.study?.groupName)
+      assertEquals(GroupListState.SINGLE, profile.study?.groupListState)
+      assertEquals("09.03.03", profile.study?.specialtyCode)
+      assertEquals(1, paths.count { it == EiosApi.WEB_PROFILE })
+
+      val twoFactorApi = testApi(browser = true) { request ->
+        when (request.url.encodedPath) {
+          EiosApi.WEB_AUTH + "auth" -> request.reply(
+            200,
+            """{"twoFactorAuthEnabled":true}""",
+          )
+
+          EiosApi.WEB_AUTH + "auth-by-code" -> request.reply(
+            200,
+            BROWSER_AUTH_2FA_STUDENT_CONFIRMED,
+            setCookies = browserCookies("browser-access-2fa", "browser-refresh-2fa"),
+          )
+
+          EiosApi.WEB_PROFILE -> request.reply(200, BROWSER_AREA_CONFIRMED_NO_USERTYPE)
+
+          else -> error("Unexpected 2FA path: ${request.url.encodedPath}")
+        }
+      }
+      val twoFactorBundle = createBundle(twoFactorApi, browser = true, signInInitialSession = false)
+      assertNull(twoFactorBundle.authRepository.login("student-2fa", "secret-pass"))
+      val confirmed = twoFactorBundle.authRepository.confirm(
+        "student-2fa",
+        "123456",
+        "secret-pass",
+      )
+      assertEquals(AccountType.STUDENT, confirmed.role)
+      assertEquals(77_002L, confirmed.userId)
+      assertEquals(77_002L, twoFactorBundle.authRepository.currentAccount()?.userId)
+    }
+
+  @Test
+  fun unknownUserTypeAndPartialProfileCompleteCleanlyWithoutRepeatedRoleProbes() = runBlocking {
+    val profileCalls = AtomicInteger()
+    val api = testApi(browser = true) { request ->
+      when (request.url.encodedPath) {
+        EiosApi.WEB_AUTH + "auth" -> request.reply(
+          200,
+          BROWSER_AUTH_UNKNOWN_ROLE,
+          setCookies = browserCookies("unknown-access", "unknown-refresh"),
+        )
+
+        EiosApi.WEB_PROFILE -> {
+          profileCalls.incrementAndGet()
+          request.reply(200, BROWSER_AREA_NO_STUDY)
+        }
+
+        "/api/security/users/photo" ->
+          request.reply(200, """{"success":true,"photoPath":null}""")
+
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api, browser = true, signInInitialSession = false)
+
+    val signedIn = checkNotNull(bundle.authRepository.login("unknown-role-user", "secret-pass"))
+    assertNull(signedIn.role)
+    assertEquals(77_003L, signedIn.userId)
+    assertEquals(1, profileCalls.get())
+
+    bundle.authRepository.restoreSession()
+    bundle.authRepository.restoreSession()
+    assertEquals(1, profileCalls.get())
+
+    val loaded = bundle.profileRepository.profile(
+      previous = null,
+      refreshOwnGroups = false,
+      onPartFinished = {},
+      onPart = {},
+    )
+    assertNull(loaded.role)
+    assertEquals(77_003L, loaded.userId)
+    assertEquals("Соколов Алексей Петрович", loaded.name)
+    assertNull(loaded.study)
+    assertEquals(1, profileCalls.get())
+    assertEquals(loaded, bundle.profileRepository.cachedProfile())
+  }
+
+  @Test
+  fun studySummaryDistinguishesMissingKeysNullReplacementAmbiguityAndTransientError() =
+    runBlocking {
+      val mode = AtomicInteger(0)
+      val api = testApi(browser = true) { request ->
+        when (request.url.encodedPath) {
+          EiosApi.WEB_PROFILE -> when (mode.get()) {
+            0 -> request.reply(200, BROWSER_AREA_AMBIGUOUS_STRING)
+            1 -> request.reply(200, BROWSER_AREA_AMBIGUOUS_ARRAY)
+            2 -> request.reply(200, BROWSER_AREA_CONFIRMED_NO_USERTYPE)
+            3 -> request.reply(200, BROWSER_AREA_NO_STUDY)
+            4 -> request.reply(200, BROWSER_AREA_OMITTED_STUDY_KEYS)
+            5 -> request.reply(200, BROWSER_AREA_REPLACED_GROUP)
+            else -> request.reply(503, """{"message":"temporary unavailable"}""")
+          }
+
+          "/api/security/users/photo" ->
+            request.reply(200, """{"success":true,"photoPath":null}""")
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val bundle = createBundle(api, browser = true)
+
+      val ambiguousString = bundle.profileRepository.profile(
+        previous = null,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        forceRefresh = true,
+        onPart = {},
+      )
+      assertNull(ambiguousString.study?.groupName)
+      assertEquals(GroupListState.AMBIGUOUS, ambiguousString.study?.groupListState)
+
+      mode.set(1)
+      val ambiguousArray = bundle.profileRepository.profile(
+        previous = ambiguousString,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        forceRefresh = true,
+        onPart = {},
+      )
+      assertNull(ambiguousArray.study?.groupName)
+      assertEquals(GroupListState.AMBIGUOUS, ambiguousArray.study?.groupListState)
+
+      mode.set(2)
+      val activeStudy = bundle.profileRepository.profile(
+        previous = ambiguousArray,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        forceRefresh = true,
+        onPart = {},
+      )
+      assertEquals("ПИ-251", activeStudy.study?.groupName)
+      assertEquals("ПИ-251", activeStudy.study?.displayableGroupName)
+      assertFalse(activeStudy.study?.groupUnconfirmedInLatestResponse == true)
+      assertEquals(GroupListState.SINGLE, activeStudy.study?.groupListState)
+      assertEquals("09.03.03", activeStudy.study?.specialtyCode)
+
+      // Explicit null keys keep stored data intact while hiding stale group from confirmed UI.
+      mode.set(3)
+      val nullStudyReply = bundle.profileRepository.profile(
+        previous = activeStudy,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        forceRefresh = true,
+        onPart = {},
+      )
+      assertEquals("ПИ-251", nullStudyReply.study?.groupName)
+      assertTrue(nullStudyReply.study?.groupUnconfirmedInLatestResponse == true)
+      assertNull(nullStudyReply.study?.displayableGroupName)
+      assertEquals("09.03.03", nullStudyReply.study?.specialtyCode)
+
+      // Missing optional JSON keys also never wipe local data or show stale group as confirmed.
+      mode.set(4)
+      val omittedKeysReply = bundle.profileRepository.profile(
+        previous = activeStudy,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        forceRefresh = true,
+        onPart = {},
+      )
+      assertEquals("ПИ-251", omittedKeysReply.study?.groupName)
+      assertTrue(omittedKeysReply.study?.groupUnconfirmedInLatestResponse == true)
+      assertNull(omittedKeysReply.study?.displayableGroupName)
+
+      // Confirmed non-empty replacement updates the stored and displayed group.
+      mode.set(5)
+      val replacedGroup = bundle.profileRepository.profile(
+        previous = omittedKeysReply,
+        refreshOwnGroups = false,
+        onPartFinished = {},
+        forceRefresh = true,
+        onPart = {},
+      )
+      assertEquals("ПИ-252", replacedGroup.study?.groupName)
+      assertEquals("ПИ-252", replacedGroup.study?.displayableGroupName)
+      assertFalse(replacedGroup.study?.groupUnconfirmedInLatestResponse == true)
+
+      // Transient network failure keeps the valid cached profile completely untouched.
+      mode.set(6)
+      val failure = runCatching {
+        bundle.profileRepository.profile(
+          previous = replacedGroup,
+          refreshOwnGroups = false,
+          onPartFinished = {},
+          forceRefresh = true,
+          onPart = {},
+        )
+      }.exceptionOrNull()
+      assertNotNull(failure)
+      assertEquals("ПИ-252", bundle.profileRepository.cachedProfile()?.study?.displayableGroupName)
+      assertFalse(
+        bundle.profileRepository.cachedProfile()?.study?.groupUnconfirmedInLatestResponse == true,
+      )
+    }
+
+  @Test
+  fun accountIdentityOptionalUserIdEnforcesGenerationRefinementAndMismatchRejection() =
+    runBlocking {
+      val gen1Unknown = AccountIdentity(
+        login = "student-id",
+        role = null,
+        sessionGeneration = 1L,
+        userId = null,
+      )
+      val gen1Confirmed = AccountIdentity(
+        login = "student-id",
+        role = AccountType.STUDENT,
+        sessionGeneration = 1L,
+        userId = 77_001L,
+      )
+      val gen1Mismatch = AccountIdentity(
+        login = "student-id",
+        role = AccountType.STUDENT,
+        sessionGeneration = 1L,
+        userId = 77_002L,
+      )
+      val gen2SameUser = AccountIdentity(
+        login = "student-id",
+        role = AccountType.STUDENT,
+        sessionGeneration = 2L,
+        userId = 77_001L,
+      )
+
+      // Optional userId never weakens sessionGeneration and rejects mismatched confirmed IDs.
+      assertTrue(gen1Unknown.matchesScheduleAccount(gen1Confirmed))
+      assertFalse(gen1Confirmed.matchesAccount(gen1Mismatch))
+      assertFalse(gen1Confirmed.matchesScheduleAccount(gen1Mismatch))
+      assertFalse(gen1Confirmed.matchesAccount(gen2SameUser))
+      assertFalse(gen1Confirmed.matchesScheduleAccount(gen2SameUser))
+      assertFalse(gen1Unknown.matchesScheduleAccount(gen2SameUser))
+
+      // Confirmed Session.userId cannot be overwritten mid-session by a different ID.
+      val sessionWithId = testSession("student-id", "access-1").copyWithUserId(77_001L)
+      val untouched = sessionWithId.withProfile(
+        Json.decodeFromString("""{"id":88888,"userType":"обучающийся"}"""),
+      )
+      assertEquals(77_001L, untouched.userId)
+
+      // ProfileRepository accepts legacy null userId caches and rejects confirmed userId mismatch.
+      val api = testApi { error("No network expected") }
+      val bundle = createBundle(api, signInInitialSession = false)
+      bundle.authRepository.session = sessionWithId
+      val legacyCache = UserProfile(role = AccountType.STUDENT, name = "Старый Кэш", userId = null)
+      bundle.profileRepository.saveProfile(legacyCache)
+      assertEquals(77_001L, bundle.profileRepository.cachedProfile()?.userId)
+
+      val mismatchedProfile = UserProfile(
+        role = AccountType.STUDENT,
+        name = "Чужой Профиль",
+        userId = 99_999L,
+      )
+      val rejected = runCatching {
+        bundle.profileRepository.saveProfile(mismatchedProfile)
+      }.exceptionOrNull()
+      assertTrue(rejected is EiosSessionUnavailable)
+      assertEquals("Старый Кэш", bundle.profileRepository.cachedProfile()?.name)
+    }
+
+  @Test
+  fun roleRefinementPreservesCacheAndInFlightLoadWhileAccountSwitchesIsolateLateReplies() =
+    runBlocking {
+      val started = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val api = testApi(browser = true) { request ->
+        when (request.url.encodedPath) {
+          EiosApi.WEB_PROFILE -> {
+            started.complete(Unit)
+            release.await()
+            request.reply(200, BROWSER_AREA_CONFIRMED_NO_USERTYPE)
+          }
+
+          "/api/security/users/photo" ->
+            request.reply(200, """{"success":true,"photoPath":null}""")
+
+          else -> error("Unexpected path: ${request.url.encodedPath}")
+        }
+      }
+      val bundle = createBundle(api, browser = true, signInInitialSession = false)
+      val unresolvedSession = Session(
+        login = "student-refine",
+        access = "access-refine",
+        refresh = "refresh-refine",
+        teacherName = null,
+        password = "secret",
+        accountType = null,
+        cookies = browserCookies("access-refine", "refresh-refine"),
+        userId = 77_004L,
+      )
+      bundle.authRepository.session = unresolvedSession
+      bundle.profileRepository.saveProfile(
+        UserProfile(role = null, name = "Кэш До Уточнения", userId = 77_004L),
+      )
+
+      val inFlight = async(start = CoroutineStart.UNDISPATCHED) {
+        bundle.profileRepository.profile(
+          previous = bundle.profileRepository.cachedProfile(),
+          refreshOwnGroups = false,
+          onPartFinished = {},
+          forceRefresh = true,
+          onPart = {},
+        )
+      }
+      withTimeout(5_000L) { started.await() }
+
+      // Refining null -> STUDENT in the same sessionGeneration preserves cache and in-flight load.
+      val unresolvedAccount = checkNotNull(bundle.authRepository.currentAccount())
+      bundle.authorizedClient.recognizeStudentIfUnresolved(unresolvedAccount)
+      assertEquals(AccountType.STUDENT, bundle.profileRepository.cachedProfile()?.role)
+      assertEquals("Кэш До Уточнения", bundle.profileRepository.cachedProfile()?.name)
+
+      release.complete(Unit)
+      val loaded = inFlight.await()
+      assertEquals(AccountType.STUDENT, loaded.role)
+      assertEquals("Иванов Иван Иванович", loaded.name)
+      assertEquals("ПИ-251", loaded.study?.groupName)
+
+      // Active student -> former student B clears cache; B -> B re-login isolates sessionGeneration.
+      bundle.authRepository.session = Session(
+        login = "former-student-b",
+        access = "access-b",
+        refresh = "refresh-b",
+        teacherName = null,
+        password = "secret-b",
+        accountType = null,
+        cookies = browserCookies("access-b", "refresh-b"),
+        userId = 77_005L,
+      )
+      assertNull(bundle.profileRepository.cachedProfile())
+
+      bundle.profileRepository.saveProfile(
+        UserProfile(role = null, name = "Бывший Студент B", userId = 77_005L),
+      )
+      val prevGen = bundle.authRepository.currentAccount()?.sessionGeneration
+      bundle.authRepository.session = Session(
+        login = "former-student-b",
+        access = "access-b-2",
+        refresh = "refresh-b-2",
+        teacherName = null,
+        password = "secret-b",
+        accountType = null,
+        cookies = browserCookies("access-b-2", "refresh-b-2"),
+        userId = 77_005L,
+      )
+      assertNotEquals(prevGen, bundle.authRepository.currentAccount()?.sessionGeneration)
+      assertNull(bundle.profileRepository.cachedProfile())
+    }
+
   private data class TestBundle(
     val authRepository: AuthRepository,
     val authorizedClient: SessionAuthorizedClient,
@@ -890,6 +1283,18 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     cookies = if (browser) browserCookies(access, "refresh-$access") else emptyList(),
   )
 
+  private fun Session.copyWithUserId(id: Long): Session = Session(
+    login = login,
+    access = access,
+    refresh = refresh,
+    teacherName = teacherName,
+    password = password,
+    accountType = accountType,
+    cookies = cookies,
+    passwordRejected = passwordRejected,
+    userId = id,
+  )
+
   private companion object {
     const val FIXED_NOW_MILLIS = 1_796_363_400_000L
     val VALID_PNG_BYTES = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
@@ -902,6 +1307,39 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     const val BROWSER_STUDENT_AREA =
       """{"userInfo":{"userType":"обучающийся","lastName":"Иванов",""" +
         """"firstName":"Иван","middleName":"Иванович"}}"""
+    const val BROWSER_AUTH_STUDENT_CONFIRMED =
+      """{"success":true,"accessToken":"browser-access-1","refreshToken":"browser-refresh-1",""" +
+        """"userInfo":{"id":77001,"login":"student-confirmed","userType":"обучающийся",""" +
+        """"firstName":"Иван","lastName":"Иванов","middleName":"Иванович","blocked":0}}"""
+    const val BROWSER_AUTH_2FA_STUDENT_CONFIRMED =
+      """{"success":true,"accessToken":"browser-access-2fa",""" +
+        """"refreshToken":"browser-refresh-2fa",""" +
+        """"userInfo":{"id":77002,"login":"student-2fa","userType":"обучающийся",""" +
+        """"firstName":"Иван","lastName":"Иванов","middleName":"Иванович"}}"""
+    const val BROWSER_AUTH_UNKNOWN_ROLE =
+      """{"success":true,"accessToken":"unknown-access","refreshToken":"unknown-refresh",""" +
+        """"userInfo":{"id":77003,"login":"unknown-role-user","userType":"аспирант",""" +
+        """"firstName":"Алексей","lastName":"Соколов","middleName":"Петрович"}}"""
+    const val BROWSER_AREA_CONFIRMED_NO_USERTYPE =
+      """{"success":true,"userInfo":{"LAST_NAME":"Иванов","FIRST_NAME":"Иван",""" +
+        """"MIDDLE_NAME":"Иванович","SPEC_CODE":"09.03.03",""" +
+        """"GROUP_NAME":"ПИ-251","GROUP_NAME_LIST":"ПИ-251"}}"""
+    const val BROWSER_AREA_NO_STUDY =
+      """{"success":true,"userInfo":{"LAST_NAME":"Соколов","FIRST_NAME":"Алексей",""" +
+        """"MIDDLE_NAME":"Петрович","SPEC_CODE":null,"GROUP_NAME":null,"GROUP_NAME_LIST":null}}"""
+    const val BROWSER_AREA_OMITTED_STUDY_KEYS =
+      """{"success":true,"userInfo":{"LAST_NAME":"Иванов","FIRST_NAME":"Иван",""" +
+        """"MIDDLE_NAME":"Иванович"}}"""
+    const val BROWSER_AREA_REPLACED_GROUP =
+      """{"success":true,"userInfo":{"LAST_NAME":"Иванов","FIRST_NAME":"Иван",""" +
+        """"MIDDLE_NAME":"Иванович","SPEC_CODE":"09.03.03",""" +
+        """"GROUP_NAME":"ПИ-252","GROUP_NAME_LIST":"ПИ-252"}}"""
+    const val BROWSER_AREA_AMBIGUOUS_STRING =
+      """{"success":true,"userInfo":{"LAST_NAME":"Иванов","FIRST_NAME":"Иван",""" +
+        """"MIDDLE_NAME":"Иванович","GROUP_NAME":null,"GROUP_NAME_LIST":"ПИ-251, ПИ-252"}}"""
+    const val BROWSER_AREA_AMBIGUOUS_ARRAY =
+      """{"success":true,"userInfo":{"LAST_NAME":"Иванов","FIRST_NAME":"Иван",""" +
+        """"MIDDLE_NAME":"Иванович","GROUP_NAME":null,"GROUP_NAME_LIST":["ПИ-251","ПИ-252"]}}"""
     const val OWN_GROUPS_SEMESTER_1 =
       """{"success":true,"currentGroupList":[{"groupId":42,"groupName":"ПИ-251",""" +
         """"facultyId":5,"facultyName":"ИЦ","studyYear":2,"semesterId":101}]}"""

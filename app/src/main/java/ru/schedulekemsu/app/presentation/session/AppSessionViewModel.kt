@@ -83,6 +83,23 @@ internal class AppSessionViewModel(
         }
       }
     }
+    viewModelScope.launch {
+      scheduleOperations.settledPersonalSchedule.collect { settled ->
+        shell.update { state ->
+          val account = state.account
+          if (state.preparingSchedule &&
+            account != null &&
+            account.matchesCurrent() &&
+            settled == account.sessionGeneration &&
+            !authRepository.authorization.value.phase.waitsForUser
+          ) {
+            state.copy(preparingSchedule = false)
+          } else {
+            state
+          }
+        }
+      }
+    }
   }
 
   private fun LocalScheduleCache.hasPersonalSchedule(account: AccountIdentity): Boolean =
@@ -185,7 +202,9 @@ internal class AppSessionViewModel(
   private fun publish(account: AccountIdentity, login: Boolean) {
     if (!account.matchesCurrent() || shell.value.logoutPending) return
     val cache = cacheStore.localCache.value
-    val ready = cache.hasPersonalSchedule(account)
+    val settled = scheduleOperations.settledPersonalSchedule.value == account.sessionGeneration &&
+      !authRepository.authorization.value.phase.waitsForUser
+    val ready = cache.hasPersonalSchedule(account) || settled
     shell.update {
       if (it.logoutPending) {
         it

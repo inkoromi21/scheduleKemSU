@@ -28,12 +28,16 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.domain.model.AppThemeMode
+import ru.schedulekemsu.app.presentation.profile.ProfileUiState
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.profile.SubgroupViewModel
 import ru.schedulekemsu.app.ui.design.ScheduleAppTheme
@@ -187,6 +191,157 @@ internal class ProfileScreenAndroidTest {
     }
   }
 
+  @Test
+  fun formerStudentWithoutActiveGroupOrRoleDisplaysConfirmedFieldsWithoutInfiniteSkeleton() {
+    val container = createMockContainer(browser = true) { path ->
+      when (path) {
+        EiosApi.WEB_PROFILE -> 200 to BROWSER_FORMER_STUDENT_AREA
+        "/api/security/users/photo" -> 200 to """{"success":true,"photoPath":null}"""
+        else -> 404 to "{}"
+      }
+    }
+    val store = ViewModelStore()
+    try {
+      container.authRepository.session = Session(
+        login = "former-student-ui",
+        access = "access-former-ui",
+        refresh = "refresh-former-ui",
+        teacherName = null,
+        accountType = null,
+        cookies = listOf(
+          "accessToken=access-former-ui; Path=/; Secure; HttpOnly",
+          "refreshToken=refresh-former-ui; Path=/; Secure; HttpOnly",
+        ),
+        userId = 99_001L,
+      )
+      val viewModel = ViewModelProvider(store, container.profileViewModelFactory)[
+        ProfileViewModel::class.java,
+      ]
+      val choices = ViewModelProvider(store, container.subgroupViewModelFactory)[
+        SubgroupViewModel::class.java,
+      ]
+      viewModel.onProfileScreenVisible(true)
+
+      compose.setContent {
+        val state by viewModel.uiState.collectAsStateWithLifecycle()
+        ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
+          ProfileContent(
+            state = state,
+            onRetry = viewModel::retryProfile,
+            subgroups = {
+              val selection by choices.uiState.collectAsStateWithLifecycle()
+              ProfileSubgroupSettings(selection, false, false) { group, id ->
+                choices.selectSubgroup(checkNotNull(selection.account), group, id)
+              }
+            },
+          )
+        }
+      }
+
+      compose.waitUntil(timeoutMillis = 5_000L) {
+        !viewModel.uiState.value.profileLoading &&
+          viewModel.uiState.value.profile?.name == "Соколов Алексей Петрович"
+      }
+      assertFalse(viewModel.uiState.value.profileLoading)
+      assertTrue(viewModel.uiState.value.profileMessage == null)
+      compose.onNodeWithText("Соколов Алексей Петрович").assertIsDisplayed()
+      compose.onNodeWithText("Код специальности").assertIsDisplayed()
+      compose.onNodeWithText("09.03.03").assertIsDisplayed()
+      compose.onNodeWithText("Студент").assertDoesNotExist()
+      compose.onNodeWithText("Преподаватель").assertDoesNotExist()
+      compose.onNodeWithText("Институт").assertDoesNotExist()
+      compose.onNodeWithText("Курс").assertDoesNotExist()
+    } finally {
+      store.clear()
+      runBlocking { container.close() }
+    }
+  }
+
+  @Test
+  fun confirmedCourseAndSpecialtyCodeRenderWhenAvailable() {
+    val state = ProfileUiState(
+      account = AccountIdentity(
+        login = "student-course-ui",
+        role = AccountType.STUDENT,
+        teacherName = null,
+        sessionGeneration = 1L,
+        userId = 99_002L,
+      ),
+      profile = UserProfile(
+        role = AccountType.STUDENT,
+        name = "Петров Пётр Петрович",
+        userId = 99_002L,
+      ),
+      profileStudies = listOf(
+        ProfileStudy(
+          group = "ПИ-251",
+          institute = "ИЦ",
+          course = 2,
+          specialtyCode = "09.03.03",
+          serverGroupId = GROUP_ID,
+        ),
+      ),
+    )
+
+    compose.setContent {
+      ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
+        ProfileContent(
+          state = state,
+          onRetry = {},
+          subgroups = {},
+        )
+      }
+    }
+
+    compose.onNodeWithText("Петров Пётр Петрович").assertIsDisplayed()
+    compose.onNodeWithText("ПИ-251").assertIsDisplayed()
+    compose.onNodeWithText("ИЦ").assertIsDisplayed()
+    compose.onNodeWithText("Курс").assertIsDisplayed()
+    compose.onNodeWithText("2").assertIsDisplayed()
+    compose.onNodeWithText("Код специальности").assertIsDisplayed()
+    compose.onNodeWithText("09.03.03").assertIsDisplayed()
+  }
+
+  @Test
+  fun unconfirmedStoredGroupIsNotDisplayedAsCurrentWhileSpecialtyRemainsVisible() {
+    val state = ProfileUiState(
+      account = AccountIdentity(
+        login = "student-unconfirmed-group",
+        role = AccountType.STUDENT,
+        teacherName = null,
+        sessionGeneration = 1L,
+        userId = 99_003L,
+      ),
+      profile = UserProfile(
+        role = AccountType.STUDENT,
+        name = "Смирнов Дмитрий Олегович",
+        userId = 99_003L,
+        study = ProfileStudySummary(
+          groupName = "ПИ-251",
+          specialtyCode = "09.03.03",
+          groupListState = GroupListState.ABSENT,
+          groupUnconfirmedInLatestResponse = true,
+        ),
+      ),
+    )
+
+    compose.setContent {
+      ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
+        ProfileContent(
+          state = state,
+          onRetry = {},
+          subgroups = {},
+        )
+      }
+    }
+
+    compose.onNodeWithText("Смирнов Дмитрий Олегович").assertIsDisplayed()
+    compose.onNodeWithText("Код специальности").assertIsDisplayed()
+    compose.onNodeWithText("09.03.03").assertIsDisplayed()
+    compose.onNodeWithText("ПИ-251").assertDoesNotExist()
+    compose.onNodeWithText("Учебная группа").assertDoesNotExist()
+  }
+
   private fun personalGroupWithSubgroups(anchorMonday: Int): TimeTable {
     val snapshot = ScheduleSnapshot(
       id = GROUP_ID,
@@ -218,6 +373,7 @@ internal class ProfileScreenAndroidTest {
 
   private fun createMockContainer(
     clock: NetworkClock = SystemNetworkClock,
+    browser: Boolean = false,
     responder: (String) -> Pair<Int, String>,
   ): AppContainer {
     val policy = NetworkPolicy()
@@ -242,7 +398,7 @@ internal class ProfileScreenAndroidTest {
       client = client,
       photoLog = {},
       coordinator = network,
-      browser = false,
+      browser = browser,
       isOffline = { false },
     )
     return AppContainer(
@@ -278,5 +434,9 @@ internal class ProfileScreenAndroidTest {
     const val OWN_GROUPS =
       """{"success":true,"currentGroupList":[{"groupId":42,"groupName":"ПИ-251",""" +
         """"facultyId":5,"facultyName":"ИЦ","studyYear":2,"semesterId":101}]}"""
+    const val BROWSER_FORMER_STUDENT_AREA =
+      """{"success":true,"userInfo":{"LAST_NAME":"Соколов","FIRST_NAME":"Алексей",""" +
+        """"MIDDLE_NAME":"Петрович","SPEC_CODE":"09.03.03","GROUP_NAME":null,""" +
+        """"GROUP_NAME_LIST":null}}"""
   }
 }

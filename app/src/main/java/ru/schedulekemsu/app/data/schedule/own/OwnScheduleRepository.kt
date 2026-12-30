@@ -15,6 +15,7 @@ import ru.schedulekemsu.app.NetworkOperation
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
+import ru.schedulekemsu.app.PersonalScheduleAvailability
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleSynchronization
 import ru.schedulekemsu.app.SystemNetworkClock
@@ -23,6 +24,7 @@ import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.data.schedule.load.PersonalScheduleUnavailable
 import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.study.StudyRepository
@@ -50,7 +52,17 @@ internal class OwnScheduleRepository(
     }
   }.distinctUntilChanged()
 
+  private data class ObservedScheduleAbsence(
+    val epoch: Any,
+    val sessionGeneration: Long,
+    val availability: PersonalScheduleAvailability,
+    val observedAt: Long,
+  )
+
   private val freshness = CacheFreshness(policy)
+
+  @Volatile
+  private var observedAbsence: ObservedScheduleAbsence? = null
 
   private val supportsPerWeekDownload: Boolean
     get() = requestGate.supportsPerWeekDownload
@@ -67,7 +79,25 @@ internal class OwnScheduleRepository(
   fun shouldRefreshPersonalSchedule(
     cached: List<TimeTable> = cacheStore.localCache.value.schedules,
     force: Boolean = false,
-  ): Boolean = force || !isPersonalScheduleFresh(cached)
+  ): Boolean {
+    if (force) {
+      return true
+    }
+    if (cached.any { table -> table.snapshot.personal }) {
+      return !isPersonalScheduleFresh(cached)
+    }
+    return currentFreshAbsence() == null
+  }
+
+  private fun currentFreshAbsence(): PersonalScheduleAvailability? {
+    val absence = observedAbsence ?: return null
+    val current = cacheStore.capture()
+    val generation = current.account?.sessionGeneration ?: return null
+    val stillFresh = freshness.personalSchedule(absence.observedAt, clock.epochMillis())
+    return absence.availability.takeIf {
+      stillFresh && absence.epoch === current.epoch && absence.sessionGeneration == generation
+    }
+  }
 
   /** A failed local read leaves the current snapshot visible. Cancellation propagates. */
   suspend fun refreshCachedPersonalSchedules(login: String, canPublish: () -> Boolean) {
@@ -106,7 +136,8 @@ internal class OwnScheduleRepository(
     if (!previous.matchesScheduleAccount(current) || !cacheStore.isScheduleCurrent(start)) {
       return@withBatch emptyList()
     }
-    // Legacy sessions may have valid tokens but no saved profile or password.
+    // Legacy mobile-API fallback only: authenticated student currentGroupList when userType is
+    // unavailable. Browser/web schedules never infer account role from shedule responses.
     val account = if (groups.isNotEmpty()) {
       authorizedClient.recognizeStudentIfUnresolved(current)
     } else {
@@ -118,6 +149,16 @@ internal class OwnScheduleRepository(
       emptyList()
     }
     val own = resolveOwnChoices(account, groups, teachers)
+    if (own.isEmpty() && account.role != AccountType.TEACHER) {
+      observedAbsence = ObservedScheduleAbsence(
+        epoch = start.epoch,
+        sessionGeneration = account.sessionGeneration,
+        availability = PersonalScheduleAvailability.NO_PERSONAL_SCHEDULE,
+        observedAt = clock.epochMillis(),
+      )
+    } else if (own.isNotEmpty()) {
+      observedAbsence = null
+    }
     val browsed = selected?.takeIf { choice ->
       account.role == AccountType.STUDENT &&
         (choice.kind == ScheduleKind.GROUP || choice.kind == ScheduleKind.TEACHER)
@@ -184,7 +225,41 @@ internal class OwnScheduleRepository(
     val choicesToDownload = known
       .filter { table -> supportsPerWeekDownload && table.choice.key in received }
       .map(TimeTable::choice)
-    for (choice in choicesToDownload) {
+    known = downloadMissingSemesters(
+      choices = choicesToDownload,
+      initialKnown = known,
+      ownsSemester = ::ownsSemester,
+      persist = persist,
+      unavailable = unavailable,
+      onSemester = onSemester,
+    )
+    val completed = ownsSemester()
+    val personal = known.filter { table ->
+      table.snapshot.personal && table.choice.key in received
+    }
+    val availability = when {
+      received.isNotEmpty() -> PersonalScheduleAvailability.AVAILABLE
+      else -> currentFreshAbsence() ?: PersonalScheduleAvailability.UNKNOWN
+    }
+    return ScheduleSynchronization(
+      received = received,
+      unavailable = unavailable,
+      personal = personal,
+      completed = completed,
+      personalAvailability = availability,
+    )
+  }
+
+  private suspend fun downloadMissingSemesters(
+    choices: List<Choice>,
+    initialKnown: List<TimeTable>,
+    ownsSemester: () -> Boolean,
+    persist: suspend (List<TimeTable>, () -> Boolean) -> List<TimeTable>,
+    unavailable: MutableSet<Pair<ScheduleKind, Int>>,
+    onSemester: suspend (Choice) -> Unit,
+  ): List<TimeTable> {
+    var known = initialKnown
+    for (choice in choices) {
       if (!ownsSemester()) {
         break
       }
@@ -195,14 +270,14 @@ internal class OwnScheduleRepository(
         semesterSynchronizer.loadMissingSemester(
           choice = choice,
           cached = cachedTable,
-          stillCurrent = ::ownsSemester,
+          stillCurrent = ownsSemester,
           onPartialFailure = { tables, allowed -> persist(tables, allowed) },
         )
       }
       if (!ownsSemester()) {
         break
       }
-      val saved = persist(semester.tables, ::ownsSemester)
+      val saved = persist(semester.tables, ownsSemester)
       if (!ownsSemester()) {
         break
       }
@@ -212,15 +287,7 @@ internal class OwnScheduleRepository(
       }
       onSemester(choice)
     }
-    val completed = ownsSemester()
-    return ScheduleSynchronization(
-      received = received,
-      unavailable = unavailable,
-      personal = known.filter { table ->
-        table.snapshot.personal && table.choice.key in received
-      },
-      completed = completed,
-    )
+    return known
   }
 
   private suspend fun refreshSingleWeekSchedule(
@@ -232,13 +299,23 @@ internal class OwnScheduleRepository(
       return emptyList()
     }
     val previous = start.account ?: return emptyList()
-    val table = tableLoader.loadOwnBrowserTable(previous)
+    val table = try {
+      tableLoader.loadOwnBrowserTable(previous)
+    } catch (missing: PersonalScheduleUnavailable) {
+      if (shouldContinue() && authorizedClient.isSameScheduleAccount(previous)) {
+        observedAbsence = ObservedScheduleAbsence(
+          epoch = start.epoch,
+          sessionGeneration = previous.sessionGeneration,
+          availability = missing.availability,
+          observedAt = clock.epochMillis(),
+        )
+      }
+      return emptyList()
+    }
     if (!shouldContinue() || !authorizedClient.isSameAccount(previous)) {
       return emptyList()
     }
-    if (previous.role == null) {
-      authorizedClient.recognizeStudentIfUnresolved(previous)
-    }
+    observedAbsence = null
     if (!cacheStore.rememberPersonalKeys(start, listOf(table.choice))) {
       return emptyList()
     }

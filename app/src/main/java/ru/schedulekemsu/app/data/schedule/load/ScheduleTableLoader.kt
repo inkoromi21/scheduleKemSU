@@ -1,5 +1,7 @@
 package ru.schedulekemsu.app.data.schedule.load
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import ru.schedulekemsu.app.AccountType
@@ -9,6 +11,7 @@ import ru.schedulekemsu.app.EiosInvalidResponse
 import ru.schedulekemsu.app.EiosSessionUnavailable
 import ru.schedulekemsu.app.NetworkClock
 import ru.schedulekemsu.app.ObservedAcademicWeek
+import ru.schedulekemsu.app.PersonalScheduleAvailability
 import ru.schedulekemsu.app.ScheduleCalendarData
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.SystemNetworkClock
@@ -20,9 +23,14 @@ import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.ScheduleResponse
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.flag
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.requiredText
+
+/** Signals that EIOS returned a valid non-error response without an active personal schedule. */
+internal class PersonalScheduleUnavailable(val availability: PersonalScheduleAvailability) :
+  EiosError("Личное расписание недоступно.")
 
 /**
  * Loads one table through the graph's gate. The caller owns batching, retries across weeks
@@ -177,6 +185,11 @@ internal class ScheduleTableLoader(
     ensureOwner(account)
     val today = kemerovoDay(clock.epochMillis())
     val response = fetchSingleWeekResponse(expected, personal)
+    if (personal) {
+      detectUnavailablePersonalSchedule(response.body)?.let { availability ->
+        throw PersonalScheduleUnavailable(availability)
+      }
+    }
     val name = if (personal) {
       response.body.requiredText("groupName").trim()
     } else {
@@ -188,8 +201,11 @@ internal class ScheduleTableLoader(
     val group = studyRepository.readCachedGroups(account).singleOrNull { own ->
       own.name.trim() == name
     }
-    // The envelope provides a name only. Negative keys stay in the account cache, never in URLs.
-    val targetId = group?.id ?: expected?.id ?: (name.hashCode() or Int.MIN_VALUE)
+    // The browser schedule response provides no server groupId or semesterId.
+    // A negative local cache key stays strictly local (never sent in URLs or external routes).
+    val targetId = group?.id?.takeIf { id -> id > 0 }
+      ?: expected?.id
+      ?: (name.hashCode() or Int.MIN_VALUE)
     val week = calendarRepository.singleWeekCalendarAnchor(today, account)
     if (!authorizedClient.isSameAccount(account) || today != kemerovoDay(clock.epochMillis())) {
       throw EiosSessionUnavailable()
@@ -267,6 +283,38 @@ internal class ScheduleTableLoader(
         "days=${table.days.size} lessons=$lessonCount weekKnown=${week != null}",
     )
     return table
+  }
+
+  private fun detectUnavailablePersonalSchedule(body: JsonObject): PersonalScheduleAvailability? {
+    if (body.flag("success") != true) {
+      return null
+    }
+    // Incomplete or malformed payloads (missing keys or non-array table) must fail as
+    // TEMPORARILY_UNAVAILABLE rather than being treated as an absence of personal schedule.
+    val tableArray = body["table"] as? JsonArray ?: return null
+    if ("groupName" !in body) {
+      return null
+    }
+    val rawGroup = body["groupName"]
+    val explicitlyEmptyGroup = rawGroup is JsonNull ||
+      (rawGroup is JsonPrimitive && rawGroup.isString && rawGroup.content.isBlank())
+    if (explicitlyEmptyGroup) {
+      return if (tableArray.isEmpty()) {
+        PersonalScheduleAvailability.NO_PERSONAL_SCHEDULE
+      } else {
+        null
+      }
+    }
+    val hasValidGroup = rawGroup is JsonPrimitive &&
+      rawGroup.isString &&
+      rawGroup.content.isNotBlank()
+    if (!hasValidGroup) {
+      return null
+    }
+    val emptyMatrix = tableArray.isEmpty() ||
+      (body["weekDayList"] as? JsonArray)?.isEmpty() == true ||
+      (body["coupleList"] as? JsonArray)?.isEmpty() == true
+    return if (emptyMatrix) PersonalScheduleAvailability.EMPTY_SCHEDULE else null
   }
 
   private companion object {

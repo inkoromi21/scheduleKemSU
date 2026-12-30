@@ -6,6 +6,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,7 @@ import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ObservedAcademicWeek
+import ru.schedulekemsu.app.PersonalScheduleAvailability
 import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleSnapshot
@@ -69,6 +71,8 @@ import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleAdmission
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleWork
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.BROWSER_EMPTY_CONFIRMED_SCHEDULE
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.BROWSER_NO_ACTIVE_STUDY_SCHEDULE
 import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.CURRENT_DAY_INFO
 import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.FIXED_NOW_MILLIS
 import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.GROUP_CHOICE
@@ -1084,11 +1088,289 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
       }
     }
 
+  @Test
+  fun formerStudentWithoutActiveGroupSettlesWithoutRetryLoopOrFakeRole() = runBlocking {
+    val scheduleCalls = AtomicInteger()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(browser = true, coordinator = testCoordinator(clock)) { req ->
+      when (req.url.encodedPath) {
+        EiosApi.OWN_SCHEDULE -> {
+          scheduleCalls.incrementAndGet()
+          req.reply(200, BROWSER_NO_ACTIVE_STUDY_SCHEDULE)
+        }
+
+        else -> req.reply(503, "{}")
+      }
+    }
+    val formerStudent = Session(
+      login = "former-student-browser",
+      access = "access-former",
+      refresh = "refresh-former",
+      teacherName = null,
+      accountType = AccountType.STUDENT,
+      cookies = browserCookies("access-former", "refresh-former"),
+      userId = 91_001L,
+    )
+    val container = createContainer(
+      api = api,
+      clock = clock,
+      readStoredSession = { formerStudent },
+    )
+    val store = ViewModelStore()
+    try {
+      val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+        AppSessionViewModel::class.java,
+      ]
+      val viewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
+      ]
+      withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
+
+      viewModel.onScreenStarted()
+      val settled = viewModel.awaitSchedule { state ->
+        !state.personalSyncActive &&
+          !state.sync.preparing &&
+          state.sync.availability == PersonalScheduleAvailability.NO_PERSONAL_SCHEDULE
+      }
+      assertNull(settled.visibleSchedule)
+      assertNull(settled.sync.error)
+      assertFalse(settled.personalSyncActive)
+      val appSettled = withTimeout(5_000L) {
+        shell.appState.first { app -> !app.preparingSchedule }
+      }
+      assertTrue(appSettled.hasSession)
+      assertEquals(AccountType.STUDENT, container.authRepository.currentAccount()?.role)
+      assertEquals(1, scheduleCalls.get())
+
+      // Immediate screen re-entry must not trigger an infinite re-sync loop.
+      viewModel.onScreenStopped()
+      viewModel.onScreenStarted()
+      assertEquals(1, scheduleCalls.get())
+
+      // Once scheduleSyncInterval elapses, automatic sync is NOT blocked indefinitely.
+      clock.advanceBy(2.hours)
+      viewModel.onScreenStopped()
+      viewModel.onScreenStarted()
+      viewModel.awaitSchedule { state ->
+        !state.personalSyncActive && scheduleCalls.get() == 2
+      }
+      assertEquals(2, scheduleCalls.get())
+
+      // Explicit manual retry still triggers a fresh check immediately.
+      viewModel.retryInitialSchedule()
+      viewModel.awaitSchedule { state ->
+        !state.personalSyncActive && scheduleCalls.get() == 3
+      }
+      assertEquals(3, scheduleCalls.get())
+
+      // Unknown role without group stays UNKNOWN (never promoted to STUDENT or TEACHER).
+      container.authRepository.session = Session(
+        login = "former-student-unknown",
+        access = "access-unknown",
+        refresh = "refresh-unknown",
+        teacherName = null,
+        accountType = null,
+        cookies = browserCookies("access-unknown", "refresh-unknown"),
+        userId = 91_002L,
+      )
+      viewModel.awaitSchedule { state ->
+        state.account?.login == "former-student-unknown" &&
+          !state.sync.preparing &&
+          state.sync.availability == PersonalScheduleAvailability.NO_PERSONAL_SCHEDULE
+      }
+      assertNull(container.authRepository.currentAccount()?.role)
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
+  @Test
+  fun incompleteScheduleDoesNotSuppressSyncAndBrowserScheduleDoesNotInferStudentRole() =
+    runBlocking {
+      val mode = AtomicInteger(0)
+      val calls = AtomicInteger()
+      val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+      val api = testApi(browser = true, coordinator = testCoordinator(clock)) { req ->
+        when (req.url.encodedPath) {
+          EiosApi.OWN_SCHEDULE -> {
+            calls.incrementAndGet()
+            when (mode.get()) {
+              0 -> req.reply(200, """{"success":true}""")
+              else -> req.reply(200, ScheduleFixtures.BROWSER_MATRIX_BODY)
+            }
+          }
+
+          "/api/schedule/integration/currentDayInfo" -> req.reply(200, CURRENT_DAY_INFO)
+
+          else -> req.reply(503, "{}")
+        }
+      }
+      val container = createContainer(
+        api = api,
+        clock = clock,
+        readStoredSession = {
+          Session(
+            login = "unknown-role-browser",
+            access = "access-u",
+            refresh = "refresh-u",
+            teacherName = null,
+            accountType = null,
+            cookies = browserCookies("access-u", "refresh-u"),
+          )
+        },
+      )
+      val store = ViewModelStore()
+      try {
+        val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+          AppSessionViewModel::class.java,
+        ]
+        val viewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+          OwnScheduleViewModel::class.java,
+        ]
+        withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
+
+        // Incomplete payload (missing groupName/table) is TEMPORARILY_UNAVAILABLE, not absence.
+        viewModel.onScreenStarted()
+        val incomplete = viewModel.awaitSchedule { state ->
+          !state.personalSyncActive &&
+            !state.sync.preparing &&
+            state.sync.availability == PersonalScheduleAvailability.TEMPORARILY_UNAVAILABLE
+        }
+        assertNotNull(incomplete.sync.error)
+        withTimeout(5_000L) { shell.appState.first { app -> !app.preparingSchedule } }
+        assertTrue(container.ownScheduleRepository.shouldRefreshPersonalSchedule())
+
+        // Subsequent full browser shedule loads cleanly WITHOUT heuristically inferring STUDENT.
+        mode.set(1)
+        clock.advanceBy(2.minutes)
+        viewModel.onScreenStopped()
+        viewModel.onScreenStarted()
+        val loaded = viewModel.awaitSchedule { state ->
+          !state.personalSyncActive && state.visibleSchedule != null
+        }
+        assertEquals("ПИ-251", loaded.visibleSchedule?.choice?.name)
+        assertNull(container.authRepository.currentAccount()?.role)
+        assertTrue(calls.get() >= 2)
+      } finally {
+        store.clear()
+        container.close()
+      }
+    }
+
+  @Test
+  fun emptyConfirmedScheduleAndMobileEmptyGroupsSettleCleanlyAndKeepRecoverySecure() = runBlocking {
+    val calls = AtomicInteger()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(browser = true, coordinator = testCoordinator(clock)) { req ->
+      when (req.url.encodedPath) {
+        EiosApi.OWN_SCHEDULE -> {
+          calls.incrementAndGet()
+          req.reply(200, BROWSER_EMPTY_CONFIRMED_SCHEDULE)
+        }
+
+        else -> req.reply(503, "{}")
+      }
+    }
+    val container = createContainer(
+      api = api,
+      clock = clock,
+      readStoredSession = {
+        Session(
+          login = "student-empty-schedule",
+          access = "access-empty",
+          refresh = "refresh-empty",
+          teacherName = null,
+          accountType = AccountType.STUDENT,
+          cookies = browserCookies("access-empty", "refresh-empty"),
+        )
+      },
+    )
+    val store = ViewModelStore()
+    try {
+      val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+        AppSessionViewModel::class.java,
+      ]
+      val viewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
+      ]
+      withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
+
+      viewModel.onScreenStarted()
+      val emptyState = viewModel.awaitSchedule { state ->
+        !state.sync.preparing &&
+          state.sync.availability == PersonalScheduleAvailability.EMPTY_SCHEDULE
+      }
+      assertNull(emptyState.visibleSchedule)
+      assertNull(emptyState.sync.error)
+      withTimeout(5_000L) { shell.appState.first { app -> !app.preparingSchedule } }
+      assertEquals(1, calls.get())
+    } finally {
+      store.clear()
+      container.close()
+    }
+
+    // Mobile mode empty currentGroupList settles as NO_ACTIVE_STUDY without recognizing STUDENT.
+    val mobileCalls = AtomicInteger()
+    val mobileApi = testApi(browser = false, coordinator = testCoordinator(clock)) { req ->
+      when (req.url.encodedPath) {
+        EiosSessionManager.PROFILE ->
+          req.reply(200, """{"lastName":"Соколов","firstName":"Алексей"}""")
+
+        "/api/schedule/integration/currentGroupList" -> {
+          mobileCalls.incrementAndGet()
+          req.reply(200, """{"success":true,"currentGroupList":[]}""")
+        }
+
+        else -> req.reply(503, "{}")
+      }
+    }
+    val mobileContainer = createContainer(
+      api = mobileApi,
+      clock = clock,
+      readStoredSession = {
+        Session(
+          login = "mobile-former",
+          access = "access-m",
+          refresh = "refresh-m",
+          teacherName = null,
+          accountType = null,
+        )
+      },
+    )
+    val mobileStore = ViewModelStore()
+    try {
+      val shell = ViewModelProvider(mobileStore, mobileContainer.appSessionViewModelFactory)[
+        AppSessionViewModel::class.java,
+      ]
+      val viewModel = ViewModelProvider(mobileStore, mobileContainer.ownScheduleViewModelFactory)[
+        OwnScheduleViewModel::class.java,
+      ]
+      withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
+      viewModel.onScreenStarted()
+      viewModel.awaitSchedule { state ->
+        !state.sync.preparing &&
+          state.sync.availability == PersonalScheduleAvailability.NO_PERSONAL_SCHEDULE
+      }
+      withTimeout(5_000L) { shell.appState.first { app -> !app.preparingSchedule } }
+      assertNull(mobileContainer.authRepository.currentAccount()?.role)
+      assertEquals(1, mobileCalls.get())
+    } finally {
+      mobileStore.clear()
+      mobileContainer.close()
+    }
+  }
+
   private suspend fun OwnScheduleViewModel.awaitSchedule(
     predicate: (ScheduleDisplay) -> Boolean,
   ): ScheduleDisplay = withTimeout(5_000L) {
     uiState.map { it.schedule }.first(predicate)
   }
+
+  private fun browserCookies(access: String, refresh: String): List<String> = listOf(
+    "accessToken=$access; Path=/; Secure; HttpOnly",
+    "refreshToken=$refresh; Path=/; Secure; HttpOnly",
+  )
 
   private class MutableNetworkStatusProvider(initial: ScheduleConnection) : NetworkStatusProvider {
     private val state = MutableStateFlow(initial)
@@ -1183,6 +1465,12 @@ internal object ScheduleFixtures {
       """"Table":{"weekDay1":{"coupleAll1":[{"DiscName":"Математика","AuditoryName":"105"}],""" +
       """"coupleOdd1":[],"coupleEven1":[]}}}}"""
   const val EMPTY_CELL = """{"coupleAll":[],"coupleOdd":[],"coupleEven":[]}"""
+  const val BROWSER_NO_ACTIVE_STUDY_SCHEDULE =
+    """{"success":true,"groupName":null,"weekDayList":[],"coupleList":[],""" +
+      """"weekTypeList":[],"table":[]}"""
+  const val BROWSER_EMPTY_CONFIRMED_SCHEDULE =
+    """{"success":true,"groupName":"ПИ-251","weekDayList":[],"coupleList":[],""" +
+      """"weekTypeList":[],"table":[]}"""
   const val BROWSER_MATRIX_BODY =
     """{"success":true,"groupName":"ПИ-251","weekTypeList":[],""" +
       """"weekDayList":[{"DayNum":1,"DayName":"Понедельник"},""" +

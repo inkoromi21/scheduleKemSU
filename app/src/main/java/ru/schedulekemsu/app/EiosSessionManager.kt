@@ -76,38 +76,143 @@ internal class Session(
     val password: String? = null,
     val accountType: AccountType? = null,
     val cookies: List<String> = emptyList(),
-    val passwordRejected: Boolean = false
+  val passwordRejected: Boolean = false,
+  val userId: Long? = null,
 ) {
     // Older sessions stored the name only for employee accounts.
     val role get() = accountType ?: teacherName?.let { AccountType.TEACHER }
 
-    fun withTokens(access: String?, refresh: String?) =
-        Session(login, access, refresh, teacherName, password, accountType, cookies, passwordRejected)
+  fun withTokens(access: String?, refresh: String?) = Session(
+    login = login,
+    access = access,
+    refresh = refresh,
+    teacherName = teacherName,
+    password = password,
+    accountType = accountType,
+    cookies = cookies,
+    passwordRejected = passwordRejected,
+    userId = userId,
+  )
 
-    fun asStudent() = Session(login, access, refresh, null, password, AccountType.STUDENT, cookies, passwordRejected)
+  fun asStudent() = Session(
+    login = login,
+    access = access,
+    refresh = refresh,
+    teacherName = null,
+    password = password,
+    accountType = AccountType.STUDENT,
+    cookies = cookies,
+    passwordRejected = passwordRejected,
+    userId = userId,
+  )
 
-    fun withCookies(saved: List<String>) =
-        if (saved == cookies) this else Session(login, access, refresh, teacherName, password, accountType, saved, passwordRejected)
+  fun withCookies(saved: List<String>) = if (saved == cookies) {
+    this
+  } else {
+    Session(
+      login = login,
+      access = access,
+      refresh = refresh,
+      teacherName = teacherName,
+      password = password,
+      accountType = accountType,
+      cookies = saved,
+      passwordRejected = passwordRejected,
+      userId = userId,
+    )
+  }
 
-    fun withPasswordRejected() =
-        Session(login, access, refresh, teacherName, password, accountType, cookies, passwordRejected = true)
+  fun withPasswordRejected() = Session(
+    login = login,
+    access = access,
+    refresh = refresh,
+    teacherName = teacherName,
+    password = password,
+    accountType = accountType,
+    cookies = cookies,
+    passwordRejected = true,
+    userId = userId,
+  )
 
-    fun withRecoveredProfile(previous: Session): Session =
-        if (role != null) this else Session(login, access, refresh, previous.teacherName, password, previous.accountType, cookies)
-
-    fun withProfile(profile: JsonObject?): Session {
-        profile ?: return this
-        val type = when (profile.text("userType")?.trim()?.lowercase()) {
-            "обучающийся" -> AccountType.STUDENT
-            "сотрудник" -> AccountType.TEACHER
-            else -> return this
-        }
-        val name = if (type == AccountType.TEACHER) {
-            listOfNotNull(profile.text("lastName"), profile.text("firstName"), profile.text("middleName"))
-                .map(String::trim).filter(String::isNotEmpty).joinToString(" ").ifEmpty { teacherName }
-        } else null
-        return Session(login, access, refresh, name, password, type, cookies, passwordRejected)
+  fun withRecoveredProfile(previous: Session): Session {
+    val mergedUserId = userId ?: previous.userId
+    return if (role != null) {
+      if (mergedUserId == userId) {
+        this
+      } else {
+        Session(
+          login = login,
+          access = access,
+          refresh = refresh,
+          teacherName = teacherName,
+          password = password,
+          accountType = accountType,
+          cookies = cookies,
+          passwordRejected = passwordRejected,
+          userId = mergedUserId,
+        )
+      }
+    } else {
+      Session(
+        login = login,
+        access = access,
+        refresh = refresh,
+        teacherName = previous.teacherName,
+        password = password,
+        accountType = previous.accountType,
+        cookies = cookies,
+        userId = mergedUserId,
+      )
     }
+  }
+
+  /**
+   * Applies confirmed identity fields (`userType`, `id`) from EIOS auth/profile payloads without
+   * overwriting an already confirmed role or server user ID with missing/unknown values.
+   *
+   * `"обучающийся"` is confirmed in `POST /api/security/auth/auth` (`I.4.6`);
+   * `"сотрудник"` is preserved from the legacy contract and remains unconfirmed on live EIOS.
+   */
+  fun withProfile(profile: JsonObject?): Session {
+    profile ?: return this
+    val parsedUserId = userId ?: extractPositiveUserId(profile)
+    val parsedType = when (profile.text("userType")?.trim()?.lowercase()) {
+      "обучающийся" -> AccountType.STUDENT
+      "сотрудник" -> AccountType.TEACHER
+      else -> null
+    }
+    val resolvedType = parsedType ?: accountType
+    val resolvedName = if (
+      resolvedType == AccountType.TEACHER && parsedType == AccountType.TEACHER
+    ) {
+      listOfNotNull(
+        profile.text("lastName"),
+        profile.text("firstName"),
+        profile.text("middleName"),
+      ).map(String::trim).filter(String::isNotEmpty).joinToString(" ").ifEmpty { teacherName }
+    } else if (parsedType == AccountType.STUDENT) {
+      null
+    } else {
+      teacherName
+    }
+    return if (
+      resolvedType == accountType && resolvedName == teacherName && parsedUserId == userId
+    ) {
+      this
+    } else {
+      Session(
+        login = login,
+        access = access,
+        refresh = refresh,
+        teacherName = resolvedName,
+        password = password,
+        accountType = resolvedType,
+        cookies = cookies,
+        passwordRejected = passwordRejected,
+        userId = parsedUserId,
+      )
+    }
+  }
 }
 
 internal class EiosSessionManager(
@@ -135,17 +240,25 @@ internal class EiosSessionManager(
     val body: JsonObject,
     val receivedAt: TimeMark,
   )
-  private class SignedInSession(val session: Session, val initialProfile: JsonObject?)
+  private class SignedInSession(
+    val session: Session,
+    val initialProfile: JsonObject?,
+    val profileProbed: Boolean = false,
+  )
 
     // A caller owns its wait, the account owns the refresh (including token persistence).
-  private class Account(val generation: Long) {
+  private class Account(val generation: Long, profileProbed: Boolean = false) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         var refresh: Deferred<Unit>? = null
         var failure: RefreshFailure? = null
+
+    @Volatile
+    var roleProbeCompleted: Boolean = profileProbed
     }
 
   @Synchronized
-  private fun nextAccount(): Account = Account(++nextGeneration)
+  private fun nextAccount(profileProbed: Boolean = false): Account =
+    Account(++nextGeneration, profileProbed)
 
     private class RefreshFailure(val error: Exception, val until: TimeMark)
 
@@ -167,6 +280,7 @@ internal class EiosSessionManager(
       role = session.role,
       teacherName = session.teacherName,
       sessionGeneration = account.generation,
+      userId = session.userId,
     )
     }
 
@@ -278,7 +392,7 @@ internal class EiosSessionManager(
                     replaceState(active, CodeChallenge(transport, clock.markNow() + 5.minutes), epoch)
                     null
                 } else {
-          val nextActive = Active(signedIn.session, transport, nextAccount())
+          val nextActive = Active(signedIn.session, transport, nextAccount(signedIn.profileProbed))
           val committed = persist(nextActive, epoch, clearChallenge = true)
           recordInitialProfile(committed.account, signedIn.initialProfile)
           committed.session
@@ -292,7 +406,7 @@ internal class EiosSessionManager(
         withCandidate(candidate) { transport ->
             val signedIn = confirmCode(transport, login, code, password)
             commitSubmission(epoch) {
-        val nextActive = Active(signedIn.session, transport, nextAccount())
+        val nextActive = Active(signedIn.session, transport, nextAccount(signedIn.profileProbed))
         val committed = persist(nextActive, epoch, clearChallenge = true)
         recordInitialProfile(committed.account, signedIn.initialProfile)
         committed.session
@@ -366,7 +480,8 @@ internal class EiosSessionManager(
 
     suspend fun restoreSession() = observeAuthorization {
         val restored = active ?: return@observeAuthorization
-        if (restored.session.role == null) {
+    // In browser mode userType comes from auth; in mobile mode probe profile at most once.
+    if (!api.browser && restored.session.role == null && !restored.account.roleProbeCompleted) {
             authorized(profilePath, emptyMap())
         } else {
             val operation = lock.withLock {
@@ -488,6 +603,9 @@ internal class EiosSessionManager(
         current.transport.denial?.let { throw EiosSessionUnavailable("ЭИОС отказала в доступе.", it) }
         if (current.recoveryRequired || current.recoveryChallenge != null) throw EiosRecoveryCodeRequired()
         if (current.transport === source.transport && !current.rejected && reply != null && reply.status in 200..299) {
+      if (profile) {
+        current.account.roleProbeCompleted = true
+      }
             val updated = current.session
                 .withProfile(if (profile) profileBody(reply) else null)
                 .withCookies(current.transport.snapshotCookies())
@@ -578,7 +696,11 @@ internal class EiosSessionManager(
                     publishAuthorization()
                 }
             }
-            if (resolveProfile && updated.session.role == null) {
+      if (!api.browser &&
+        resolveProfile &&
+        updated.session.role == null &&
+        !updated.account.roleProbeCompleted
+      ) {
                 val profile = readProfile(transport, checkNotNull(updated.session.access))
                 acceptReply(updated, profile, profile = true)
             }
@@ -622,6 +744,9 @@ internal class EiosSessionManager(
     signedIn: SignedInSession,
   ): Active {
     val updated = signedIn.session.withRecoveredProfile(current.session)
+    if (signedIn.profileProbed) {
+      current.account.roleProbeCompleted = true
+    }
     return persist(
       current.copy(
         session = updated,
@@ -757,12 +882,13 @@ internal class EiosSessionManager(
     val profileReply = readProfile(transport, access)
     val rawProfile = rawProfileBody(profileReply)
     val profile = profileBody(profileReply)
+    val profileProbed = profileReply != null && profileReply.status in 200..299
     transport.denial?.let { denial -> throw EiosError("ЭИОС отказала в доступе.", denial) }
     val session = Session(login, access, body.text("refreshToken"), null, password)
       .withProfile(body["userInfo"] as? JsonObject)
       .withProfile(profile)
       .withCookies(transport.snapshotCookies())
-    return SignedInSession(session, rawProfile)
+    return SignedInSession(session, rawProfile, profileProbed)
   }
 
     private suspend fun readProfile(

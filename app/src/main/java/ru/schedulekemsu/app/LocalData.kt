@@ -307,7 +307,12 @@ internal class LocalData(
             groups.map { group ->
                 val institute = group.instituteName?.trim()?.takeIf(String::isNotEmpty)
                     ?: optionalSharedRead("institute", null) { university.instituteName(group.id, group.instituteId) }
-                ProfileStudy(group = group.name, institute = institute)
+        ProfileStudy(
+          group = group.name,
+          institute = institute,
+          course = group.studyYear?.takeIf { it > 0 },
+          serverGroupId = group.id.takeIf { it > 0 },
+        )
             }
         }
     }

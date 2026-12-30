@@ -82,6 +82,8 @@ internal class ScheduleOperations(
 ) {
   private val access = MutableStateFlow<ScheduleAdmission>(ScheduleAdmission.Closed)
   val admission = access.asStateFlow()
+  private val settledGeneration = MutableStateFlow<Long?>(null)
+  val settledPersonalSchedule = settledGeneration.asStateFlow()
   private val requests = Channel<Unit>(Channel.CONFLATED)
   val recoveryRequests = requests.receiveAsFlow().filter {
     synchronized(registry) { pending?.let { allowed(it.destination.account) } == true }
@@ -94,7 +96,18 @@ internal class ScheduleOperations(
     if (access.value != ScheduleAdmission.SigningOut &&
       account.matchesScheduleAccount(currentAccount())
     ) {
+      val previous = (access.value as? ScheduleAdmission.Prepared)?.account?.sessionGeneration
+      if (previous != null && previous != account.sessionGeneration) {
+        settledGeneration.value = null
+      }
       access.value = ScheduleAdmission.Prepared(account, generation, synchronize)
+    }
+  }
+
+  /** Marks the initial personal sync attempt settled for this session generation. */
+  fun markPersonalScheduleSettled(account: AccountIdentity) = synchronized(registry) {
+    if (allowed(account)) {
+      settledGeneration.value = account.sessionGeneration
     }
   }
 
@@ -200,6 +213,7 @@ internal class ScheduleOperations(
     val removed = synchronized(registry) {
       if (revoke) {
         access.value = closed
+        settledGeneration.value = null
       }
       if (revoke || (discardPending && pending?.destination?.owner === owner)) {
         pending = null
