@@ -44,15 +44,8 @@ internal class LocalSessionRestorer(
   private val settingsRepository: SettingsRepository,
 ) {
   suspend fun restoreLocalData(): RestoredLocalData? {
-    val restoredSession = authRepository.restoreStoredSession() ?: return null
-    val account = authorizedClient.currentAccount() ?: return null
-    if (account.login != restoredSession.login ||
-      account.role != restoredSession.role ||
-      account.teacherName != restoredSession.teacherName ||
-      !authorizedClient.isSameAccount(account)
-    ) {
-      return null
-    }
+    val account = authRepository.restoreStoredSession() ?: return null
+    if (!authorizedClient.isSameAccount(account)) return null
     val start = cacheStore.capture()
     val restoredProfile = profileRepository.restoreLocalProfile(account)
     if (!authorizedClient.isSameAccount(account)) {

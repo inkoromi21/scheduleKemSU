@@ -174,7 +174,6 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
       access = EXPIRED_JWT,
       refresh = "valid-refresh",
       teacherName = null,
-      password = "saved-password",
       accountType = AccountType.STUDENT,
     )
     val beforeIdentity = checkNotNull(bundle.authRepository.account.value)
@@ -886,7 +885,6 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
       access = access,
       refresh = "refresh-$access",
       teacherName = null,
-      password = "secret-$login",
       accountType = AccountType.STUDENT,
       cookies = if (browser) {
         listOf(

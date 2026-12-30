@@ -74,7 +74,6 @@ internal class Session(
     val access: String?,
     val refresh: String?,
     val teacherName: String?,
-    val password: String? = null,
     val accountType: AccountType? = null,
     val cookies: List<String> = emptyList(),
   val passwordRejected: Boolean = false,
@@ -88,7 +87,6 @@ internal class Session(
     access = access,
     refresh = refresh,
     teacherName = teacherName,
-    password = password,
     accountType = accountType,
     cookies = cookies,
     passwordRejected = passwordRejected,
@@ -100,7 +98,6 @@ internal class Session(
     access = access,
     refresh = refresh,
     teacherName = null,
-    password = password,
     accountType = AccountType.STUDENT,
     cookies = cookies,
     passwordRejected = passwordRejected,
@@ -115,7 +112,6 @@ internal class Session(
       access = access,
       refresh = refresh,
       teacherName = teacherName,
-      password = password,
       accountType = accountType,
       cookies = saved,
       passwordRejected = passwordRejected,
@@ -128,7 +124,6 @@ internal class Session(
     access = access,
     refresh = refresh,
     teacherName = teacherName,
-    password = password,
     accountType = accountType,
     cookies = cookies,
     passwordRejected = true,
@@ -154,7 +149,6 @@ internal class Session(
           access = access,
           refresh = refresh,
           teacherName = teacherName,
-          password = password,
           accountType = accountType,
           cookies = cookies,
           passwordRejected = passwordRejected,
@@ -167,7 +161,6 @@ internal class Session(
         access = access,
         refresh = refresh,
         teacherName = previous.teacherName,
-        password = password,
         accountType = previous.accountType,
         cookies = cookies,
         userId = mergedUserId,
@@ -215,7 +208,6 @@ internal class Session(
         access = access,
         refresh = refresh,
         teacherName = resolvedName,
-        password = password,
         accountType = resolvedType,
         cookies = cookies,
         passwordRejected = passwordRejected,
@@ -245,10 +237,10 @@ internal class EiosSessionManager(
 
   private class CodeChallenge(
     val login: String,
-    val transport: EiosApi.SessionTransport,
+    var transport: EiosApi.SessionTransport?,
     val resendAvailableAt: TimeMark,
   )
-    private class RecoveryChallenge(val code: CodeChallenge, val password: String)
+  private class RecoveryChallenge(val code: CodeChallenge)
   private class InitialProfileSeed(
     val sessionGeneration: Long,
     val body: JsonObject,
@@ -382,6 +374,24 @@ internal class EiosSessionManager(
         releaseIfUnused(transport)
     }
 
+  /** A delayed disk read must not undo logout, even if both snapshots are signed out. */
+  suspend fun restoreIfUnchanged(
+    read: suspend () -> Session?,
+    beforePublish: () -> Unit,
+  ): AccountIdentity? {
+    val epoch = authEpoch
+    val restored = read() ?: return null
+    return lock.withLock {
+      currentCoroutineContext().ensureActive()
+      synchronized(this) {
+        if (epoch !== authEpoch || active != null || challenge != null) return@withLock null
+        beforePublish()
+        session = restored
+        currentAccount()
+      }
+    }
+  }
+
     // The caller restores local data before starting network operations.
     var session: Session?
         get() = active?.session
@@ -426,24 +436,21 @@ internal class EiosSessionManager(
    * [EiosAuthProblem.CHALLENGE_MISSING] when no matching challenge exists instead of creating an
    * empty transport.
    */
-  suspend fun confirm(
-    login: String,
-    code: String,
-    password: String,
-    beforePublish: () -> Unit = {},
-  ): Session = authOperation { epoch ->
-    val pending = lock.withLock { challenge }
-    if (pending == null || pending.login != login) {
-      throw EiosAuthFailure(EiosAuthProblem.CHALLENGE_MISSING)
-    }
-    withCandidate(pending.transport) { transport ->
-      val signedIn = confirmCode(transport, login, code, password)
-      commitSubmission(epoch) {
-        if (challenge !== pending) throw EiosAuthFailure(EiosAuthProblem.CHALLENGE_MISSING)
-        commitSignedInSession(signedIn, transport, epoch, beforePublish)
+  suspend fun confirm(login: String, code: String, beforePublish: () -> Unit = {}): Session =
+    authOperation { epoch ->
+      val pending = lock.withLock { challenge }
+      if (pending == null || pending.login != login) {
+        throw EiosAuthFailure(EiosAuthProblem.CHALLENGE_MISSING)
+      }
+      val transport = pending.transport ?: throw EiosAuthFailure(EiosAuthProblem.CODE_EXPIRED)
+      withCandidate(transport) {
+        val signedIn = confirmCode(pending, login, code)
+        commitSubmission(epoch) {
+          if (challenge !== pending) throw EiosAuthFailure(EiosAuthProblem.CHALLENGE_MISSING)
+          commitSignedInSession(signedIn, transport, epoch, beforePublish)
+        }
       }
     }
-  }
 
   /**
    * Re-requests the initial 2FA code for the active [challenge] bound to [login], enforcing the
@@ -481,8 +488,8 @@ internal class EiosSessionManager(
     val current = active ?: throw EiosSessionUnavailable()
     val pending = current.recoveryChallenge
       ?: throw EiosAuthFailure(EiosAuthProblem.CHALLENGE_MISSING)
-    val transport = pending.code.transport
-    val signedIn = confirmCode(transport, current.session.login, code, pending.password)
+    val transport = pending.code.transport ?: throw EiosAuthFailure(EiosAuthProblem.CODE_EXPIRED)
+    val signedIn = confirmCode(pending.code, current.session.login, code)
     commitSubmission(epoch) {
       val latest = sameAccount(current)
       if (latest.recoveryChallenge !== pending) {
@@ -497,11 +504,9 @@ internal class EiosSessionManager(
     commitSubmission(epoch) {
       val current = active ?: return@commitSubmission
       if (current.recoveryChallenge == null) return@commitSubmission
-      val keepRecoveryRequired = current.session.password != null &&
-        !current.session.passwordRejected
       replaceState(
         current.copy(
-          recoveryRequired = keepRecoveryRequired,
+          recoveryRequired = !current.session.passwordRejected,
           recoveryChallenge = null,
         ),
         expectedEpoch = epoch,
@@ -509,39 +514,44 @@ internal class EiosSessionManager(
     }
   }
 
-    suspend fun requestRecoveryCode(): Session? = authOperation { epoch ->
-        val current = active ?: throw EiosSessionUnavailable()
-        val pending = current.recoveryChallenge
-        if (pending?.code?.resendAvailableAt?.hasNotPassedNow() == true) return@authOperation null
-        val password = pending?.password ?: current.session.password?.takeIf { current.recoveryRequired }
-            ?: throw EiosSessionUnavailable()
-        signInAgain(current, password, epoch)?.session
+  /** Only a fresh user submission may start another email challenge. */
+  suspend fun replacePassword(password: String): Session? = authOperation { epoch ->
+    val current = active ?: throw EiosSessionUnavailable()
+    val pending = current.recoveryChallenge
+    if (pending?.code?.resendAvailableAt?.hasNotPassedNow() == true) return@authOperation null
+    if (!current.recoveryRequired && !current.session.passwordRejected && pending == null) {
+      throw EiosSessionUnavailable()
     }
-
-    suspend fun replacePassword(password: String): Session? = authOperation { epoch ->
-        val current = active ?: throw EiosSessionUnavailable()
-        if (!current.session.passwordRejected || current.recoveryChallenge != null) throw EiosSessionUnavailable()
-        signInAgain(current, password, epoch)?.session
-    }
+    signInAgain(current, password, epoch)?.session
+  }
 
   private suspend fun confirmCode(
-    transport: EiosApi.SessionTransport,
+    pending: CodeChallenge,
     login: String,
     code: String,
-    password: String,
   ): SignedInSession {
-    val response = request(verifyingCode = true) {
-      transport.send(
-        if (api.browser) EiosApi.WEB_AUTH + "auth-by-code" else "/api/auth-by-code",
-        body = buildJsonObject {
-          put("login", login)
-          put("code", code)
-          put("lifetime", lifetime)
-        },
-      )
+    val transport = pending.transport ?: throw EiosAuthFailure(EiosAuthProblem.CODE_EXPIRED)
+    val response = try {
+      request(verifyingCode = true) {
+        transport.send(
+          if (api.browser) EiosApi.WEB_AUTH + "auth-by-code" else "/api/auth-by-code",
+          body = buildJsonObject {
+            put("login", login)
+            put("code", code)
+            put("lifetime", lifetime)
+          },
+        )
+      }
+    } catch (error: EiosAuthFailure) {
+      if (error.problem == EiosAuthProblem.CODE_EXPIRED) {
+        // Keep only the resend deadline and owner after confirmed expiry.
+        pending.transport = null
+        transport.invalidate()
+      }
+      throw error
     }
     validateAuthEnvelope(response.body, response.http, allowChallenge = false)
-    return signedInSession(transport, response.body, response.http, login, password)
+    return signedInSession(transport, response.body, response.http, login)
   }
 
   private suspend fun commitSignedInSession(
@@ -560,28 +570,30 @@ internal class EiosSessionManager(
 
     suspend fun cancelLogin() = authOperation { epoch -> commitSubmission(epoch) { replaceState(active, null, epoch) } }
 
-    suspend fun logout(clearAccount: suspend () -> Unit) = lock.withLock {
-        withContext(NonCancellable) {
-            val previous = active?.transport
-            val saved = previous?.takeIf { api.browser && it.denial == null }?.snapshotCookies().orEmpty()
-            replaceState(null, null)
-            publishAuthorization()
-            clearAccount()
-            if (saved.isNotEmpty()) {
-                // Local logout is final even when revocation is offline or rate limited.
-                val logout = api.SessionTransport(saved)
-                try {
-                    withTimeoutOrNull(5_000L) {
-                        logout.send(EiosApi.WEB_AUTH + "clear-tokens", body = buildJsonObject {})
-                    }
-                } catch (_: EiosError) {
-                    // Never replay logout with credentials from another session.
-                } finally {
-                    logout.closeAndJoin()
-                }
-            }
-        }
+  suspend fun logout(clearAccount: suspend () -> Unit) = withContext(NonCancellable) {
+    val saved = lock.withLock {
+      val previous = active?.transport
+      val cookies = previous?.takeIf { api.browser && it.denial == null }
+        ?.snapshotCookies().orEmpty()
+      replaceState(null, null)
+      publishAuthorization()
+      clearAccount()
+      cookies
     }
+    if (saved.isNotEmpty()) {
+      val logout = api.SessionTransport(saved)
+      try {
+        withTimeoutOrNull(5_000L) {
+          logout.send(EiosApi.WEB_AUTH + "clear-tokens", body = buildJsonObject {})
+        }
+      } catch (_: EiosError) {
+        // Local logout is final even if revocation fails.
+      } finally {
+        logout.closeAndJoin()
+      }
+    }
+    Unit
+  }
 
     suspend fun restoreSession() = observeAuthorization {
         val restored = active ?: return@observeAuthorization
@@ -820,12 +832,6 @@ internal class EiosSessionManager(
           throw EiosSessionUnavailable("ЭИОС отказала в доступе.", denial)
         }
                 if (response == null || response.status == 401 || response.status == 403) {
-                    if (current.session.password == null) {
-                        requireNewPassword(current)
-                        throw EiosSessionUnavailable(
-                            "Для обновления расписания введите актуальный пароль ЭИОС.", response?.http
-                        )
-                    }
                     // A password sign-in can send an email. Only a user action starts it.
                     replaceState(current.copy(recoveryRequired = true), expectedEpoch = current.account)
                     throw EiosRecoveryCodeRequired(response?.http)
@@ -865,11 +871,11 @@ internal class EiosSessionManager(
             authTransport,
             clock.markNow() + 5.minutes,
           )
-                    replaceState(
-                        latest.copy(recoveryRequired = false, recoveryChallenge = RecoveryChallenge(code, password)),
-                        expectedEpoch = epoch
-                    )
-                    null
+          replaceState(
+            latest.copy(recoveryRequired = false, recoveryChallenge = RecoveryChallenge(code)),
+            expectedEpoch = epoch
+          )
+          null
                 } else completeRecovery(latest, authTransport, signedIn)
             }
         }
@@ -1009,9 +1015,11 @@ internal class EiosSessionManager(
     }
     val updated = current.withTokens(validAccess, validRefresh).withProfile(userInfo)
 
-        return if (api.browser) {
-            updated.withCookies(transport.snapshotCookies())
-        } else updated
+    return if (api.browser) {
+      updated.withCookies(transport.snapshotCookies())
+    } else {
+      updated
+    }
     }
 
   private class AuthResponse(val body: JsonObject, val http: NetworkHttpInfo)
@@ -1035,7 +1043,7 @@ internal class EiosSessionManager(
     return if (needsCode) {
       null
     } else {
-      signedInSession(transport, response.body, response.http, login, password)
+      signedInSession(transport, response.body, response.http, login)
     }
   }
 
@@ -1081,7 +1089,6 @@ internal class EiosSessionManager(
     body: JsonObject,
     http: NetworkHttpInfo,
     login: String,
-    password: String,
   ): SignedInSession {
     val access = body.text("accessToken")?.takeIf { it.isNotBlank() && !it.isExpiredJwt() }
       ?: throw EiosInvalidResponse(http)
@@ -1101,7 +1108,7 @@ internal class EiosSessionManager(
     val profile = profileBody(profileReply)
     val profileProbed = profileReply != null && profileReply.status in 200..299
     transport.denial?.let { denial -> throw EiosError("ЭИОС отказала в доступе.", denial) }
-    val session = Session(login, access, body.text("refreshToken"), null, password)
+    val session = Session(login, access, body.text("refreshToken"), null)
       .withProfile(body["userInfo"] as? JsonObject)
       .withProfile(profile)
       .withCookies(transport.snapshotCookies())
@@ -1377,7 +1384,7 @@ internal class EiosSessionManager(
 
       current.session.passwordRejected -> EiosAuthPhase.PASSWORD_REQUIRED
 
-      current.recoveryRequired -> EiosAuthPhase.RECOVERY_REQUIRED
+      current.recoveryRequired -> EiosAuthPhase.PASSWORD_REQUIRED
 
       current.needsRenewal -> EiosAuthPhase.EXPIRED
 
@@ -1387,6 +1394,9 @@ internal class EiosSessionManager(
     val nextAuth = EiosAuthState(phase, problem, pendingCode?.resendAvailableAt)
     val nextAccount = current?.toAccountIdentity()
     accountState.value = nextAccount
+    if (BuildConfig.DEBUG && authState.value.phase != phase) {
+      safelyLogEios { androidEiosLog("KemsuCheck", "AUTH phase=$phase") }
+    }
     authState.value = nextAuth
     sessionSnapshot.value = AuthSessionState(nextAuth, nextAccount)
     }

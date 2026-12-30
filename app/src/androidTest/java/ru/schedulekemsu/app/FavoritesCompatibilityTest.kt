@@ -257,7 +257,6 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
       access = "access-$login",
       refresh = "refresh-$login",
       teacherName = null,
-      password = "password-$login",
       accountType = AccountType.STUDENT,
     )
     store.saveSession(session)

@@ -119,6 +119,12 @@ internal class EiosApi(
         companion object Key : CoroutineContext.Key<TransportLifetime>
         var closed = false
         @Volatile var denied: NetworkHttpInfo? = null
+      set(value) {
+        field = value
+        if (BuildConfig.DEBUG && value != null) {
+          safelyLogEios { androidEiosLog("KemsuCheck", "TRANSPORT denied") }
+        }
+      }
     }
 
     inner class SessionTransport(saved: List<String> = emptyList()) {
@@ -231,10 +237,10 @@ internal class EiosApi(
             throw InvalidPhoto()
         }
     val allowed = isAllowedPhotoTarget(url, target, sameOriginOnly)
-        if (!allowed) photoLog("address_rejected")
-        require(allowed)
-        val address = target.newBuilder().removeAllQueryParameters("accessToken").build()
-        try {
+    if (!allowed) photoLog("address_rejected")
+    require(allowed)
+    val address = target.newBuilder().removeAllQueryParameters("accessToken").build()
+    try {
             // The block overload streams the response and cancels unread content on exit.
             val request = client.prepareGet(address.toString()) {
                 headers {
@@ -278,14 +284,14 @@ internal class EiosApi(
           validateDownloadedPhoto(bytes, expectedFormat)
                 }
             }
-        } catch (paused: NetworkPaused) {
+    } catch (paused: NetworkPaused) {
             throw IOException(paused)
-        } catch (error: IOException) {
+    } catch (error: IOException) {
             currentCoroutineContext().ensureActive()
             photoLog("error=${ProfileDiagnostics.failure(error)}")
             ProfileDiagnostics.logTlsFailure("photo_download", error)
             throw error
-        }
+    }
     }
 
   private fun isAllowedPhotoTarget(
@@ -484,7 +490,12 @@ internal class EiosApi(
 
             if (BuildConfig.DEBUG) safelyLogEios { logResponse(url.encodedPath, json) }
 
-      if (response.http.status in 200..399 && json?.flag("success") != false) {
+      val canStoreCookies = if (browser) {
+        response.http.status in 200..299 && json != null
+      } else {
+        response.http.status in 200..399
+      }
+      if (canStoreCookies && json?.flag("success") != false) {
         cookies.saveFromResponse(url, response.setCookies)
       }
 
@@ -496,8 +507,10 @@ internal class EiosApi(
             }
             return Received(EiosReply(response.http, json), response.location)
         } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: SerializationException) {
+      if (BuildConfig.DEBUG) safelyLogEios { diagnosticLog("KemsuCheck", "REQUEST cancelled") }
+      throw cancelled
+    } catch (error: SerializationException) {
+      if (BuildConfig.DEBUG) safelyLogEios { diagnosticLog("KemsuCheck", "FORMAT invalid_json") }
             diagnostic?.let { ProfileDiagnostics.log(it.label, "invalid_json") }
             throw EiosInvalidResponse(receivedHttp).also { it.initCause(error) }
         } catch (error: Exception) {

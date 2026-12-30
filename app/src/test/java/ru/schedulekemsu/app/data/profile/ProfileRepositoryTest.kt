@@ -829,7 +829,6 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
       val confirmed = twoFactorBundle.authRepository.confirm(
         "student-2fa",
         "123456",
-        "secret-pass",
       )
       assertEquals(AccountType.STUDENT, confirmed.role)
       assertEquals(77_002L, confirmed.userId)
@@ -1088,7 +1087,6 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
         access = "access-refine",
         refresh = "refresh-refine",
         teacherName = null,
-        password = "secret",
         accountType = null,
         cookies = browserCookies("access-refine", "refresh-refine"),
         userId = 77_004L,
@@ -1127,7 +1125,6 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
         access = "access-b",
         refresh = "refresh-b",
         teacherName = null,
-        password = "secret-b",
         accountType = null,
         cookies = browserCookies("access-b", "refresh-b"),
         userId = 77_005L,
@@ -1143,7 +1140,6 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
         access = "access-b-2",
         refresh = "refresh-b-2",
         teacherName = null,
-        password = "secret-b",
         accountType = null,
         cookies = browserCookies("access-b-2", "refresh-b-2"),
         userId = 77_005L,
@@ -1479,7 +1475,6 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     access = access,
     refresh = "refresh-$access",
     teacherName = teacherName,
-    password = "secret-$login",
     accountType = role,
     cookies = if (browser) browserCookies(access, "refresh-$access") else emptyList(),
   )
@@ -1620,7 +1615,6 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     access = access,
     refresh = refresh,
     teacherName = teacherName,
-    password = password,
     accountType = accountType,
     cookies = cookies,
     passwordRejected = passwordRejected,

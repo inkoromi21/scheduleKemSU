@@ -60,7 +60,6 @@ internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
       access = "access-1",
       refresh = "refresh-1",
       teacherName = null,
-      password = "password-1",
       accountType = AccountType.STUDENT,
     )
     store.saveSession(session)
@@ -174,7 +173,6 @@ internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
       access = "access-1",
       refresh = "refresh-1",
       teacherName = null,
-      password = "password-1",
       accountType = AccountType.STUDENT,
     )
     store.saveSession(session)
@@ -228,7 +226,6 @@ internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
         access = "access-active",
         refresh = "refresh-active",
         teacherName = null,
-        password = "password-active",
         accountType = AccountType.STUDENT,
         userId = 71_001L,
       )
@@ -277,7 +274,6 @@ internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
         access = "access-former",
         refresh = "refresh-former",
         teacherName = null,
-        password = "password-former",
         accountType = null,
         userId = 71_002L,
       )
@@ -361,7 +357,6 @@ internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {
       access = "access-p",
       refresh = "refresh-p",
       teacherName = null,
-      password = "secret",
       accountType = AccountType.STUDENT,
       userId = 72_001L,
     )

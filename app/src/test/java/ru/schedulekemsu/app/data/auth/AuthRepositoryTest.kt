@@ -44,6 +44,51 @@ import ru.schedulekemsu.app.reply
 
 internal class AuthRepositoryTest : EiosApiTestSupport() {
   @Test
+  fun oldSessionPayloadIsSanitizedOnceWithoutRelaxingFileSchema() {
+    val fields = """
+      "login":"fixture","access":"a","refresh":"r","teacherName":null,
+      "accountType":"STUDENT","cookies":["c=v"],"userId":42,"passwordRejected":true
+    """.trimIndent()
+    fun decode(extra: String) = ru.schedulekemsu.app.decodeStoredSession(
+      "{$fields,$extra}".encodeToByteArray(),
+      fromPreferences = false,
+    )
+    val (session, rewrite) = decode(""""password":"obsolete-marker"""")
+    assertTrue(rewrite)
+    assertTrue(session.passwordRejected)
+    assertEquals(42L, session.userId)
+    assertEquals(AccountType.STUDENT, session.role)
+    assertTrue(session.access == "a" && session.refresh == "r" && session.cookies == listOf("c=v"))
+    val encoded = kotlinx.serialization.json.Json.encodeToString(session)
+    assertFalse("obsolete-marker" in encoded)
+    assertFalse("\"password\"" in encoded)
+    assertFalse(ru.schedulekemsu.app.decodeStoredSession(encoded.encodeToByteArray(), false).second)
+    assertTrue(runCatching { decode(""""password":{}""") }.isFailure)
+    assertTrue(runCatching { decode(""""unexpected":true""") }.isFailure)
+  }
+
+  @Test
+  fun logoutDuringDiskReadInvalidatesEvenSignedOutEpoch() = runBlocking {
+    val manager = EiosSessionManager(testApi { error("Unexpected request") }) {}
+    val started = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val repository = AuthRepository(
+      sessionManager = manager,
+      readStoredSession = {
+        started.complete(Unit)
+        release.await()
+        Session("fixture", null, null, null)
+      },
+    )
+    val restore = async { repository.restoreStoredSession() }
+    started.await()
+    repository.logout()
+    release.complete(Unit)
+    assertNull(restore.await())
+    assertNull(repository.currentAccount())
+  }
+
+  @Test
   fun firstLoginPersistsSessionAndPublishesSecretFreeIdentity() = runBlocking {
     val saved = CopyOnWriteArrayList<Session>()
     val api = testApi { request ->
@@ -59,7 +104,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val signedIn = checkNotNull(authRepository.login("student-1", "secret-pass"))
 
     assertEquals("student-1", signedIn.login)
-    assertEquals("secret-pass", signedIn.password)
+    assertFalse("\"password\"" in kotlinx.serialization.json.Json.encodeToString(signedIn))
     assertSame(signedIn, saved.single())
     assertEquals(EiosAuthPhase.READY, authRepository.authorization.value.phase)
     val identity = checkNotNull(authRepository.account.value)
@@ -92,7 +137,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     assertNull(authRepository.account.value)
     assertTrue(saved.isEmpty())
 
-    val confirmed = authRepository.confirm("student-2fa", "123456", "secret-pass")
+    val confirmed = authRepository.confirm("student-2fa", "123456")
 
     assertEquals("student-2fa", confirmed.login)
     assertEquals(1, saved.size)
@@ -139,7 +184,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       access = EXPIRED_JWT,
       refresh = "stored-refresh",
       teacherName = null,
-      password = "saved-password",
       accountType = AccountType.STUDENT,
     )
     val manager = EiosSessionManager(api) { refreshed += it }
@@ -154,8 +198,9 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val firstRestore = authRepository.restoreStoredSession()
     val secondRestore = authRepository.restoreStoredSession()
 
-    assertSame(stored, firstRestore)
-    assertSame(stored, secondRestore)
+    assertSame(stored, authRepository.session)
+    assertEquals(authRepository.currentAccount(), firstRestore)
+    assertEquals(firstRestore, secondRestore)
     assertEquals(1, reads.get())
     val beforeRefresh = checkNotNull(authRepository.account.value)
     assertEquals(EiosAuthPhase.EXPIRED, authRepository.authorization.value.phase)
@@ -196,7 +241,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       access = EXPIRED_JWT,
       refresh = "old-refresh",
       teacherName = null,
-      password = "old-password",
       accountType = AccountType.STUDENT,
       passwordRejected = true,
     )
@@ -249,7 +293,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       access = "access-token",
       refresh = "refresh-token",
       teacherName = null,
-      password = "secret-password",
       accountType = AccountType.STUDENT,
       cookies = listOf("refreshToken=cookie-refresh; Path=/; Secure; HttpOnly"),
     )
@@ -291,7 +334,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       access = "student-access",
       refresh = "student-refresh",
       teacherName = null,
-      password = "student-password",
       accountType = AccountType.STUDENT,
     )
     profiles.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Student A"))
@@ -379,7 +421,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val authRepository = AuthRepository(manager)
 
     assertNull(authRepository.login("student-secret", secretPassword))
-    authRepository.confirm("student-secret", secretCode, secretPassword)
+    authRepository.confirm("student-secret", secretCode)
 
     val identity = checkNotNull(authRepository.account.value)
     val state = authRepository.state.value
@@ -469,7 +511,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       access = "other-access",
       refresh = "other-refresh",
       teacherName = null,
-      password = "other-password",
       accountType = AccountType.STUDENT,
     )
     authRepository.session = replacement
@@ -528,7 +569,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
         access = "access-a",
         refresh = "refresh-a",
         teacherName = null,
-        password = "pass-a",
         accountType = AccountType.STUDENT,
       )
       val identityA = checkNotNull(authorizedClient.currentAccount())
@@ -548,7 +588,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
         access = "access-b",
         refresh = "refresh-b",
         teacherName = null,
-        password = "pass-b",
         accountType = AccountType.STUDENT,
       )
       val identityB = checkNotNull(authorizedClient.currentAccount())
@@ -573,7 +612,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun expiredRefreshStillTriggersSavedPasswordRecoveryFlow() = runBlocking {
+  fun expiredRefreshWaitsForExplicitPassword() = runBlocking {
     val paths = CopyOnWriteArrayList<String>()
     val clock = TestTimeSource()
     val api = testApi { request ->
@@ -594,20 +633,19 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       access = EXPIRED_JWT,
       refresh = "expired-refresh",
       teacherName = null,
-      password = "saved-password",
       accountType = AccountType.STUDENT,
     )
     val originalIdentity = checkNotNull(authRepository.account.value)
 
     val restoreError = runCatching { authRepository.restoreSession() }.exceptionOrNull()
     assertTrue(restoreError is EiosRecoveryCodeRequired)
-    assertEquals(EiosAuthPhase.RECOVERY_REQUIRED, authRepository.authorization.value.phase)
+    assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, authRepository.authorization.value.phase)
     assertEquals(listOf("/api/refresh-token"), paths)
 
-    val recovered = authRepository.requestRecoveryCode()
+    val recovered = authRepository.replacePassword("saved-password")
     assertNotNull(recovered)
     assertEquals("refreshed-access", recovered?.access)
-    assertEquals("saved-password", recovered?.password)
+    assertFalse("\"password\"" in kotlinx.serialization.json.Json.encodeToString(recovered))
     assertEquals(EiosAuthPhase.READY, authRepository.authorization.value.phase)
     assertEquals(
       originalIdentity.sessionGeneration,
@@ -651,7 +689,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
           access = "access-1",
           refresh = "refresh-1",
           teacherName = null,
-          password = "pass-1",
           accountType = AccountType.STUDENT,
           cookies = listOf("refreshToken=cookie-1; Path=/; Secure; HttpOnly"),
         )
@@ -671,7 +708,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
           access = "access-2",
           refresh = "refresh-2",
           teacherName = null,
-          password = "pass-2",
           accountType = AccountType.STUDENT,
         )
         profiles.saveProfile(UserProfile(role = AccountType.STUDENT, name = "New User"))
@@ -697,7 +733,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
           access = "access-3",
           refresh = "refresh-3",
           teacherName = null,
-          password = "pass-3",
           accountType = AccountType.STUDENT,
         )
         assertTrue(runCatching { failingAuth.logout() }.isFailure)
@@ -743,7 +778,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
         access = "access-a",
         refresh = "refresh-a",
         teacherName = null,
-        password = "pass-a",
         accountType = AccountType.STUDENT,
       )
       profiles.saveProfile(UserProfile(role = AccountType.STUDENT, name = "Student A"))
@@ -786,7 +820,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
         // Pending 2FA challenge must keep current account's offline cache intact until confirmed.
         assertEquals("Student B", profiles.cachedProfile()?.name)
 
-        authRepository.confirm("teacher-c", "123456", "pass-c")
+        authRepository.confirm("teacher-c", "123456")
         assertTrue(
           "Previous cache must already be null when teacher-c is published",
           observedCacheOnPublish.any { (login, cachedName) ->
@@ -828,7 +862,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       assertNull(authRepository.login("student-2fa-logout", "secret-pass"))
 
       val confirmJob = async(start = CoroutineStart.UNDISPATCHED) {
-        runCatching { authRepository.confirm("student-2fa-logout", "123456", "secret-pass") }
+        runCatching { authRepository.confirm("student-2fa-logout", "123456") }
       }
       confirmStarted.await()
       authRepository.logout()
@@ -885,7 +919,6 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     access = access,
     refresh = refresh,
     teacherName = teacherName,
-    password = password,
     accountType = accountType,
     cookies = cookies,
     passwordRejected = true,

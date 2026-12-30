@@ -262,7 +262,6 @@ internal class SettingsStorageTest : EiosApiTestSupport() {
       access = "access-$login",
       refresh = "refresh-$login",
       teacherName = null,
-      password = "password-$login",
       accountType = AccountType.STUDENT,
     )
     store.saveSession(session)

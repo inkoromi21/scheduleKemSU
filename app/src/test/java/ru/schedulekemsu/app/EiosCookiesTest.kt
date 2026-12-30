@@ -211,12 +211,12 @@ internal class EiosCookiesTest : EiosApiTestSupport() {
         }
         val manager = EiosSessionManager(api) {}
         assertNull(manager.login("alice", "pw"))
-        val rejected = runCatching { manager.confirm("alice", "000000", "pw") }.exceptionOrNull()
+    val rejected = runCatching { manager.confirm("alice", "000000") }.exceptionOrNull()
         assertEquals(EiosAuthProblem.CODE_REJECTED, (rejected as EiosAuthFailure).problem)
-    val unknown = runCatching { manager.confirm("alice", "111111", "pw") }.exceptionOrNull()
+    val unknown = runCatching { manager.confirm("alice", "111111") }.exceptionOrNull()
     assertTrue(unknown is EiosError && unknown !is EiosAuthFailure)
     assertEquals(401, (unknown as EiosError).http?.status)
-        val signedIn = manager.confirm("alice", "123456", "pw")
+    val signedIn = manager.confirm("alice", "123456")
         manager.read("/private", emptyMap())
         assertEquals("sid=confirmed", signedIn.cookies.single().substringBefore(';'))
     }
@@ -264,6 +264,17 @@ internal class EiosCookiesTest : EiosApiTestSupport() {
     clock.advanceBy(kotlin.time.Duration.parse("5m"))
     transport.send("/verify")
     assertEquals(listOf("sid=good"), transport.snapshotCookies().map { it.substringBefore(';') })
+  }
+
+  @Test
+  fun emptyBrowserResponseCannotReplaceExistingCookies() = runBlocking {
+    val api = testApi(browser = true) { request ->
+      request.reply(200, "", setCookies = listOf("sid=unexpected; Path=/"))
+    }
+    val transport = api.SessionTransport(listOf("sid=original; Path=/"))
+    val before = transport.snapshotCookies()
+    assertNull(transport.send("/empty").body)
+    assertTrue(before == transport.snapshotCookies())
   }
 
   @Test

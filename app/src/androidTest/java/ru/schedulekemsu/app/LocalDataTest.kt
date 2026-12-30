@@ -642,4 +642,122 @@ internal class LocalDataTest : StorageFixture() {
     assertNull(accountStore().readSession())
     assertFalse(File(context.noBackupFilesDir, "eios-session.bin").exists())
   }
+
+  private val sessionFile get() = File(context.noBackupFilesDir, "eios-session.bin")
+
+  private fun oldRecord(alias: String = "eios-session-v2", id: Long = 42L): ByteArray {
+    val key = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null)
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, key)
+    val version = if (alias == "eios-session") byteArrayOf() else byteArrayOf(1)
+    if (version.isNotEmpty()) cipher.updateAAD(version)
+    val json = """
+      {"login":"$first","teacherName":null,"accountType":"STUDENT","userId":$id,
+      "access":"a","refresh":"r","cookies":["c=v"],"passwordRejected":true,
+      "password":"obsolete-marker"}
+    """.trimIndent()
+    return version + byteArrayOf(12) + cipher.iv + cipher.doFinal(json.encodeToByteArray())
+  }
+
+  private fun verifyMigratedFile() {
+    val data = sessionFile.readBytes()
+    val key = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+      .getKey("eios-session-v2", null)
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, 2, 12))
+    cipher.updateAAD(byteArrayOf(1))
+    val json = cipher.doFinal(data, 14, data.size - 14).decodeToString()
+    assertFalse("password" in Json.parseToJsonElement(json).jsonObject)
+    assertFalse("obsolete-marker" in json)
+  }
+
+  @Test
+  fun encryptedUpgradePreservesOfflineOwnerAndIsIdempotent() = runBlocking {
+    val store = accountStore()
+    login(store)
+    val saved = profile.copy(photo = "AQID", userId = 42L)
+    store.saveProfile(first, saved)
+    store.saveSchedules(first, listOf(personal()))
+    store.setSelectedSubgroup(first, group.id, 101)
+    val original = privateFile.readBytes()
+    val prefs = context.getSharedPreferences("schedule", Context.MODE_PRIVATE)
+    check(prefs.edit().putString("eios-session", "duplicate").putString("other", "ok").commit())
+    val pending = File(context.noBackupFilesDir, "eios-session.tmp")
+    pending.writeBytes(oldRecord())
+    sessionFile.writeBytes(oldRecord())
+    closeStores()
+    val reopened = accountStore()
+    val migrated = checkNotNull(reopened.readSession())
+    assertTrue(migrated.passwordRejected)
+    assertEquals(42L, migrated.userId)
+    assertEquals(AccountType.STUDENT, migrated.role)
+    assertTrue(migrated.access == "a" && migrated.refresh == "r")
+    assertTrue(migrated.cookies == listOf("c=v"))
+    assertFalse(pending.exists())
+    assertFalse(prefs.contains("eios-session"))
+    assertTrue(prefs.contains("other"))
+    verifyMigratedFile()
+    val clean = sessionFile.readBytes()
+    assertTrue(original.contentEquals(privateFile.readBytes()))
+    assertEquals(saved, reopened.readProfile(first))
+    assertEquals(101, reopened.selectedSubgroups(first)[group.id])
+    assertTrue(reopened.readSchedules(first).single().snapshot.personal)
+    closeStores()
+    assertNotNull(accountStore().readSession())
+    assertTrue(clean.contentEquals(sessionFile.readBytes()))
+
+    accountStore().clearAccount()
+    closeStores()
+    assertFalse(sessionFile.exists())
+    assertFalse(pending.exists())
+    assertFalse(privateFile.exists())
+    assertNull(accountStore().readSession())
+  }
+
+  @Test
+  fun legacyPreferencesMigrateWithoutRemovingOtherEntries() = runBlocking {
+    val alias = "eios-session"
+    val spec = android.security.keystore.KeyGenParameterSpec.Builder(
+      alias,
+      android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+        android.security.keystore.KeyProperties.PURPOSE_DECRYPT,
+    ).setBlockModes("GCM").setEncryptionPaddings("NoPadding").build()
+    javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore").apply {
+      init(spec)
+      generateKey()
+    }
+    val prefs = context.getSharedPreferences("schedule", Context.MODE_PRIVATE)
+    val encoded = android.util.Base64.encodeToString(oldRecord(alias), android.util.Base64.NO_WRAP)
+    check(prefs.edit().putString(alias, encoded).putString("other", "ok").commit())
+    assertEquals(first, accountStore().readSession()?.login)
+    verifyMigratedFile()
+    assertFalse(prefs.contains(alias))
+    assertTrue(prefs.contains("other"))
+  }
+
+  @Test
+  fun conflictingOwnerAndBlockedTemporaryFilePreserveOriginalForRetry() = runBlocking {
+    val store = accountStore()
+    login(store)
+    store.saveProfile(first, profile.copy(userId = 42L))
+    val conflict = oldRecord(id = 43L)
+    sessionFile.writeBytes(conflict)
+    assertTrue(runCatching { store.readSession() }.exceptionOrNull() is AuthStorageUnavailable)
+    assertTrue(conflict.contentEquals(sessionFile.readBytes()))
+    val valid = oldRecord()
+    sessionFile.writeBytes(valid)
+    val pending = File(context.noBackupFilesDir, "eios-session.tmp")
+    check(pending.mkdir())
+    val obstacle = File(pending, "blocked")
+    check(obstacle.createNewFile())
+    try {
+      assertTrue(runCatching { store.readSession() }.exceptionOrNull() is AuthStorageUnavailable)
+      assertTrue(valid.contentEquals(sessionFile.readBytes()))
+    } finally {
+      obstacle.delete()
+      pending.delete()
+    }
+    assertEquals(first, store.readSession()?.login)
+    verifyMigratedFile()
+  }
 }

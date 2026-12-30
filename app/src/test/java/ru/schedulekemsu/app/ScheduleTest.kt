@@ -281,9 +281,9 @@ internal class ScheduleTest : EiosApiTestSupport() {
     assertNull(graph.authRepository.login("tester", "fixture-password"))
     assertNull(graph.authRepository.session)
     graph.authRepository.session =
-      graph.authRepository.confirm("tester", "012345", "fixture-password")
+      graph.authRepository.confirm("tester", "012345")
     assertEquals("access", graph.authRepository.session?.access)
-    assertEquals("fixture-password", graph.authRepository.session?.password)
+    assertFalse("\"password\"" in Json.encodeToString(graph.authRepository.session))
     assertEquals(AccountType.STUDENT, graph.authRepository.session?.role)
     val group = graph.studyRepository.loadOwnGroups().single()
     val faculty = graph.directoryRepository.catalog(Catalog.FACULTIES).single()
@@ -334,11 +334,11 @@ internal class ScheduleTest : EiosApiTestSupport() {
         assertEquals(session.teacherName, restored.teacherName)
         assertEquals(AccountType.TEACHER, restored.accountType)
         assertNull(restored.refresh)
-        assertEquals("password", restored.password)
+    assertFalse("\"password\"" in Json.encodeToString(restored))
         val legacy = Json.decodeFromString<Session>(
             """{"login":"tester","access":"access","refresh":null,"teacherName":null}"""
         )
-        assertNull(legacy.password)
+    assertFalse("\"password\"" in Json.encodeToString(legacy))
         assertNull(legacy.role)
         val legacyTeacher = Json.decodeFromString<Session>(
             """{"login":"tester","access":"access","refresh":null,"teacherName":"Иванов Иван"}"""
@@ -403,7 +403,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
             }
       fixture.graph.authRepository.session = Session("tester", "old", refresh, null)
       assertEquals(
-        "Для обновления расписания введите актуальный пароль ЭИОС.",
+        EiosRecoveryCodeRequired().message,
         runCatching {
           fixture.graph.studyRepository.loadOwnGroups()
         }.exceptionOrNull()?.message
@@ -411,11 +411,11 @@ internal class ScheduleTest : EiosApiTestSupport() {
       val retained = checkNotNull(fixture.graph.authRepository.session)
       assertEquals("tester", retained.login)
       assertNull(retained.teacherName)
-      assertNull(retained.password)
+      assertFalse("\"password\"" in Json.encodeToString(retained))
       assertNull(retained.role)
       assertEquals("old", retained.access)
       assertEquals(refresh, retained.refresh)
-      assertTrue(retained.passwordRejected)
+      assertFalse(retained.passwordRejected)
       assertEquals(
         EiosAuthPhase.PASSWORD_REQUIRED,
         fixture.graph.authRepository.authorization.value.phase
@@ -423,7 +423,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
             assertEquals(if (refresh == null) 1 else 2, fixture.requests.size)
             assertEquals(if (refresh == null) listOf("currentGroupList") else listOf("currentGroupList", "/api/refresh-token"),
                 fixture.requests.map { it.route })
-            assertEquals(retained, fixture.savedSessions.single())
+      assertTrue(fixture.savedSessions.isEmpty())
         }
     }
 
@@ -439,7 +439,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
             }
         }
     fixture.graph.authRepository.session =
-      Session("tester", "old", "refresh", null, "secret fixture")
+      Session("tester", "old", "refresh", null)
     assertTrue(
       runCatching {
         fixture.graph.studyRepository.loadOwnGroups()
@@ -451,7 +451,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
         it.route
       }
     )
-    assertTrue(fixture.graph.authRepository.requestRecoveryCode() != null)
+    assertTrue(fixture.graph.authRepository.replacePassword("secret fixture") != null)
     assertTrue(fixture.graph.studyRepository.loadOwnGroups().isEmpty())
         assertEquals(
             listOf("currentGroupList", "/api/refresh-token", EiosApi.loginPath, "/api/security/users", "currentGroupList"),
@@ -461,7 +461,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
         assertEquals("new", fixture.requests.last().header("x-access-token"))
         val persisted = fixture.savedSessions.last()
         assertEquals("rotated", persisted.refresh)
-        assertEquals("secret fixture", persisted.password)
+    assertFalse("\"password\"" in Json.encodeToString(persisted))
     }
 
     @Test
@@ -472,7 +472,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
             if (offline) throw IOException()
             it.reply(200, """{"accessToken":"renewed","refreshToken":"rotated"}""")
         }
-        val restored = Session("tester", expiredJwt, "refresh", null, "secret fixture", AccountType.STUDENT)
+    val restored = Session("tester", expiredJwt, "refresh", null, AccountType.STUDENT)
     fixture.graph.authRepository.session = restored
     assertTrue(
       runCatching {
@@ -494,7 +494,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
     fixture.graph.authRepository.restoreSession()
         assertEquals(listOf("/api/refresh-token", "/api/refresh-token"), fixture.requests.map { it.route })
         assertEquals("renewed", fixture.savedSessions.single().access)
-        assertEquals("secret fixture", fixture.savedSessions.single().password)
+    assertFalse("\"password\"" in Json.encodeToString(fixture.savedSessions.single()))
         assertEquals(AccountType.STUDENT, fixture.savedSessions.single().role)
     }
 
@@ -521,9 +521,9 @@ internal class ScheduleTest : EiosApiTestSupport() {
     }
 
     @Test
-    fun startupWithSavedPasswordAndNoTokensKeepsAccountIfEiosRequiresCode() = runBlocking {
+  fun startupWithoutTokensKeepsAccountIfEiosRequiresCode() = runBlocking {
         val fixture = Fixture { it.reply(200, """{"twoFactorAuthEnabled":true}""") }
-        val restored = Session("tester", null, null, null, "secret fixture")
+    val restored = Session("tester", null, null, null)
     fixture.graph.authRepository.session = restored
     assertTrue(
       runCatching {
@@ -531,7 +531,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
       }.exceptionOrNull() is EiosRecoveryCodeRequired
     )
     assertTrue(fixture.requests.isEmpty())
-    assertNull(fixture.graph.authRepository.requestRecoveryCode())
+    assertNull(fixture.graph.authRepository.replacePassword("secret fixture"))
     assertEquals(listOf(EiosApi.loginPath), fixture.requests.map { it.route })
     assertEquals(restored, fixture.graph.authRepository.session)
         assertTrue(fixture.savedSessions.isEmpty())
@@ -639,13 +639,13 @@ internal class ScheduleTest : EiosApiTestSupport() {
         }
         val own = Choice(42, "ПИ-251", ScheduleKind.GROUP)
     fixture.graph.authRepository.session =
-      Session("tester", null, null, null, "fixture-password")
+      Session("tester", null, null, null)
     assertTrue(
       runCatching {
         fixture.graph.authRepository.restoreSession()
       }.exceptionOrNull() is EiosRecoveryCodeRequired
     )
-    assertTrue(fixture.graph.authRepository.requestRecoveryCode() != null)
+    assertTrue(fixture.graph.authRepository.replacePassword("secret fixture") != null)
     val schedule = fixture.graph.ownScheduleRepository.refreshSchedules(own).single()
         assertEquals(own, schedule.choice)
         assertEquals(Week.EVEN, schedule.week)
@@ -1355,7 +1355,7 @@ internal class ScheduleTest : EiosApiTestSupport() {
     assertEquals(
       "ЭИОС не подтвердила код входа (HTTP 401).",
       runCatching {
-        fixture.graph.authRepository.confirm("tester", "012345", "fixture-password")
+        fixture.graph.authRepository.confirm("tester", "012345")
       }.exceptionOrNull()?.message
     )
     failLogin = true

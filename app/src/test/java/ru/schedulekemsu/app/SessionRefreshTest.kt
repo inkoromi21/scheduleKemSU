@@ -26,7 +26,7 @@ internal class SessionRefreshTest : EiosApiTestSupport() {
     private val refreshPath = "/api/refresh-token"
 
     private fun session(access: String = expired) =
-        Session("fixture", access, "refresh", null, "fixture-password", AccountType.STUDENT)
+    Session("fixture", access, "refresh", null, AccountType.STUDENT)
 
     @Test
     fun twentyExpiredReadsShareOneRefreshAndOnePersistence() = runBlocking {

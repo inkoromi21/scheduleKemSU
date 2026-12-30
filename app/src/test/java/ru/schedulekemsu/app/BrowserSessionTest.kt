@@ -94,7 +94,7 @@ internal class BrowserSessionTest : EiosApiTestSupport() {
         val clock = FakeNetworkClock(1_797_397_200_000L) // 16.12.2026, 12:00 в Кемерове
     val original = scheduleRepositoryTestGraph(api, clock = clock)
     assertNull(original.authRepository.login("test", "fixture"))
-    val saved = original.authRepository.confirm("test", "012345", "fixture")
+    val saved = original.authRepository.confirm("test", "012345")
     assertEquals(AccountType.STUDENT, saved.role)
     val restored = scheduleRepositoryTestGraph(api, clock = clock)
     restored.authRepository.session = saved

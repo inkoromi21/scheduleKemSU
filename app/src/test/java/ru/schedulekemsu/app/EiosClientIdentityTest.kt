@@ -34,6 +34,8 @@ internal class EiosClientIdentityTest {
       "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 " +
       "Mobile Safari/537.36"
 
+  private val pngSignature = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+
   @Test
   fun everyRequestAndRedirectUsesOneConfiguredIdentity() = checkRequests(fallback)
 
@@ -188,8 +190,8 @@ internal class EiosClientIdentityTest {
           synchronized(observedHeaders) {
             observedHeaders += request.headers[HttpHeaders.UserAgent]
           }
-          if (request.url.encodedPath == "/photo") {
-            respond(byteArrayOf(1), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+          if (request.url.encodedPath == "/api/storage/private/user-photos/sample.png") {
+            respond(pngSignature, headers = headersOf(HttpHeaders.ContentType, "image/png"))
           } else {
             respond("{}", headers = headersOf(HttpHeaders.ContentType, "application/json"))
           }
@@ -220,7 +222,7 @@ internal class EiosClientIdentityTest {
         transport.send(EiosApi.WEB_PROFILE)
       }
       withContext(Dispatchers.Default) {
-        api.photo("/photo", "token", sameOriginOnly = true)
+        api.photo("/api/storage/private/user-photos/sample.png", "token", sameOriginOnly = true)
       }
       assertEquals(1, calls.get())
       assertEquals(List(3) { systemWebViewSample }, observedHeaders)
@@ -248,7 +250,7 @@ internal class EiosClientIdentityTest {
               "/api/security/auth/auth" -> respond("", HttpStatusCode.Forbidden)
 
               "/api/storage/private/user-photos/sample.png" -> respond(
-                byteArrayOf(1),
+                pngSignature,
                 headers = headersOf(HttpHeaders.ContentType, "image/png"),
               )
 
@@ -397,7 +399,7 @@ internal class EiosClientIdentityTest {
           seenOrigins += request.headers["Origin"]
           seenReferers += request.headers["Referer"]
           if (request.url.encodedPath.startsWith("/api/storage/")) {
-            respond(byteArrayOf(1), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+            respond(pngSignature, headers = headersOf(HttpHeaders.ContentType, "image/png"))
           } else {
             respond("{}", headers = headersOf(HttpHeaders.ContentType, "application/json"))
           }
@@ -492,6 +494,7 @@ internal class EiosClientIdentityTest {
       Request.Builder()
         .url("https://api-next.kemsu.ru/api/storage/private/user-photos/secret-name.jpg")
         .header("User-Agent", systemWebViewSample)
+        .header("Referer", "https://private.invalid/hidden")
         .header("Origin", "https://should-not-leak.example")
         .header("Accept-Language", "secret-raw-header")
         .get()
@@ -520,6 +523,9 @@ internal class EiosClientIdentityTest {
     if (BuildConfig.DEBUG) {
       val wireLogs = emitted.filter { line -> !line.startsWith("SESSION ") }
       assertEquals(4, wireLogs.size)
+      assertTrue(wireLogs[0].contains("referer=absent durationMs="))
+      assertTrue(wireLogs[1].contains("referer=other"))
+      assertTrue(emitted.none { "private.invalid" in it })
       assertTrue(wireLogs[0].contains("POST /api/security/auth/auth"))
       assertTrue(wireLogs[0].contains("origin=absent"))
       assertTrue(wireLogs[0].contains("source=system ua=webview"))
@@ -571,7 +577,7 @@ internal class EiosClientIdentityTest {
           assertNull(request.headers["Origin"])
           when (path) {
             "/photo" -> respond(
-              byteArrayOf(1),
+              pngSignature,
               headers = headersOf(HttpHeaders.ContentType, "image/png"),
             )
 

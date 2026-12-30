@@ -386,20 +386,28 @@ internal class RateLimitTransportTest : EiosApiTestSupport() {
         assertEquals(1, count)
     }
 
-    @Test
-    fun photoTimeoutHasOneRetryAndInvalidMimeDoesNotRetry() = runBlocking {
-        var count = 0
-        val api = testApi {
-            when (++count) {
-                1 -> it.reply(408, "{}")
-                2 -> Response(200, "image", contentType = "image/png")
-                else -> Response(200, "invalid", contentType = "text/plain")
-            }
-        }
-        assertArrayEquals("image".encodeToByteArray(), api.photo("/photo", "token", true))
-        assertEquals(2, count)
-        val invalid = runCatching { api.photo("/wrong", "token", true) }.exceptionOrNull()
-        assertTrue(invalid is IOException)
-        assertEquals(3, count)
+  @Test
+  fun photoTimeoutHasOneRetryAndInvalidMimeDoesNotRetry() = runBlocking {
+    var count = 0
+    val png = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+    val api = testApi {
+      when (++count) {
+        1 -> it.reply(408, "{}")
+
+        2 -> Response(
+          200,
+          "",
+          contentType = "image/png",
+          channel = io.ktor.utils.io.ByteReadChannel(png),
+        )
+
+        else -> Response(200, "invalid", contentType = "text/plain")
+      }
     }
+    assertArrayEquals(png, api.photo("/photo", "token", true))
+    assertEquals(2, count)
+    val invalid = runCatching { api.photo("/wrong", "token", true) }.exceptionOrNull()
+    assertTrue(invalid is IOException)
+    assertEquals(3, count)
+  }
 }

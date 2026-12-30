@@ -14,7 +14,7 @@ import kotlin.time.TimeSource
 
 internal class Stage8AuthTest : EiosApiTestSupport() {
     @Test
-    fun firstLoginAndRestoredSessionUseSavedCredentials() = runBlocking {
+  fun firstLoginAndRestoredSessionUseTokensOnly() = runBlocking {
         val server = Fixture { request ->
             when (request.url.encodedPath) {
                 EiosApi.loginPath -> request.reply(200, TOKENS)
@@ -28,7 +28,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         }
         val session = checkNotNull(server.manager.login("fixture-login", "fixture-password"))
         assertSame(session, server.saved.single())
-        assertEquals("fixture-password", session.password)
+    assertFalse("\"password\"" in kotlinx.serialization.json.Json.encodeToString(session))
         val restored = server.newManager()
         restored.session = session
         restored.restoreSession()
@@ -38,7 +38,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
     }
 
     @Test
-    fun expiredTokenRefreshesOrWaitsForUserBeforeUsingSavedPassword() = runBlocking {
+  fun expiredTokenRefreshesOrWaitsForExplicitPassword() = runBlocking {
         for (refreshAccepted in listOf(true, false)) {
             val server = Fixture { request ->
                 when (request.url.encodedPath) {
@@ -55,8 +55,8 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
             else {
                 assertTrue(runCatching { server.manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
                 assertEquals(listOf("/api/refresh-token"), server.paths)
-                assertEquals(EiosAuthPhase.RECOVERY_REQUIRED, server.manager.authorization.value.phase)
-                assertNotNull(server.manager.requestRecoveryCode())
+        assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, server.manager.authorization.value.phase)
+        assertNotNull(server.manager.replacePassword("fixture-password"))
             }
             server.manager.read("/private", emptyMap())
             assertEquals("/api/refresh-token", server.paths.first())
@@ -86,14 +86,14 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         assertEquals(EiosAuthPhase.CODE_REQUIRED, server.manager.authorization.value.phase)
         assertTrue(server.saved.isEmpty())
         for (problem in listOf(EiosAuthProblem.CODE_REJECTED, EiosAuthProblem.CODE_EXPIRED)) {
-            val failure = runCatching { server.manager.confirm("fixture-login", "000000", "fixture-password") }
+      val failure = runCatching { server.manager.confirm("fixture-login", "000000") }
                 .exceptionOrNull() as EiosAuthFailure
             assertEquals(problem, failure.problem)
             assertEquals(problem, server.manager.authorization.value.problem)
             assertTrue(server.saved.isEmpty())
         }
         assertNull(server.manager.login("fixture-login", "fixture-password"))
-        assertEquals("stage8-access", server.manager.confirm("fixture-login", "123456", "fixture-password").access)
+    assertEquals("stage8-access", server.manager.confirm("fixture-login", "123456").access)
         assertEquals(1, server.saved.size)
     }
 
@@ -113,10 +113,10 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         server.manager.session = saved
         assertTrue(runCatching { server.manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
         assertTrue(runCatching { server.manager.read("/private", emptyMap()) }.exceptionOrNull() is EiosRecoveryCodeRequired)
-        assertEquals(EiosAuthPhase.RECOVERY_REQUIRED, server.manager.authorization.value.phase)
+    assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, server.manager.authorization.value.phase)
         assertEquals(listOf("/api/refresh-token"), server.paths)
         assertEquals(0L, server.manager.authorization.value.resendSecondsRemaining)
-        assertNull(server.manager.requestRecoveryCode())
+    assertNull(server.manager.replacePassword("fixture-password"))
         assertEquals(EiosAuthPhase.CODE_REQUIRED, server.manager.authorization.value.phase)
         assertEquals(listOf("/api/refresh-token", EiosApi.loginPath), server.paths)
         assertSame(saved, server.manager.session)
@@ -140,15 +140,15 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         val manager = server.manager
         manager.session = staleSession()
         assertTrue(runCatching { manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
-        assertNull(manager.requestRecoveryCode())
+    assertNull(manager.replacePassword("fixture-password"))
         assertEquals(300L, manager.authorization.value.resendSecondsRemaining)
         clock += 4.minutes
         assertEquals(60L, manager.authorization.value.resendSecondsRemaining)
-        assertNull(manager.requestRecoveryCode())
+    assertNull(manager.replacePassword("fixture-password"))
         assertEquals(1, server.paths.count { it == EiosApi.loginPath })
         clock += 1.minutes
         assertEquals(0L, manager.authorization.value.resendSecondsRemaining)
-        assertNull(manager.requestRecoveryCode())
+    assertNull(manager.replacePassword("fixture-password"))
         assertEquals(2, server.paths.count { it == EiosApi.loginPath })
         assertEquals(300L, manager.authorization.value.resendSecondsRemaining)
     }
@@ -168,7 +168,9 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         }
         server.manager.session = staleSession()
         assertTrue(runCatching { server.manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
-        val failure = runCatching { server.manager.requestRecoveryCode() }.exceptionOrNull() as EiosAuthFailure
+    val failure = runCatching {
+      server.manager.replacePassword("fixture-password")
+    }.exceptionOrNull() as EiosAuthFailure
         assertEquals(EiosAuthProblem.PASSWORD_REJECTED, failure.problem)
         val persisted = server.saved.single()
         assertTrue(persisted.passwordRejected)
@@ -180,7 +182,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         first = false
         assertNull(restored.replacePassword("replacement-password"))
         val renewed = restored.confirmRecovery("123456")
-        assertEquals("replacement-password", renewed.password)
+    assertFalse("\"password\"" in kotlinx.serialization.json.Json.encodeToString(renewed))
         assertFalse(renewed.passwordRejected)
         assertEquals(EiosAuthPhase.READY, restored.authorization.value.phase)
     }
@@ -196,7 +198,8 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         }
         server.manager.session = staleSession()
         assertTrue(runCatching { server.manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
-        assertTrue(runCatching { server.manager.requestRecoveryCode() }.exceptionOrNull() is EiosAuthFailure)
+    val rejected = runCatching { server.manager.replacePassword("fixture-password") }
+    assertTrue(rejected.exceptionOrNull() is EiosAuthFailure)
 
         val passwordRequired = server.saved.single()
         assertTrue(passwordRequired.passwordRejected)
@@ -228,7 +231,9 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
             val saved = staleSession()
             server.manager.session = saved
             assertTrue(runCatching { server.manager.restoreSession() }.exceptionOrNull() is EiosRecoveryCodeRequired)
-            val failure = runCatching { server.manager.requestRecoveryCode() }.exceptionOrNull() as EiosAuthFailure
+      val failure = runCatching {
+        server.manager.replacePassword("fixture-password")
+      }.exceptionOrNull() as EiosAuthFailure
             assertEquals(if (offline) EiosAuthProblem.OFFLINE else EiosAuthProblem.SERVICE_UNAVAILABLE, failure.problem)
             assertSame(saved, server.manager.session)
             assertTrue(server.saved.isEmpty())
@@ -245,7 +250,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
             check(release.await(5, TimeUnit.SECONDS))
             request.reply(200, "{}")
         }
-        server.manager.session = Session("fixture-login", "old", null, null, "fixture-password", AccountType.STUDENT)
+    server.manager.session = Session("fixture-login", "old", null, null, AccountType.STUDENT)
         val inFlight = async(kotlinx.coroutines.Dispatchers.Default) {
             runCatching { server.manager.read("/private", emptyMap()) }
         }
@@ -277,7 +282,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
 
     // Confirm and resend without an active challenge fail locally with zero network requests.
     val missingConfirm = runCatching {
-      server.manager.confirm("alice", "123456", "pw")
+      server.manager.confirm("alice", "123456")
     }.exceptionOrNull()
     assertEquals(EiosAuthProblem.CHALLENGE_MISSING, (missingConfirm as EiosAuthFailure).problem)
     val missingResend = runCatching {
@@ -290,7 +295,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
     assertNull(server.manager.login("alice", "pw"))
     assertEquals(1, server.paths.size)
     val wrongLoginConfirm = runCatching {
-      server.manager.confirm("bob", "123456", "pw")
+      server.manager.confirm("bob", "123456")
     }.exceptionOrNull()
     assertEquals(EiosAuthProblem.CHALLENGE_MISSING, (wrongLoginConfirm as EiosAuthFailure).problem)
     val wrongLoginResend = runCatching {
@@ -309,7 +314,7 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
     assertEquals(2, server.paths.count { it == EiosApi.loginPath })
     assertEquals(300L, server.manager.authorization.value.resendSecondsRemaining)
 
-    val confirmed = server.manager.confirm("alice", "123456", "pw")
+    val confirmed = server.manager.confirm("alice", "123456")
     assertEquals("alice", confirmed.login)
   }
 
@@ -333,13 +338,13 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
     assertNull(server.manager.login("fixture-login", "pw"))
 
     val forbidden = runCatching {
-      server.manager.confirm("fixture-login", "111111", "pw")
+      server.manager.confirm("fixture-login", "111111")
     }.exceptionOrNull()
     assertTrue(forbidden is EiosError && forbidden !is EiosAuthFailure)
     assertEquals(403, (forbidden as EiosError).http?.status)
 
     val missingToken = runCatching {
-      server.manager.confirm("fixture-login", "222222", "pw")
+      server.manager.confirm("fixture-login", "222222")
     }.exceptionOrNull()
     assertTrue(
       "Missing accessToken must be EiosInvalidResponse",
@@ -347,13 +352,13 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
     )
 
     val unknown401 = runCatching {
-      server.manager.confirm("fixture-login", "333333", "pw")
+      server.manager.confirm("fixture-login", "333333")
     }.exceptionOrNull()
     assertTrue(unknown401 is EiosError && unknown401 !is EiosAuthFailure)
     assertEquals(401, (unknown401 as EiosError).http?.status)
 
     val nestedChallenge = runCatching {
-      server.manager.confirm("fixture-login", "444444", "pw")
+      server.manager.confirm("fixture-login", "444444")
     }.exceptionOrNull()
     assertTrue(nestedChallenge is EiosInvalidResponse)
   }
@@ -392,7 +397,6 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         access = "e30.eyJleHAiOjF9.signature",
         refresh = "old-refresh",
         teacherName = null,
-        password = "fixture-password",
         accountType = AccountType.STUDENT,
         userId = 1001L,
       )
@@ -403,30 +407,34 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
       )
 
       // Unconfirmed 401 {} must NOT flip passwordRejected=true.
-      val unknownFailure = runCatching { server.manager.requestRecoveryCode() }.exceptionOrNull()
+      val unknownFailure = runCatching {
+        server.manager.replacePassword("fixture-password")
+      }.exceptionOrNull()
       assertTrue(unknownFailure is EiosError && unknownFailure !is EiosAuthFailure)
       assertFalse(server.manager.session!!.passwordRejected)
-      assertEquals(EiosAuthPhase.RECOVERY_REQUIRED, server.manager.authorization.value.phase)
+      assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, server.manager.authorization.value.phase)
       assertTrue(server.saved.isEmpty())
 
-      // Active RecoveryChallenge can be cancelled cleanly back to RECOVERY_REQUIRED.
+      // Active RecoveryChallenge can be cancelled cleanly back to PASSWORD_REQUIRED.
       loginMode = 1
-      assertNull(server.manager.requestRecoveryCode())
+      assertNull(server.manager.replacePassword("fixture-password"))
       assertEquals(EiosAuthPhase.CODE_REQUIRED, server.manager.authorization.value.phase)
       server.manager.cancelRecoveryChallenge()
-      assertEquals(EiosAuthPhase.RECOVERY_REQUIRED, server.manager.authorization.value.phase)
+      assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, server.manager.authorization.value.phase)
       assertSame(stored, server.manager.session)
 
       // Conflicting confirmed server userId (1001 vs 2002) must block recovery merge.
       loginMode = 2
-      val conflict = runCatching { server.manager.requestRecoveryCode() }.exceptionOrNull()
+      val conflict = runCatching {
+        server.manager.replacePassword("fixture-password")
+      }.exceptionOrNull()
       assertTrue(conflict is EiosSessionUnavailable)
       assertEquals(1001L, server.manager.session?.userId)
       assertTrue(server.saved.isEmpty())
 
       // Matching userId (1001 == 1001) completes recovery cleanly.
       loginMode = 3
-      val recovered = checkNotNull(server.manager.requestRecoveryCode())
+      val recovered = checkNotNull(server.manager.replacePassword("fixture-password"))
       assertEquals(1001L, recovered.userId)
       assertEquals("ok-a", recovered.access)
       assertEquals(EiosAuthPhase.READY, server.manager.authorization.value.phase)
@@ -453,7 +461,11 @@ internal class Stage8AuthTest : EiosApiTestSupport() {
         const val CODE_REQUIRED = """{"twoFactorAuthEnabled":true}"""
 
         fun staleSession() = Session(
-            "fixture-login", "e30.eyJleHAiOjF9.signature", "old-refresh", null, "fixture-password", AccountType.STUDENT
+      "fixture-login",
+      "e30.eyJleHAiOjF9.signature",
+      "old-refresh",
+      null,
+      AccountType.STUDENT,
         )
 
     }

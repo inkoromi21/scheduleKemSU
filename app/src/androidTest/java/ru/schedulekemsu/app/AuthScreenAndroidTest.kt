@@ -269,7 +269,6 @@ internal class AuthScreenAndroidTest {
       access = EXPIRED_JWT,
       refresh = "old-refresh",
       teacherName = null,
-      password = "top-secret-password",
       accountType = AccountType.STUDENT,
       passwordRejected = true,
     )
@@ -308,6 +307,8 @@ internal class AuthScreenAndroidTest {
 
       compose.runOnIdle { viewModel.startRecovery() }
       compose.onNodeWithText("Введите актуальный пароль ЭИОС").assertIsDisplayed()
+      compose.onNodeWithContentDescription("Пароль").performTextInput("top-secret-password")
+      assertFalse(viewModel.uiState.value.toString().contains("top-secret-password"))
       compose.onNodeWithText("Позже").performClick()
 
       compose.waitUntil(timeoutMillis = 5_000L) { !viewModel.uiState.value.passwordDialogVisible }

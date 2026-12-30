@@ -79,6 +79,12 @@ internal class EiosLoginDiagnostics(
 
         val source = if (identity.usesFallback) "fallback" else "system"
     val origin = if (request.headers.values("Origin").isEmpty()) "absent" else "present"
+    val referer = when (request.headers.values("Referer")) {
+      emptyList<String>() -> "absent"
+      listOf("https://eios.kemsu.ru/") -> "expected"
+      else -> "other"
+    }
+    val ms = (response.receivedResponseAtMillis - response.sentRequestAtMillis).coerceAtLeast(0)
     val langValues = request.headers.values("Accept-Language")
     val resolvedLang = identity.resolveAcceptLanguage()
     val expectedLangValues = listOfNotNull(resolvedLang.headerValue)
@@ -90,7 +96,8 @@ internal class EiosLoginDiagnostics(
         "matches=${values == listOf(identity.userAgent)} origin=$origin " +
         "langSource=${resolvedLang.source.wireLabel} lang=$langValue " +
         "langCount=${langValues.size} langMatches=$langMatches type=$type " +
-        "server=$product present=$flags protocol=${response.protocol}",
+        "server=$product present=$flags protocol=${response.protocol} " +
+        "referer=$referer durationMs=$ms",
     )
   }
 

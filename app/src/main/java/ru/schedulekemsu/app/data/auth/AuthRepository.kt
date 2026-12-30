@@ -1,7 +1,5 @@
 package ru.schedulekemsu.app.data.auth
 
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,8 +26,6 @@ internal enum class SessionChangeEvent {
  * logout coordination, and secret-free [AccountIdentity] observation over a single
  * [EiosSessionManager].
  *
- * TODO(I.4.9a): Replace stored password handling (SEC-01) here and in EiosSessionManager/LocalData
- * once supported EIOS session renewal semantics are confirmed in section I.4.
  */
 internal class AuthRepository(
   private val sessionManager: EiosSessionManager,
@@ -81,13 +77,11 @@ internal class AuthRepository(
     beforePublish = { notifySessionChanged(SessionChangeEvent.SESSION_REPLACED) },
   )
 
-  suspend fun confirm(login: String, code: String, password: String): Session =
-    sessionManager.confirm(
-      login = login,
-      code = code,
-      password = password,
-      beforePublish = { notifySessionChanged(SessionChangeEvent.SESSION_REPLACED) },
-    )
+  suspend fun confirm(login: String, code: String): Session = sessionManager.confirm(
+    login = login,
+    code = code,
+    beforePublish = { notifySessionChanged(SessionChangeEvent.SESSION_REPLACED) },
+  )
 
   suspend fun resendCode(login: String, password: String): Session? = sessionManager.resendCode(
     login = login,
@@ -96,8 +90,6 @@ internal class AuthRepository(
   )
 
   suspend fun confirmRecovery(code: String): Session = sessionManager.confirmRecovery(code)
-
-  suspend fun requestRecoveryCode(): Session? = sessionManager.requestRecoveryCode()
 
   suspend fun cancelRecoveryChallenge() {
     sessionManager.cancelRecoveryChallenge()
@@ -133,16 +125,10 @@ internal class AuthRepository(
     sessionManager.restoreSession()
   }
 
-  suspend fun restoreStoredSession(): Session? = restoreLock.withLock {
-    val existing = sessionManager.session
-    if (existing != null) {
-      return existing
+  suspend fun restoreStoredSession(): AccountIdentity? = restoreLock.withLock {
+    sessionManager.currentAccount() ?: sessionManager.restoreIfUnchanged(readStoredSession) {
+      notifySessionChanged(SessionChangeEvent.SESSION_REPLACED)
     }
-    val restored = readStoredSession() ?: return null
-    currentCoroutineContext().ensureActive()
-    if (sessionManager.session != null) return null
-    session = restored
-    sessionManager.session
   }
 
   private fun notifySessionChanged(event: SessionChangeEvent) {

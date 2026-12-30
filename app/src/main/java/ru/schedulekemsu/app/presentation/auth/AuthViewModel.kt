@@ -67,10 +67,6 @@ internal class AuthViewModel(
   private val authSubmissions = Mutex()
   private var activeOperation: ActiveOperation? = null
 
-  // Only the active initial challenge needs this value. Never persist it in UI state.
-  @Volatile
-  private var pendingPassword: String? = null
-
   private val recoveryNoticeChannel = Channel<String>(Channel.CONFLATED)
   val recoveryNotices: Flow<String> = recoveryNoticeChannel.receiveAsFlow()
 
@@ -96,7 +92,6 @@ internal class AuthViewModel(
     submit {
       if (authRepository.login(login, password) == null) {
         publish {
-          pendingPassword = password
           it.copy(pendingLogin = login, codeError = null, codeExpired = false)
         }
       }
@@ -106,12 +101,11 @@ internal class AuthViewModel(
   fun confirm(code: String) {
     val current = state.value
     val login = current.pendingLogin ?: return
-    val password = pendingPassword ?: return
     val trimmed = code.trim()
     if (trimmed.isEmpty() || current.codeExpired) return
     submit(codeStep = true) {
       try {
-        authRepository.confirm(login, trimmed, password)
+        authRepository.confirm(login, trimmed)
       } catch (error: AuthStorageUnavailable) {
         resetChallengeUi()
         throw error
@@ -124,21 +118,8 @@ internal class AuthViewModel(
 
   fun resendCode() {
     if (authRepository.authorization.value.resendSecondsRemaining > 0L) return
-    val login = state.value.pendingLogin ?: return
-    val password = pendingPassword ?: return
-    val previousDeadline = authRepository.authorization.value.resendAvailableAt
-    submit(codeStep = true) {
-      try {
-        if (authRepository.resendCode(login, password) == null &&
-          authRepository.authorization.value.resendAvailableAt !== previousDeadline
-        ) {
-          publish { it.copy(codeExpired = false) }
-        }
-      } catch (error: EiosAuthFailure) {
-        if (error.problem == EiosAuthProblem.CHALLENGE_MISSING) resetChallengeUi()
-        throw error
-      }
-    }
+    // A new email requires explicit password entry. Keep the entered login.
+    cancelCode()
   }
 
   fun cancelCode() {
@@ -164,7 +145,7 @@ internal class AuthViewModel(
         }
       }
 
-      EiosAuthPhase.RECOVERY_REQUIRED -> submit(owner, notifyRecovery = true) { sendRecoveryCode() }
+      EiosAuthPhase.RECOVERY_REQUIRED -> return
 
       else -> Unit
     }
@@ -190,7 +171,10 @@ internal class AuthViewModel(
   fun requestRecoveryCode() {
     val owner = recoveryCodeOwner() ?: return
     if (authRepository.authorization.value.resendSecondsRemaining > 0L) return
-    submit(owner, codeStep = true) { sendRecoveryCode() }
+    submit(owner, codeStep = true) {
+      authRepository.cancelRecoveryChallenge()
+      publish { it.withoutChallenge().copy(passwordDialogVisible = true) }
+    }
   }
 
   private fun recoveryCodeOwner(): AccountIdentity? {
@@ -209,7 +193,7 @@ internal class AuthViewModel(
     ) {
       return
     }
-    submit(owner) {
+    submit(owner, notifyRecovery = true) {
       showRecoveryResult(needsCode = authRepository.replacePassword(password) == null)
     }
   }
@@ -233,7 +217,6 @@ internal class AuthViewModel(
 
   override fun onCleared() {
     val job = synchronized(operationLock) {
-      pendingPassword = null
       state.update { it.withoutChallenge().copy(busy = false) }
       detachOperation()
     }
@@ -258,7 +241,6 @@ internal class AuthViewModel(
       val changed = previous != session.account &&
         previous?.matchesScheduleAccount(session.account) != true
       val job = if (changed && previous != null) detachOperation() else null
-      if (changed) pendingPassword = null
       state.update { current ->
         val synced = current.copy(account = session.account, authorization = session.authorization)
         val phase = session.authorization.phase
@@ -276,17 +258,6 @@ internal class AuthViewModel(
       job
     }
     cancelled?.cancel()
-  }
-
-  private suspend fun ActiveOperation.sendRecoveryCode() {
-    try {
-      showRecoveryResult(needsCode = authRepository.requestRecoveryCode() == null)
-    } catch (error: EiosAuthFailure) {
-      if (authRepository.authorization.value.phase != EiosAuthPhase.PASSWORD_REQUIRED) throw error
-      publish {
-        it.copy(passwordDialogVisible = true, recoveryDialogVisible = false, message = null)
-      }
-    }
   }
 
   private fun ActiveOperation.showRecoveryResult(needsCode: Boolean) {
@@ -318,7 +289,6 @@ internal class AuthViewModel(
         if (activeOperation?.owner != null) return
         if (activeOperation == null && state.value.pendingLogin == null) return
         previous = activeOperation?.job
-        pendingPassword = null
       } else if (activeOperation != null) {
         return
       }
@@ -372,7 +342,6 @@ internal class AuthViewModel(
 
   private fun ActiveOperation.resetChallengeUi() {
     publish {
-      pendingPassword = null
       it.withoutChallenge()
     }
   }

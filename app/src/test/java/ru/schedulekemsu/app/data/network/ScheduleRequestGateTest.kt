@@ -320,7 +320,6 @@ internal class ScheduleRequestGateTest : EiosApiTestSupport() {
       access = access,
       refresh = "refresh-$access",
       teacherName = null,
-      password = "secret-$login",
       accountType = AccountType.STUDENT,
       cookies = if (browser) {
         listOf(

@@ -164,6 +164,9 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       timeSource += 6.minutes
       viewModel.resendCode()
       val resent = viewModel.awaitState { state -> !state.busy && !state.codeExpired }
+      assertNull(resent.pendingLogin)
+      viewModel.login("fixture-password")
+      viewModel.awaitState { !it.busy && it.pendingLogin != null }
       assertEquals(2, loginCalls.get())
       assertNull(resent.codeError)
 
@@ -287,7 +290,6 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
         access = EXPIRED_JWT,
         refresh = "old-refresh",
         teacherName = null,
-        password = "old-password",
         accountType = AccountType.STUDENT,
         passwordRejected = true,
       )
@@ -375,29 +377,30 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       access = EXPIRED_JWT,
       refresh = "expired-refresh",
       teacherName = null,
-      password = "saved-password",
       accountType = AccountType.STUDENT,
     )
     runCatching { authRepository.restoreSession() }
-    assertEquals(EiosAuthPhase.RECOVERY_REQUIRED, authRepository.authorization.value.phase)
+    assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, authRepository.authorization.value.phase)
 
     val scope = testScope()
     val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
     try {
-      // 1st attempt: transient server failure emits a recovery notice without opening a dialog.
+      // First explicit submission fails transiently.
       val noticeDeferred = async { viewModel.recoveryNotices.first() }
       viewModel.startRecovery()
+      viewModel.awaitState { it.passwordDialogVisible }
+      viewModel.submitNewPassword("retry")
       val notice = withTimeout(5_000L) { noticeDeferred.await() }
       val afterError = viewModel.awaitState { state -> !state.busy && state.message != null }
       assertEquals(notice, afterError.message)
-      assertFalse(afterError.passwordDialogVisible)
+      assertTrue(afterError.passwordDialogVisible)
       assertFalse(afterError.recoveryDialogVisible)
 
       // Advance past the 503 overload pause before retrying recovery.
       clock.advanceBy(2.minutes)
 
-      // 2nd attempt: stored password rejected -> opens password replacement dialog.
-      viewModel.startRecovery()
+      // An explicitly entered credential is rejected.
+      viewModel.submitNewPassword("incorrect")
       val passwordDialog = viewModel.awaitState { state ->
         !state.busy && state.passwordDialogVisible
       }
@@ -417,7 +420,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun automaticRecoveryWithSavedPasswordSucceedsWithoutDialog() = runBlocking {
+  fun explicitRecoveryRequiresPasswordBeforeNetworkAccess() = runBlocking {
     val api = testApi { request ->
       when (request.url.encodedPath) {
         "/api/refresh-token" -> request.reply(403, "{}")
@@ -432,16 +435,17 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       access = EXPIRED_JWT,
       refresh = "expired-refresh",
       teacherName = null,
-      password = "saved-password",
       accountType = AccountType.STUDENT,
     )
     runCatching { authRepository.restoreSession() }
-    assertEquals(EiosAuthPhase.RECOVERY_REQUIRED, authRepository.authorization.value.phase)
+    assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, authRepository.authorization.value.phase)
 
     val scope = testScope()
     val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
     try {
       viewModel.startRecovery()
+      viewModel.awaitState { it.passwordDialogVisible }
+      viewModel.submitNewPassword("retry")
       val ready = viewModel.awaitState { state ->
         !state.busy && state.authorization.phase == EiosAuthPhase.READY
       }
@@ -744,7 +748,6 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       access = EXPIRED_JWT,
       refresh = "expired-refresh",
       teacherName = null,
-      password = "saved-password",
       accountType = AccountType.STUDENT,
     )
     runCatching { authRepository.restoreSession() }
@@ -752,6 +755,8 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
     try {
       viewModel.startRecovery()
+      viewModel.awaitState { it.passwordDialogVisible }
+      viewModel.submitNewPassword("retry")
       viewModel.awaitState { !it.busy && it.recoveryDialogVisible }
       val callsAfterChallenge = calls.get()
 
@@ -764,7 +769,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       // Explicit cancelRecoveryChallenge drops challenge and returns to RECOVERY_REQUIRED.
       viewModel.cancelRecoveryChallenge()
       val cancelled = viewModel.awaitState {
-        !it.busy && it.authorization.phase == EiosAuthPhase.RECOVERY_REQUIRED
+        !it.busy && it.authorization.phase == EiosAuthPhase.PASSWORD_REQUIRED
       }
       assertTrue(cancelled.hasSession)
       assertFalse(cancelled.recoveryDialogVisible)

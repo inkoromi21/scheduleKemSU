@@ -21,6 +21,9 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import okio.ByteString.Companion.encodeUtf8
 import ru.schedulekemsu.app.room.RoomUniversityStorage
@@ -68,6 +71,25 @@ private class AccountGeneration(val login: String?) : AbstractCoroutineContextEl
 
 private class CacheGeneration : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<CacheGeneration>
+}
+
+/** Reads authenticated payloads only. Legacy preferences historically allowed extra keys. */
+internal fun decodeStoredSession(
+  plaintext: ByteArray,
+  fromPreferences: Boolean,
+): Pair<Session, Boolean> {
+  val record = Json.parseToJsonElement(plaintext.decodeToString()) as? JsonObject
+    ?: throw AuthStorageUnavailable()
+  val obsolete = record["password"]
+  if (obsolete != null && obsolete != JsonNull) {
+    check(obsolete is JsonPrimitive && obsolete.isString)
+  }
+  val decoder = if (fromPreferences) Json { ignoreUnknownKeys = true } else Json
+  val session = decoder.decodeFromJsonElement<Session>(JsonObject(record - "password"))
+  check(session.login.isNotBlank())
+  check(session.userId == null || session.userId > 0)
+  check(session.role != AccountType.STUDENT || session.teacherName == null)
+  return session to (fromPreferences || obsolete != null)
 }
 
 internal class LocalData(
@@ -172,7 +194,7 @@ internal class LocalData(
             if (sessionFile.exists()) {
                 val data = sessionFile.readBytes()
                 if (data.firstOrNull() != FORMAT_VERSION) throw InvalidSession()
-                decodeSession(data, offset = 1, alias = KEY_ALIAS).also { bindAccount(it.login) }
+        decodeSession(data, offset = 1, alias = KEY_ALIAS)
             } else {
                 val saved = legacy.all[LEGACY_SESSION]
                 if (saved == null) {
@@ -185,10 +207,7 @@ internal class LocalData(
                     } catch (_: IllegalArgumentException) {
                         throw InvalidSession()
                     }
-                    val session = decodeSession(bytes, offset = 0, alias = LEGACY_SESSION)
-                    writeSession(session)
-                    bindAccount(session.login)
-                    session
+          decodeSession(bytes, offset = 0, alias = LEGACY_SESSION)
                 }
             }
         } catch (_: InvalidSession) {
@@ -474,9 +493,6 @@ internal class LocalData(
     }
 
     private val accountSchedulesJson = Json { ignoreUnknownKeys = true }
-  private val sessionJson = Json
-  private val legacySessionJson = Json { ignoreUnknownKeys = true }
-
     private fun readAccountSchedules(login: String): AccountSchedules {
         if (!scheduleFile.exists()) return AccountSchedules(login)
         val bytes = scheduleFile.readBytes()
@@ -578,12 +594,7 @@ internal class LocalData(
 
     private fun writeSession(session: Session) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        try {
-            cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())
-        } catch (_: KeyPermanentlyInvalidatedException) {
-            keyStore().deleteEntry(KEY_ALIAS)
-            cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())
-        }
+    cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())
         cipher.updateAAD(byteArrayOf(FORMAT_VERSION))
         val plaintext = Json.encodeToString(session).encodeToByteArray()
         val encrypted = try {
@@ -609,7 +620,7 @@ internal class LocalData(
         }
     }
 
-    private fun decodeSession(data: ByteArray, offset: Int, alias: String): Session {
+  private fun decodeSession(data: ByteArray, offset: Int, alias: String): Session {
         val ivSize = data.getOrNull(offset)?.toInt() ?: throw InvalidSession()
         val start = offset + 1 + ivSize
         if (ivSize != 12 || data.size - start <= 16) throw InvalidSession()
@@ -626,16 +637,32 @@ internal class LocalData(
         } catch (_: AEADBadTagException) {
             throw InvalidSession()
         }
-        return try {
-      val decoder = if (offset == 0) legacySessionJson else sessionJson
-      decoder.decodeFromString<Session>(plaintext.decodeToString())
-                .also { if (it.login.isBlank()) throw InvalidSession() }
-        } catch (_: SerializationException) {
-            throw InvalidSession()
-        } finally {
-            plaintext.fill(0)
-        }
+    return try {
+      restorePayload(plaintext, fromPreferences = offset == 0)
+    } finally {
+      plaintext.fill(0)
     }
+  }
+
+  /** Strip only the obsolete field after GCM authentication, before publishing any session. */
+  private fun restorePayload(plaintext: ByteArray, fromPreferences: Boolean): Session {
+    val (session, rewrite) = decodeStoredSession(plaintext, fromPreferences)
+    if (rewrite) {
+      // A mismatch or failed rewrite leaves the original files available for a later retry.
+      val cached = try {
+        readAccountSchedules(session.login).profile
+      } catch (_: InvalidSession) {
+        throw AuthStorageUnavailable()
+      }
+      check(cached == null || cached.matchesAccount(session.role, session.userId))
+      writeSession(session)
+    }
+    if (rewrite || legacy.contains(LEGACY_SESSION)) {
+      check(legacy.edit().remove(LEGACY_SESSION).commit())
+    }
+    bindAccount(session.login)
+    return session
+  }
 
     private suspend fun <T> authStorage(action: () -> T): T = storageIO { privateData(action) }
 
