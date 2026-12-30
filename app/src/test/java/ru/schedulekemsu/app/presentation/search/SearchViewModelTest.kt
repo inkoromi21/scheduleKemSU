@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +29,7 @@ import org.junit.Test
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
+import ru.schedulekemsu.app.DeadlineDispatcher
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.FakeNetworkClock
@@ -199,6 +201,106 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
       assertEquals(2, groupCalls.get())
     } finally {
       store.clear()
+      container.close()
+    }
+  }
+
+  @Test
+  fun directoryTimeoutStopsLoadingKeepsPartialGroupsSearchableAndRecoversOnRetry() = runBlocking {
+    val timer = DeadlineDispatcher(coroutineContext)
+    val vmScope = CoroutineScope(SupervisorJob() + timer)
+    val faculty10Calls = AtomicInteger()
+    val faculty20Calls = AtomicInteger()
+    val faculty20Blocked = CompletableDeferred<Unit>()
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val policy = NetworkPolicy(maxConcurrentRequests = 1)
+    val network = testCoordinator(clock, policy)
+    val api = testApi(coordinator = network) { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/teacherList" ->
+          request.reply(200, """{"teacherList":[{"prepId":1,"fio":"Иванов Иван"}]}""")
+
+        "/api/schedule/integration/facultyList" -> request.reply(
+          200,
+          """{"result":[""" +
+            """{"Id":10,"Faculty":"Институт автоматики"},""" +
+            """{"Id":20,"Faculty":"Институт цифры"}]}""",
+        )
+
+        "/api/schedule/integration/groupList" -> when (request.url.parameters["facultyId"]) {
+          "10" -> {
+            faculty10Calls.incrementAndGet()
+            request.reply(200, """{"result":[{"Id":42,"GroupName":"ПИ-251"}]}""")
+          }
+
+          "20" -> {
+            if (faculty20Calls.incrementAndGet() == 1) {
+              faculty20Blocked.complete(Unit)
+              awaitCancellation()
+            }
+            request.reply(200, """{"result":[{"Id":55,"GroupName":"БИ-251"}]}""")
+          }
+
+          else -> request.reply(404, "{}")
+        }
+
+        else -> request.reply(404, "{}")
+      }
+    }
+    val container = createContainer(api = api, clock = clock, network = network, policy = policy)
+    try {
+      container.authRepository.session = studentSession("student-timeout")
+      val viewModel = SearchViewModel(
+        directoryRepository = container.directoryRepository,
+        authRepository = container.authRepository,
+        network = container.network,
+        networkStatus = container.networkStatus,
+        cacheClearState = container.settingsRepository.cacheClearState,
+        filterDispatcher = Dispatchers.Unconfined,
+        coroutineScope = vmScope,
+      )
+      viewModel.openSearch()
+      faculty20Blocked.await()
+      timer.advanceBy(60_000L)
+      val afterTimeout = viewModel.awaitState { state ->
+        state.directoryLoading.isEmpty() && Catalog.GROUPS in state.directoryErrors
+      }
+      assertFalse(afterTimeout.isLoading)
+      assertEquals(
+        "Не удалось обновить данные. Попробуйте позже.",
+        afterTimeout.directoryErrors[Catalog.GROUPS],
+      )
+
+      // Partial groups remain searchable while the timeout warning is shown.
+      viewModel.updateCategory(ScheduleSearchCategory.GROUPS)
+      viewModel.updateQuery("пи 251")
+      val partialMatch = viewModel.awaitState { state ->
+        state.category == ScheduleSearchCategory.GROUPS &&
+          state.resultsReady &&
+          state.results.singleOrNull()?.institutes?.values?.flatten()?.map { it.choice.id } ==
+          listOf(42)
+      }
+      assertFalse(partialMatch.isLoading)
+      assertEquals("Не удалось обновить данные. Попробуйте позже.", partialMatch.error)
+
+      // Explicit user retry fetches only the missing faculty and clears the error.
+      viewModel.updateQuery("")
+      viewModel.retry(ScheduleSearchCategory.GROUPS)
+      val recovered = viewModel.awaitState { state ->
+        state.directoryLoading.isEmpty() &&
+          state.directoryErrors.isEmpty() &&
+          state.directories[Catalog.GROUPS]?.size == 2
+      }
+      assertEquals(1, faculty10Calls.get())
+      assertEquals(2, faculty20Calls.get())
+      assertFalse(recovered.isLoading)
+      assertNull(recovered.error)
+      assertEquals(
+        listOf("БИ-251", "ПИ-251"),
+        recovered.directories.getValue(Catalog.GROUPS).map { it.choice.name },
+      )
+    } finally {
+      vmScope.cancel()
       container.close()
     }
   }

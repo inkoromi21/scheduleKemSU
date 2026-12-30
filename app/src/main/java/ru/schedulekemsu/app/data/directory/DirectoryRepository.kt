@@ -4,6 +4,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -38,6 +39,7 @@ import ru.schedulekemsu.app.ScheduleDirectoryEntry
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.SystemNetworkClock
 import ru.schedulekemsu.app.TimeTable
+import ru.schedulekemsu.app.awaitScheduleResult
 import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
@@ -123,19 +125,37 @@ internal class DirectoryRepository(
     pendingGroups.values.flatMap { part -> part.entries }
   }
 
+  /**
+   * Loads [catalog] into local/in-memory storage under the per-catalog mutex, bounded by
+   * [timeoutMillis] so neither direct callers nor lock-queued waiters can hang indefinitely.
+   */
   suspend fun loadScheduleDirectory(
     catalog: Catalog,
     onFirstGroups: suspend () -> Unit = {},
     force: Boolean = false,
     online: () -> Boolean = { true },
+    timeoutMillis: Long = DEFAULT_DIRECTORY_TIMEOUT_MS,
   ): Boolean {
     val lock = directoryLocks[catalog] ?: return false
     val initialEpoch = requestGate.currentEpoch()
     val initialCacheEpoch = cacheEpoch
     val initialAccount = authorizedClient.currentAccount() ?: throw EiosSessionUnavailable()
     val guard = LoadGuard(initialEpoch, initialCacheEpoch, initialAccount, local?.accountContext)
-    return lock.withLock {
-      loadLockedDirectory(catalog, guard, onFirstGroups, force, online)
+    return try {
+      awaitScheduleResult(timeoutMillis) {
+        lock.withLock {
+          loadLockedDirectory(catalog, guard, onFirstGroups, force, online)
+        }
+      }
+    } catch (timeout: TimeoutCancellationException) {
+      logDirectoryTimeout(catalog, timeoutMillis)
+      throw timeout
+    } catch (cancelled: CancellationException) {
+      diagnosticLog("CATALOG_CANCELLED $catalog")
+      throw cancelled
+    } catch (error: Exception) {
+      logDirectoryFailure(catalog, guard, timeoutMillis, error)
+      throw error
     }
   }
 
@@ -408,7 +428,34 @@ internal class DirectoryRepository(
     diagnosticLog("$tag $catalog count=$count")
   }
 
+  private fun logDirectoryTimeout(catalog: Catalog, timeoutMillis: Long) {
+    val partial = if (catalog == Catalog.GROUPS) partialGroups().size else 0
+    diagnosticLog("CATALOG_TIMEOUT $catalog timeoutMs=$timeoutMillis partial=$partial")
+  }
+
+  private fun logDirectoryFailure(
+    catalog: Catalog,
+    guard: LoadGuard,
+    timeoutMillis: Long,
+    error: Exception,
+  ) {
+    val ownerRejected = error is EiosSessionUnavailable && !synchronized(directoryCache) {
+      isOwnerCurrentLocked(guard)
+    }
+    if (ownerRejected) {
+      diagnosticLog("CATALOG_REJECTED $catalog")
+      return
+    }
+    val category = NetworkFailure.classify(error).kind
+    if (category == NetworkFailureKind.TIMEOUT) {
+      logDirectoryTimeout(catalog, timeoutMillis)
+    } else {
+      diagnosticLog("CATALOG_FAILED $catalog category=$category")
+    }
+  }
+
   private companion object {
+    const val DEFAULT_DIRECTORY_TIMEOUT_MS = 60_000L
     const val MAX_GROUP_BATCH_SIZE = 3
     val HTTP_OK_RANGE = 200..299
     val HTTP_SERVER_ERROR_RANGE = 500..599

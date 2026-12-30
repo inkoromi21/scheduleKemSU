@@ -34,6 +34,7 @@ import ru.schedulekemsu.app.ScheduleNavigationRequest
 import ru.schedulekemsu.app.ScheduleSynchronization
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.awaitScheduleResult
+import ru.schedulekemsu.app.cacheReadFailure
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
@@ -326,8 +327,8 @@ internal class OwnScheduleViewModel(
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
-      } catch (_: Exception) {
-        // Retain the displayed versions when local storage is unavailable.
+      } catch (error: Exception) {
+        error.cacheReadFailure(screen.value.visibleSchedule != null).record()
       }
     }
   }
@@ -421,7 +422,8 @@ internal class OwnScheduleViewModel(
     if (!canRunPersonalSync(account, syncToken, userRequested)) {
       return
     }
-    val personalKey = OwnScheduleUiState(current).personalKey
+    val personalKey = OwnScheduleUiState(screen.value).personalKey
+      ?: OwnScheduleUiState(current).personalKey
     val context = PersonalSyncContext(
       account = account,
       syncToken = syncToken,
@@ -615,11 +617,16 @@ internal class OwnScheduleViewModel(
       return false
     }
     val key = if (context.userRequested) {
-      context.unavailable.lastOrNull() ?: context.personalKey
+      context.unavailable.lastOrNull()
+        ?: context.personalKey
+        ?: OwnScheduleUiState(screen.value).personalKey
     } else {
-      context.personalKey
+      context.personalKey ?: OwnScheduleUiState(screen.value).personalKey
     }
-    val hasCached = key != null && cacheFor(context.syncAccount())?.scheduleFor(key) != null
+    val hasCached = key != null && (
+      cacheFor(context.syncAccount())?.scheduleFor(key) != null ||
+        screen.value.visibleSchedule?.choice?.key == key
+      )
     val failure = error.failureFor(
       FailedOperation.PERSONAL,
       hasCached,
@@ -633,10 +640,7 @@ internal class OwnScheduleViewModel(
     } else {
       PersonalScheduleAvailability.TEMPORARILY_UNAVAILABLE
     }
-    if (key != null &&
-      key !in context.received &&
-      (context.userRequested || key !in context.unavailable)
-    ) {
+    if (key != null && (context.userRequested || key !in context.unavailable)) {
       markRefreshFailed(key, context.syncAccount(), failure.message)
     }
     initialScheduleFailed(failure.message, context.syncAccount(), availability)
@@ -770,8 +774,8 @@ internal class OwnScheduleViewModel(
       }
     } catch (cancelled: CancellationException) {
       throw cancelled
-    } catch (_: Exception) {
-      // Keep the last known calendar if local storage is unavailable.
+    } catch (error: Exception) {
+      error.cacheReadFailure(screen.value.visibleSchedule != null).record()
     }
   }
 

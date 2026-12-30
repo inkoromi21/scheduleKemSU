@@ -9,8 +9,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -18,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Catalog
+import ru.schedulekemsu.app.DeadlineDispatcher
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.EiosAuthFailure
@@ -26,8 +30,11 @@ import ru.schedulekemsu.app.EiosConnectionSecurityFailure
 import ru.schedulekemsu.app.EiosError
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.EiosSessionUnavailable
+import ru.schedulekemsu.app.EiosTransientFailure
 import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.NetworkCoordinator
+import ru.schedulekemsu.app.NetworkFailure
+import ru.schedulekemsu.app.NetworkFailureKind
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.Session
@@ -653,6 +660,7 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
     clock: FakeNetworkClock = FakeNetworkClock(1_000_000L),
     policy: NetworkPolicy = NetworkPolicy(),
     browser: Boolean = false,
+    diagnosticLog: (String) -> Unit = {},
   ): TestBundle {
     val sessions = EiosSessionManager(api) {}
     val authRepository = AuthRepository(sessions)
@@ -671,6 +679,7 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
       policy = policy,
       clock = clock,
       browser = browser,
+      diagnosticLog = diagnosticLog,
     )
     val cacheStore = ScheduleCacheStore(authorizedClient)
     val calendarRepository = AcademicCalendarRepository(
@@ -758,5 +767,118 @@ internal class DirectoryRepositoryTest : EiosApiTestSupport() {
       ownScheduleRepository = ownScheduleRepository,
       settingsRepository = settingsRepository,
     )
+  }
+
+  @Test
+  fun directLoadScheduleDirectoryEnforcesBoundedTotalTimeoutAndReleasesLock() = runBlocking {
+    val timer = DeadlineDispatcher(coroutineContext)
+    val entered = CompletableDeferred<Unit>()
+    val calls = AtomicInteger()
+    val api = testApi { request ->
+      if (calls.incrementAndGet() == 1) {
+        entered.complete(Unit)
+        awaitCancellation()
+      }
+      request.reply(200, """{"teacherList":[{"prepId":7,"fio":"Иванов"}]}""")
+    }
+    val bundle = createBundle(api)
+    val first = async(timer) {
+      runCatching {
+        bundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS)
+      }.exceptionOrNull()
+    }
+    entered.await()
+    timer.advanceBy(59_999L)
+    assertTrue(first.isActive)
+    timer.advanceBy(1L)
+    val error = withTimeout(2_000L) { first.await() }
+    assertTrue("Expected EiosTransientFailure, got $error", error is EiosTransientFailure)
+    assertEquals(NetworkFailureKind.TIMEOUT, NetworkFailure.classify(error as Exception).kind)
+
+    // Lock must be released cleanly so a subsequent load succeeds immediately.
+    assertTrue(bundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS))
+    assertEquals(2, calls.get())
+    assertEquals(
+      listOf("Иванов"),
+      bundle.directoryRepository.scheduleDirectory(ScheduleKind.TEACHER).map { it.choice.name },
+    )
+  }
+
+  @Test
+  fun diagnosticsDistinguishTimeoutCancellationNetworkFailureAndRejectedOwner() = runBlocking {
+    val logs = CopyOnWriteArrayList<String>()
+
+    // 1. Timeout
+    val timer = DeadlineDispatcher(coroutineContext)
+    val timeoutEntered = CompletableDeferred<Unit>()
+    val timeoutApi = testApi {
+      timeoutEntered.complete(Unit)
+      awaitCancellation()
+    }
+    val timeoutBundle = createBundle(timeoutApi, diagnosticLog = logs::add)
+    val timedOut = async(timer) {
+      runCatching {
+        timeoutBundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS)
+      }.exceptionOrNull()
+    }
+    timeoutEntered.await()
+    timer.advanceBy(60_000L)
+    assertTrue(withTimeout(2_000L) { timedOut.await() } is EiosTransientFailure)
+
+    // 2. External cancellation
+    val cancelEntered = CompletableDeferred<Unit>()
+    val cancelApi = testApi {
+      cancelEntered.complete(Unit)
+      awaitCancellation()
+    }
+    val cancelBundle = createBundle(cancelApi, diagnosticLog = logs::add)
+    val cancelledJob = async {
+      cancelBundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS)
+    }
+    cancelEntered.await()
+    cancelledJob.cancelAndJoin()
+
+    // 3. Network/HTTP failure
+    val failApi = testApi { request -> request.reply(500, "{}") }
+    val failBundle = createBundle(failApi, diagnosticLog = logs::add)
+    assertTrue(
+      runCatching {
+        failBundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS)
+      }.isFailure,
+    )
+
+    // 4. Stale owner rejection (cache cleared mid-load)
+    val rejectEntered = CompletableDeferred<Unit>()
+    val rejectRelease = CompletableDeferred<Unit>()
+    val rejectApi = testApi { request ->
+      rejectEntered.complete(Unit)
+      rejectRelease.await()
+      request.reply(200, """{"teacherList":[{"prepId":1,"fio":"Старый"}]}""")
+    }
+    val rejectBundle = createBundle(rejectApi, diagnosticLog = logs::add)
+    val rejected = async {
+      runCatching {
+        rejectBundle.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS)
+      }.exceptionOrNull()
+    }
+    rejectEntered.await()
+    rejectBundle.directoryRepository.clearMemoryCache()
+    rejectRelease.complete(Unit)
+    assertTrue(rejected.await() is EiosSessionUnavailable)
+
+    assertTrue("Missing CATALOG_TIMEOUT in $logs", logs.any { it.startsWith("CATALOG_TIMEOUT ") })
+    assertTrue(
+      "Missing CATALOG_CANCELLED in $logs",
+      logs.any { it.startsWith("CATALOG_CANCELLED ") },
+    )
+    assertTrue("Missing CATALOG_FAILED in $logs", logs.any { it.startsWith("CATALOG_FAILED ") })
+    assertTrue(
+      "Missing CATALOG_REJECTED in $logs",
+      logs.any { it.startsWith("CATALOG_REJECTED ") },
+    )
+    val joined = logs.joinToString("\n")
+    assertFalse(joined.contains("access-1"))
+    assertFalse(joined.contains("refresh-1"))
+    assertFalse(joined.contains("student-1"))
   }
 }

@@ -2,7 +2,6 @@ package ru.schedulekemsu.app.data.schedule.external
 
 import ru.schedulekemsu.app.CacheFreshness
 import ru.schedulekemsu.app.Choice
-import ru.schedulekemsu.app.EiosTransientFailure
 import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.NetworkClock
 import ru.schedulekemsu.app.NetworkPolicy
@@ -82,11 +81,8 @@ internal class ExternalScheduleRepository(
       return null
     }
     val saved = cacheStore.persistSchedules(listOf(loaded), ::allowed, canWrite)
-    if (!allowed()) {
+    if (!allowed() || !canWrite() || saved.isEmpty()) {
       return null
-    }
-    if (saved.isEmpty()) {
-      throw EiosTransientFailure()
     }
     return loaded
   }

@@ -27,7 +27,10 @@ internal class PhotoHttpFailure(val http: NetworkHttpInfo) : IOException()
 internal enum class NetworkFailureKind {
     UNAUTHORIZED, FORBIDDEN, NOT_FOUND, REQUEST_TIMEOUT, RATE_LIMITED, SERVER, OTHER_HTTP,
     OFFLINE, DNS, TIMEOUT, TLS, PROTOCOL, CONNECTION_SECURITY, IO, INVALID_RESPONSE,
-    AUTHORIZATION, SERVICE_UNAVAILABLE, OTHER
+  AUTHORIZATION,
+  SERVICE_UNAVAILABLE,
+  STORAGE,
+  OTHER,
 }
 
 // Diagnostic classification only. No retry or session decisions are made here.
@@ -53,8 +56,14 @@ internal class NetworkFailure private constructor(
             val problem = causes.filterIsInstance<EiosAuthFailure>().firstOrNull()?.problem
             val kind = when {
                 http != null && http.status !in 200..299 -> httpKind(http.status)
-                causes.any { it is SSLException || it is CertificateException || it is CertPathValidatorException } ->
-                    NetworkFailureKind.TLS
+
+        isLocalStorageCause(causes) -> NetworkFailureKind.STORAGE
+
+        causes.any {
+          it is SSLException ||
+            it is CertificateException ||
+            it is CertPathValidatorException
+        } -> NetworkFailureKind.TLS
                 causes.any { it is ProtocolException } -> NetworkFailureKind.PROTOCOL
                 causes.any { it is EiosConnectionSecurityFailure } -> NetworkFailureKind.CONNECTION_SECURITY
                 causes.any { it is EiosInvalidResponse || it is InvalidPhoto || it is SerializationException } -> NetworkFailureKind.INVALID_RESPONSE
@@ -69,6 +78,12 @@ internal class NetworkFailure private constructor(
             }
             return NetworkFailure(kind, http, problem)
         }
+
+    private fun isLocalStorageCause(causes: List<Throwable>): Boolean = causes.any { cause ->
+      cause is AuthStorageUnavailable ||
+        cause is AuthSessionLost ||
+        cause is LocalStorageFailure
+    }
 
         private fun httpKind(status: Int) = when (status) {
             401 -> NetworkFailureKind.UNAUTHORIZED

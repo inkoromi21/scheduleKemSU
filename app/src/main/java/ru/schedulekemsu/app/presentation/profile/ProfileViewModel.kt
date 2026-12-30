@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.FailedOperation
 import ru.schedulekemsu.app.NetworkCoordinator
+import ru.schedulekemsu.app.NetworkFailureKind
 import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.ProfileCache
@@ -591,7 +592,7 @@ internal class ProfileViewModel(
     val message = when {
       failure.recovery != null -> AUTH_REQUIRED_MESSAGE
 
-      hasProfile ->
+      hasProfile && failure.category == NetworkFailureKind.OTHER ->
         "Не удалось полностью обновить профиль. Доступные сохранённые данные показаны ниже."
 
       else -> failure.message
@@ -602,7 +603,7 @@ internal class ProfileViewModel(
       } else {
         current.copy(
           profileMessage = message,
-          profileRetryable = failure.recovery == null,
+          profileRetryable = failure.retryable,
         )
       }
     }

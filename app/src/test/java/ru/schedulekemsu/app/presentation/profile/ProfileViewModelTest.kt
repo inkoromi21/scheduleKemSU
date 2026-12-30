@@ -149,6 +149,35 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
   }
 
   @Test
+  fun cachedProfilePreservesForbiddenReasonAndDisablesRetry() = runBlocking {
+    val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+    val api = testApi(coordinator = testCoordinator(clock)) { request ->
+      request.reply(403, """{"message":"access denied"}""")
+    }
+    val container = createContainer(api = api, clock = clock)
+    val store = ViewModelStore()
+    try {
+      container.authRepository.session = studentSession("student-profile-403")
+      container.profileRepository.saveProfile(
+        UserProfile(role = AccountType.STUDENT, name = "Кэшированный Студент"),
+      )
+      val viewModel = ViewModelProvider(store, container.profileViewModelFactory)[
+        ProfileViewModel::class.java,
+      ]
+      viewModel.onProfileScreenVisible(true)
+      val failed = viewModel.awaitState { state ->
+        !state.profileLoading && state.profileMessage != null
+      }
+      assertEquals("Кэшированный Студент", failed.profile?.name)
+      assertEquals("ЭИОС отказала в доступе.", failed.profileMessage)
+      assertFalse(failed.profileRetryable)
+    } finally {
+      store.clear()
+      container.close()
+    }
+  }
+
+  @Test
   fun preservesOfflineCachedProfileAndRefreshesAutomaticallyOnReconnect() = runBlocking {
     val profileCalls = AtomicInteger()
     val networkCalls = AtomicInteger()

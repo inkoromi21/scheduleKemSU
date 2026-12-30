@@ -73,6 +73,8 @@ internal object ProfileDiagnostics : AbstractCoroutineContextElement(Key) {
         is EiosTransientFailure -> "transient_eios"
         is EiosInvalidResponse -> "invalid_response"
         is AuthStorageUnavailable -> "storage_unavailable"
+    is AuthSessionLost -> "session_lost"
+    is LocalStorageFailure -> "storage_failure"
         is EiosError -> "eios_error"
         is SocketTimeoutException -> "timeout"
         is UnknownHostException -> "dns"

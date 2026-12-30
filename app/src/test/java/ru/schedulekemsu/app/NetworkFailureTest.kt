@@ -15,7 +15,10 @@ import java.io.IOException
 import java.net.ProtocolException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.KeyStoreException
+import javax.crypto.AEADBadTagException
 import javax.net.ssl.SSLHandshakeException
+import kotlinx.serialization.SerializationException
 
 internal class NetworkFailureTest : EiosApiTestSupport() {
     private fun manager(response: (Request) -> Response) =
@@ -185,4 +188,91 @@ internal class NetworkFailureTest : EiosApiTestSupport() {
         assertFalse(result.toString().contains("sensitive"))
         assertFalse(http.toString().contains("sensitive"))
     }
+
+  @Test
+  fun localStorageFailuresPreserveSanitizedCauseAndClassifyAsStorage() {
+    val rawCauses = listOf(
+      IOException("/data/student_secret/account-schedules.bin") to "IOException",
+      SerializationException("""{"login":"secret_login","access":"jwt-token-123"}""") to
+        "SerializationException",
+      AEADBadTagException("tag-secret") to "AEADBadTagException",
+      KeyStoreException("keystore-secret") to "KeyStoreException",
+      IllegalStateException("state-secret") to "IllegalStateException",
+    )
+    for ((raw, expectedType) in rawCauses) {
+      val sanitized = sanitizeLocalStorageCause(raw)
+      assertEquals(expectedType, sanitized.javaClass.simpleName)
+      assertFalse(sanitized.message.orEmpty().contains("secret"))
+      assertFalse(sanitized.message.orEmpty().contains("jwt-token-123"))
+
+      val wrapped = authStorageUnavailable(raw)
+      val classified = NetworkFailure.classify(wrapped)
+      assertEquals(NetworkFailureKind.STORAGE, classified.kind)
+      assertFalse(classified.isTransportFailure)
+      assertEquals(expectedType, wrapped.cause?.javaClass?.simpleName)
+    }
+
+    val lost = authSessionLost(AEADBadTagException("cipher-secret"))
+    assertEquals(NetworkFailureKind.STORAGE, NetworkFailure.classify(lost).kind)
+    assertEquals("AEADBadTagException", lost.cause?.javaClass?.simpleName)
+
+    val localFailure = asLocalStorageFailure(IOException("sqlite-secret-path"))
+    assertTrue(localFailure is LocalStorageFailure)
+    assertEquals(NetworkFailureKind.STORAGE, NetworkFailure.classify(localFailure).kind)
+    assertEquals("IOException", localFailure.cause?.javaClass?.simpleName)
+    assertFalse(localFailure.cause?.message.orEmpty().contains("sqlite-secret-path"))
+
+    val cancelled = CancellationException("cancelled")
+    assertSame(
+      cancelled,
+      assertThrows(CancellationException::class.java) { sanitizeLocalStorageCause(cancelled) },
+    )
+    assertSame(
+      cancelled,
+      assertThrows(CancellationException::class.java) { asLocalStorageFailure(cancelled) },
+    )
+    assertSame(
+      cancelled,
+      assertThrows(CancellationException::class.java) { authStorageUnavailable(cancelled) },
+    )
+    assertSame(
+      cancelled,
+      assertThrows(CancellationException::class.java) { authSessionLost(cancelled) },
+    )
+  }
+
+  @Test
+  fun localStorageSanitizationStripsSuppressedAndNestedSecretsAcrossExceptionChain() {
+    val nestedSecret = RuntimeException("secret-nested-password-123")
+    val unknownWithSecrets = RuntimeException("secret-refresh-token-456", nestedSecret).apply {
+      addSuppressed(IOException("secret-suppressed-cookie-789"))
+    }
+    val wrappedUnknown = authStorageUnavailable(unknownWithSecrets)
+    assertEquals(NetworkFailureKind.STORAGE, NetworkFailure.classify(wrappedUnknown).kind)
+    val unknownDump = wrappedUnknown.stackTraceToString()
+    assertFalse(unknownDump.contains("secret-nested-password-123"))
+    assertFalse(unknownDump.contains("secret-refresh-token-456"))
+    assertFalse(unknownDump.contains("secret-suppressed-cookie-789"))
+    assertTrue(wrappedUnknown.suppressed.isEmpty())
+    assertTrue(wrappedUnknown.cause?.suppressed.orEmpty().isEmpty())
+
+    val bareUnavailableWithSuppressed = AuthStorageUnavailable().apply {
+      addSuppressed(IOException("secret-suppressed-token-999"))
+    }
+    val rewrapped = authStorageUnavailable(bareUnavailableWithSuppressed)
+    val rewrappedDump = rewrapped.stackTraceToString()
+    assertFalse(rewrappedDump.contains("secret-suppressed-token-999"))
+    assertTrue(rewrapped.suppressed.isEmpty())
+    assertTrue(rewrapped.cause?.suppressed.orEmpty().isEmpty())
+  }
+
+  @Test
+  fun decodeStoredSessionSanitizesMalformedJsonWithoutLeakingTokens() {
+    val malformed = """{"login":"secret_user","access":"secret_jwt_token","bad":"""
+    val error = assertThrows(SerializationException::class.java) {
+      decodeStoredSession(malformed.encodeToByteArray(), fromPreferences = false)
+    }
+    assertFalse(error.message.orEmpty().contains("secret_user"))
+    assertFalse(error.message.orEmpty().contains("secret_jwt_token"))
+  }
 }

@@ -306,7 +306,8 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
         GROUP_CHOICE.key in state.refreshErrors && GROUP_CHOICE.key !in state.manualRefreshes
       }
       assertNotNull(failed.visibleSchedule)
-      assertNotNull(failed.refreshMessages[GROUP_CHOICE.key])
+      assertEquals(FIXED_NOW_MILLIS, failed.visibleSchedule?.snapshot?.receivedAt)
+      assertEquals("ЭИОС временно недоступна.", failed.refreshMessages[GROUP_CHOICE.key])
 
       // Retry manual refresh succeeds -> clears refresh error and keeps schedule visible.
       failGroupRefresh.set(false)
@@ -316,12 +317,64 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
         GROUP_CHOICE.key !in state.refreshErrors && GROUP_CHOICE.key !in state.manualRefreshes
       }
       assertNotNull(recovered.visibleSchedule)
+      assertEquals(clock.epochMillis(), recovered.visibleSchedule?.snapshot?.receivedAt)
       assertNull(recovered.refreshMessages[GROUP_CHOICE.key])
     } finally {
       store.clear()
       container.close()
     }
   }
+
+  @Test
+  fun partialPersonalSyncAccessDenialSurfacesForbiddenReasonAlongsidePartialSchedule() =
+    runBlocking {
+      val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
+      val twoWeeks = """{"success":true,"result":[{"Id":201,"Num":1},{"Id":202,"Num":2}]}"""
+      val api = testApi(coordinator = testCoordinator(clock)) { req ->
+        when (req.url.encodedPath) {
+          "/api/schedule/integration/currentGroupList" -> req.reply(200, OWN_GROUPS)
+
+          "/api/schedule/integration/currentDayInfo" -> req.reply(200, CURRENT_DAY_INFO)
+
+          "/api/schedule/integration/weekList" -> req.reply(200, twoWeeks)
+
+          "/api/schedule/integration/getGroupSheduleTable" -> {
+            if (req.url.parameters["semesterWeekId"] == "202") {
+              req.reply(403, """{"message":"denied"}""")
+            } else {
+              req.reply(200, GROUP_RESPONSE)
+            }
+          }
+
+          else -> req.reply(503, "{}")
+        }
+      }
+      val container = createContainer(
+        api = api,
+        clock = clock,
+        readStoredSession = { studentSession("student-partial-403") },
+      )
+      val store = ViewModelStore()
+      try {
+        val shell = ViewModelProvider(store, container.appSessionViewModelFactory)[
+          AppSessionViewModel::class.java,
+        ]
+        val viewModel = ViewModelProvider(store, container.ownScheduleViewModelFactory)[
+          OwnScheduleViewModel::class.java,
+        ]
+        withTimeout(5_000L) { shell.appState.first { app -> app.ready && app.hasSession } }
+        viewModel.onScreenStarted()
+        val settled = viewModel.awaitSchedule { state ->
+          state.visibleSchedule != null && !state.personalSyncActive && state.sync.partial
+        }
+        assertTrue(GROUP_CHOICE.key in settled.refreshErrors)
+        assertEquals("ЭИОС отказала в доступе.", settled.refreshMessages[GROUP_CHOICE.key])
+        assertNotNull(settled.visibleSchedule)
+      } finally {
+        store.clear()
+        container.close()
+      }
+    }
 
   @Test
   fun offlineModePreservesCachedScheduleAndReconnectDoesNotBlockConnectionCollection() =

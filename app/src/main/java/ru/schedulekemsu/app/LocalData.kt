@@ -42,11 +42,11 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
 internal class AuthStorageUnavailable : Exception(
-    "Защищённое хранилище недоступно. Попробуйте ещё раз."
+  "Защищённое хранилище недоступно. Попробуйте ещё раз.",
 )
 
 internal class AuthSessionLost : Exception(
-    "Сохранённая сессия повреждена или её ключ недоступен. Войдите в ЭИОС снова."
+  "Сохранённая сессия повреждена или её ключ недоступен. Войдите в ЭИОС снова.",
 )
 
 @Serializable
@@ -78,14 +78,21 @@ internal fun decodeStoredSession(
   plaintext: ByteArray,
   fromPreferences: Boolean,
 ): Pair<Session, Boolean> {
-  val record = Json.parseToJsonElement(plaintext.decodeToString()) as? JsonObject
-    ?: throw AuthStorageUnavailable()
+  val record = try {
+    Json.parseToJsonElement(plaintext.decodeToString()) as? JsonObject
+  } catch (error: SerializationException) {
+    throw sanitizeLocalStorageCause(error)
+  } ?: throw authStorageUnavailable(IllegalStateException("Invalid stored session payload"))
   val obsolete = record["password"]
   if (obsolete != null && obsolete != JsonNull) {
     check(obsolete is JsonPrimitive && obsolete.isString)
   }
   val decoder = if (fromPreferences) Json { ignoreUnknownKeys = true } else Json
-  val session = decoder.decodeFromJsonElement<Session>(JsonObject(record - "password"))
+  val session = try {
+    decoder.decodeFromJsonElement<Session>(JsonObject(record - "password"))
+  } catch (error: SerializationException) {
+    throw sanitizeLocalStorageCause(error)
+  }
   check(session.login.isNotBlank())
   check(session.userId == null || session.userId > 0)
   check(session.role != AccountType.STUDENT || session.teacherName == null)
@@ -204,15 +211,15 @@ internal class LocalData(
                     if (saved !is String) throw InvalidSession()
                     val bytes = try {
                         Base64.decode(saved, Base64.NO_WRAP)
-                    } catch (_: IllegalArgumentException) {
-                        throw InvalidSession()
+          } catch (error: IllegalArgumentException) {
+            throw InvalidSession(sanitizeLocalStorageCause(error))
                     }
           decodeSession(bytes, offset = 0, alias = LEGACY_SESSION)
                 }
             }
-        } catch (_: InvalidSession) {
+    } catch (error: InvalidSession) {
             clearAccountData()
-            throw AuthSessionLost()
+      throw authSessionLost(error.cause)
         }
     }
 
@@ -496,16 +503,25 @@ internal class LocalData(
     private fun readAccountSchedules(login: String): AccountSchedules {
         if (!scheduleFile.exists()) return AccountSchedules(login)
         val bytes = scheduleFile.readBytes()
-        if (bytes.firstOrNull() != FORMAT_VERSION || bytes.getOrNull(1)?.toInt() != 12 || bytes.size <= 30) {
-            throw InvalidSession()
-        }
-        val key = keyStore().getKey(KEY_ALIAS, null) as? SecretKey ?: throw InvalidSession()
+    if (bytes.firstOrNull() != FORMAT_VERSION ||
+      bytes.getOrNull(1)?.toInt() != 12 ||
+      bytes.size <= 30
+    ) {
+      throw InvalidSession(IllegalStateException("Invalid local schedule cache format"))
+    }
+    val key = keyStore().getKey(KEY_ALIAS, null) as? SecretKey
+      ?: throw InvalidSession(IllegalStateException("Missing local schedule cache key"))
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 2, 12))
         cipher.updateAAD(SCHEDULE_AAD)
         val payload = cipher.doFinal(bytes, 14, bytes.size - 14)
         return try {
-            accountSchedulesJson.decodeFromString<AccountSchedules>(payload.decodeToString()).also { check(it.login == login) }
+      val decoded = try {
+        accountSchedulesJson.decodeFromString<AccountSchedules>(payload.decodeToString())
+      } catch (error: SerializationException) {
+        throw sanitizeLocalStorageCause(error)
+      }
+      decoded.also { check(it.login == login) }
         } finally {
             payload.fill(0)
         }
@@ -621,21 +637,25 @@ internal class LocalData(
     }
 
   private fun decodeSession(data: ByteArray, offset: Int, alias: String): Session {
-        val ivSize = data.getOrNull(offset)?.toInt() ?: throw InvalidSession()
-        val start = offset + 1 + ivSize
-        if (ivSize != 12 || data.size - start <= 16) throw InvalidSession()
-        val key = keyStore().getKey(alias, null) as? SecretKey ?: throw InvalidSession()
+    val ivSize = data.getOrNull(offset)?.toInt()
+      ?: throw InvalidSession(IllegalStateException("Invalid stored session header"))
+    val start = offset + 1 + ivSize
+    if (ivSize != 12 || data.size - start <= 16) {
+      throw InvalidSession(IllegalStateException("Invalid stored session format"))
+    }
+    val key = keyStore().getKey(alias, null) as? SecretKey
+      ?: throw InvalidSession(IllegalStateException("Missing stored session key"))
         val cipher = Cipher.getInstance(TRANSFORMATION)
         try {
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, offset + 1, ivSize))
-        } catch (_: KeyPermanentlyInvalidatedException) {
-            throw InvalidSession()
+    } catch (error: KeyPermanentlyInvalidatedException) {
+      throw InvalidSession(error)
         }
         if (offset != 0) cipher.updateAAD(byteArrayOf(FORMAT_VERSION))
         val plaintext = try {
             cipher.doFinal(data, start, data.size - start)
-        } catch (_: AEADBadTagException) {
-            throw InvalidSession()
+    } catch (error: AEADBadTagException) {
+      throw InvalidSession(sanitizeLocalStorageCause(error))
         }
     return try {
       restorePayload(plaintext, fromPreferences = offset == 0)
@@ -651,8 +671,8 @@ internal class LocalData(
       // A mismatch or failed rewrite leaves the original files available for a later retry.
       val cached = try {
         readAccountSchedules(session.login).profile
-      } catch (_: InvalidSession) {
-        throw AuthStorageUnavailable()
+      } catch (error: InvalidSession) {
+        throw authStorageUnavailable(error.cause)
       }
       check(cached == null || cached.matchesAccount(session.role, session.userId))
       writeSession(session)
@@ -673,12 +693,14 @@ internal class LocalData(
             throw error
         } catch (error: AuthSessionLost) {
             throw error
-        } catch (_: Exception) {
-            throw AuthStorageUnavailable()
+    } catch (error: AuthStorageUnavailable) {
+      throw error
+    } catch (error: Exception) {
+      throw authStorageUnavailable(error)
         }
     }
 
-    private class InvalidSession : Exception()
+  private class InvalidSession(cause: Throwable? = null) : Exception(cause)
 
     private companion object {
         val LOCK = Any()

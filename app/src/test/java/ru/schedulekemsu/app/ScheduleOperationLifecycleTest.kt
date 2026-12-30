@@ -314,6 +314,15 @@ internal class ScheduleOperationLifecycleTest : EiosApiTestSupport() {
       screen.value.scheduleVisit?.cacheReadWarning,
     )
     assertTrue(screen.value.needsEnsureForDay(700))
+    val onlineWaiting = screen.value.copy(
+      offline = false,
+      authorization = EiosAuthState(phase = EiosAuthPhase.PASSWORD_REQUIRED),
+    )
+    assertEquals(
+      "Не удалось прочитать сохранённое расписание.",
+      ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState(onlineWaiting, 700)
+        .missingMessage,
+    )
   }
 
     @Test fun openingDeadlineReleasesOwnerWhileCancellationStaysSilent() = runBlocking {

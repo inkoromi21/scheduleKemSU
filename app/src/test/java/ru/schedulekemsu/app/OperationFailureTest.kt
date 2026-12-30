@@ -3,8 +3,10 @@ package ru.schedulekemsu.app
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import javax.crypto.AEADBadTagException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -142,4 +144,49 @@ internal class OperationFailureTest {
         assertEquals(mapOf(next to "next"), state.withDayResult(next, "next").withDayResult(target, null).dayMessages)
         assertTrue(state.withAccount(null).dayMessages.isEmpty())
     }
+
+  @Test
+  fun storageFailureReportsLocalStorageMessageInsteadOfGenericNetworkError() {
+    val ioStorage = authStorageUnavailable(IOException("secret-file"))
+    val result = ioStorage.failureFor(
+      FailedOperation.PERSONAL,
+      cached = true,
+      phase = EiosAuthPhase.READY,
+    )
+    assertEquals(NetworkFailureKind.STORAGE, result.category)
+    assertEquals("AuthStorageUnavailable", result.exceptionType)
+    assertEquals("IOException", result.causeType)
+    assertTrue(result.cached)
+    assertEquals(
+      "Не удалось обратиться к локальному хранилищу. Попробуйте ещё раз.",
+      result.message,
+    )
+    assertTrue(result.retryable)
+    assertFalse(result.toString().contains("secret-file"))
+
+    val corruptStorage = authStorageUnavailable(
+      SerializationException("{\"token\":\"secret-tok\"}"),
+    )
+    val cacheRead = corruptStorage.cacheReadFailure(cached = true)
+    assertEquals(NetworkFailureKind.STORAGE, cacheRead.category)
+    assertEquals("SerializationException", cacheRead.causeType)
+    assertEquals("Не удалось прочитать сохранённое расписание.", cacheRead.message)
+    assertFalse(cacheRead.toString().contains("secret-tok"))
+
+    val lost = authSessionLost(AEADBadTagException())
+    val lostFailure = lost.failureFor(
+      FailedOperation.AUTH,
+      cached = false,
+      phase = EiosAuthPhase.SIGNED_OUT,
+    )
+    assertEquals(NetworkFailureKind.STORAGE, lostFailure.category)
+    assertEquals("AuthSessionLost", lostFailure.exceptionType)
+    assertEquals("AEADBadTagException", lostFailure.causeType)
+    assertEquals(AuthSessionLost().message, lostFailure.message)
+    assertFalse(lostFailure.retryable)
+    assertNotEquals(result.message, lostFailure.message)
+    assertEquals("storage_unavailable", ProfileDiagnostics.failure(ioStorage))
+    assertEquals("session_lost", ProfileDiagnostics.failure(lost))
+    assertEquals("storage_failure", ProfileDiagnostics.failure(LocalStorageFailure()))
+  }
 }

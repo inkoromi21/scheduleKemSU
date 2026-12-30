@@ -1,8 +1,91 @@
 package ru.schedulekemsu.app
 
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.KeyStoreException
+import javax.crypto.AEADBadTagException
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerializationException
+
 internal enum class FailedOperation { CACHE_READ, PERSONAL, GROUP, TEACHER, DAY, TEACHERS, GROUPS, PROFILE, AUTH }
 
 internal class UnconfirmedSchedule : EiosError("Это расписание пока недоступно через ЭИОС.")
+
+private const val LOCAL_STORAGE_MESSAGE =
+  "Не удалось обратиться к локальному хранилищу. Попробуйте ещё раз."
+
+/** Preserves a sanitized local storage failure cause without exposing sensitive payloads. */
+internal class LocalStorageFailure : Exception(LOCAL_STORAGE_MESSAGE)
+
+internal fun authStorageUnavailable(cause: Throwable? = null): AuthStorageUnavailable =
+  AuthStorageUnavailable().apply {
+    cause?.let { initCause(sanitizeLocalStorageCause(it)) }
+  }
+
+internal fun authSessionLost(cause: Throwable? = null): AuthSessionLost = AuthSessionLost().apply {
+  cause?.let { initCause(sanitizeLocalStorageCause(it)) }
+}
+
+private fun storageFailureMessage(operation: FailedOperation, chain: List<Throwable>): String =
+  when {
+    chain.any { it is AuthSessionLost } -> requireNotNull(AuthSessionLost().message)
+    operation == FailedOperation.AUTH -> requireNotNull(AuthStorageUnavailable().message)
+    else -> LOCAL_STORAGE_MESSAGE
+  }
+
+internal fun sanitizeLocalStorageCause(error: Throwable): Throwable {
+  if (error is CancellationException) {
+    throw error
+  }
+  return when (error) {
+    is AuthStorageUnavailable, is AuthSessionLost, is LocalStorageFailure ->
+      error.cause?.let(::sanitizeLocalStorageCause)
+        ?: IllegalStateException("Local storage error")
+
+    is SerializationException -> SerializationException("Invalid local storage payload")
+
+    is IOException -> IOException("Local storage I/O error")
+
+    is IllegalArgumentException -> IllegalArgumentException("Invalid local storage argument")
+
+    is IllegalStateException -> IllegalStateException("Invalid local storage state")
+
+    is SecurityException -> SecurityException("Local storage security error")
+
+    is AEADBadTagException -> AEADBadTagException()
+
+    is KeyStoreException -> KeyStoreException("Local storage key error")
+
+    is GeneralSecurityException -> {
+      if (error.javaClass.simpleName == "KeyPermanentlyInvalidatedException" &&
+        error.cause == null &&
+        error.suppressed.isEmpty()
+      ) {
+        error
+      } else {
+        GeneralSecurityException("Local storage security error")
+      }
+    }
+
+    else -> {
+      if (error.cause == null && error.suppressed.isEmpty() && error.message.isNullOrBlank()) {
+        error
+      } else {
+        RuntimeException("Local storage error")
+      }
+    }
+  }
+}
+
+internal fun asLocalStorageFailure(error: Throwable): Exception {
+  if (error is CancellationException) {
+    throw error
+  }
+  return when (error) {
+    is AuthStorageUnavailable, is AuthSessionLost, is LocalStorageFailure -> error
+    else -> LocalStorageFailure().apply { initCause(sanitizeLocalStorageCause(error)) }
+  }
+}
 
 // Keep only safe values outside the exception boundary. In particular, never retain HTTP headers.
 internal data class OperationFailure(
@@ -16,7 +99,11 @@ internal data class OperationFailure(
     val recovery: EiosAuthPhase?,
     val message: String
 ) {
-    val retryable get() = recovery == null && category != NetworkFailureKind.FORBIDDEN && !paused
+  val retryable
+    get() = recovery == null &&
+      category != NetworkFailureKind.FORBIDDEN &&
+      exceptionType != "AuthSessionLost" &&
+      !paused
     fun record(): OperationFailure {
         if (BuildConfig.DEBUG) runCatching {
             ProfileDiagnostics.log(operation.name, "category=$category status=$status exception=$exceptionType " +
@@ -62,6 +149,9 @@ internal fun Exception.failureFor(
         this is UnconfirmedSchedule -> "Это расписание пока недоступно через ЭИОС."
         kind == NetworkFailureKind.NOT_FOUND -> "Запрошенные данные не найдены."
         kind == NetworkFailureKind.INVALID_RESPONSE -> "Не удалось получить данные ЭИОС."
+
+    kind == NetworkFailureKind.STORAGE -> storageFailureMessage(operation, chain)
+
         failure.isTransportFailure -> "Не удалось подключиться к ЭИОС. Попробуйте позже."
         kind == NetworkFailureKind.TLS || kind == NetworkFailureKind.CONNECTION_SECURITY ->
             "Не удалось установить защищённое соединение с ЭИОС."
@@ -76,12 +166,27 @@ internal fun Exception.failureFor(
 }
 
 internal fun Exception.cacheReadFailure(cached: Boolean): OperationFailure {
-    val timeout = NetworkFailure.classify(this).kind == NetworkFailureKind.TIMEOUT
-    val cause = generateSequence<Throwable>(this) { it.cause }.take(32).last()
-    return OperationFailure(
-        FailedOperation.CACHE_READ, if (timeout) NetworkFailureKind.TIMEOUT else NetworkFailureKind.IO,
-        null, javaClass.simpleName, cause.javaClass.simpleName, cached, paused = false, recovery = null,
-        message = if (timeout) "Истекло время чтения сохранённого расписания."
-            else "Не удалось прочитать сохранённое расписание."
-    )
+  val classified = NetworkFailure.classify(this)
+  val timeout = classified.kind == NetworkFailureKind.TIMEOUT
+  val storage = classified.kind == NetworkFailureKind.STORAGE
+  val cause = generateSequence<Throwable>(this) { it.cause }.take(32).last()
+  return OperationFailure(
+    FailedOperation.CACHE_READ,
+    when {
+      timeout -> NetworkFailureKind.TIMEOUT
+      storage -> NetworkFailureKind.STORAGE
+      else -> NetworkFailureKind.IO
+    },
+    null,
+    javaClass.simpleName,
+    cause.javaClass.simpleName,
+    cached,
+    paused = false,
+    recovery = null,
+    message = if (timeout) {
+      "Истекло время чтения сохранённого расписания."
+    } else {
+      "Не удалось прочитать сохранённое расписание."
+    },
+  )
 }

@@ -20,6 +20,7 @@ import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleSynchronization
 import ru.schedulekemsu.app.SystemNetworkClock
 import ru.schedulekemsu.app.TimeTable
+import ru.schedulekemsu.app.cacheReadFailure
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
@@ -105,8 +106,8 @@ internal class OwnScheduleRepository(
       cacheStore.refreshLocalPersonalCache(login, canPublish)
     } catch (cancelled: CancellationException) {
       throw cancelled
-    } catch (_: Exception) {
-      // The next successful read or synchronization will replace the old snapshot.
+    } catch (error: Exception) {
+      error.cacheReadFailure(cacheStore.localCache.value.schedules.isNotEmpty()).record()
     }
   }
 

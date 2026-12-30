@@ -1,6 +1,5 @@
 package ru.schedulekemsu.app.presentation.search
 
-import java.net.SocketTimeoutException
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -15,11 +14,14 @@ import ru.schedulekemsu.app.EiosRecoveryCodeRequired
 import ru.schedulekemsu.app.EiosRefreshFailure
 import ru.schedulekemsu.app.FailedOperation
 import ru.schedulekemsu.app.NetworkCoordinator
+import ru.schedulekemsu.app.NetworkFailure
+import ru.schedulekemsu.app.NetworkFailureKind
 import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleDirectoryEntry
 import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.asLocalStorageFailure
 import ru.schedulekemsu.app.awaitScheduleResult
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
@@ -49,6 +51,7 @@ internal class DirectoryRequests(
     val account: AccountIdentity,
     val generation: Long,
     priority: NetworkPriority,
+    forced: Boolean = false,
   ) {
     val work = NetworkWork(priority)
     val background = priority == NetworkPriority.SYNC || priority == NetworkPriority.PREFETCH
@@ -61,6 +64,9 @@ internal class DirectoryRequests(
     var waiter: Job? = null
     var recovering = false
     var refreshPending = false
+    var pendingForce = false
+    var forceRequested = forced
+    var waiterTimedOut = false
   }
 
   private val requestLock = Any()
@@ -106,11 +112,15 @@ internal class DirectoryRequests(
       val existing = requests[catalog]
       if (existing != null && existing.owns(account, cache)) {
         promote = existing.work
-        if (restored && existing.recovering) existing.refreshPending = true
+        if (force) existing.forceRequested = true
+        if ((restored || force) && existing.recovering) {
+          existing.refreshPending = true
+          existing.pendingForce = existing.pendingForce || force
+        }
         reuse(existing, priority)
       } else {
         replaced = existing
-        register(Request(catalog, kind, account, cache.generation, priority), force)
+        register(Request(catalog, kind, account, cache.generation, priority, forced = force), force)
       }
     }
     replaced?.waiter?.cancel()
@@ -141,14 +151,12 @@ internal class DirectoryRequests(
     request.waiter?.takeUnless { it.isCompleted || it.isCancelled }?.let { return it }
     val waiter = scope.launch(start = CoroutineStart.LAZY) {
       try {
-        awaitScheduleResult { request.job.join() }
+        awaitScheduleResult(FOREGROUND_TIMEOUT_MS) { request.job.join() }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (error: Exception) {
         currentCoroutineContext().ensureActive()
-        request.publish {
-          errorMessage(request.catalog, request.failure(error).message)
-        }
+        request.handleWaiterFailure(error)
       }
     }
     request.waiter = waiter
@@ -182,7 +190,8 @@ internal class DirectoryRequests(
   private fun complete(request: Request, cause: Throwable?) {
     val retry = synchronized(requestLock) {
       if (requests[request.catalog] !== request) return
-      val pending = cause == null && request.refreshPending && request.current() && visible() &&
+      val pending = cause == null && request.refreshPending && request.current() &&
+        (visible() || request.pendingForce) &&
         connections.value.online && !authRepository.authorization.value.phase.waitsForUser &&
         network.paused() == null
       requests.remove(request.catalog)
@@ -193,9 +202,10 @@ internal class DirectoryRequests(
             request.kind,
             request.account,
             request.generation,
-            NetworkPriority.INTERACTIVE
+            NetworkPriority.INTERACTIVE,
+            forced = request.pendingForce,
           ),
-          force = false,
+          force = request.pendingForce,
         )
       } else {
         loading(request.catalog, false)
@@ -210,7 +220,7 @@ internal class DirectoryRequests(
       val timeout = if (background) BACKGROUND_TIMEOUT_MS else FOREGROUND_TIMEOUT_MS
       awaitScheduleResult(timeout) {
         try {
-          load(force)
+          load(force, timeout)
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (error: Exception) {
@@ -227,13 +237,19 @@ internal class DirectoryRequests(
   }
 
   private suspend fun Request.publishLocal(): List<ScheduleDirectoryEntry> {
-    val rows = readLocal(kind)
+    val rows = try {
+      readLocal(kind)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (error: Exception) {
+      throw asLocalStorageFailure(error)
+    }
     currentCoroutineContext().ensureActive()
     publish { entries(catalog, rows) }
     return rows
   }
 
-  private suspend fun Request.load(force: Boolean) {
+  private suspend fun Request.load(force: Boolean, timeoutMillis: Long) {
     val local = publishLocal()
     if (!owns(authRepository.currentAccount(), cacheClearState.value) ||
       !connections.value.online || authRepository.authorization.value.phase.waitsForUser
@@ -245,12 +261,26 @@ internal class DirectoryRequests(
       onFirstGroups = { if (local.isEmpty()) publishLocal() },
       force = force,
       online = { connections.value.online },
+      timeoutMillis = timeoutMillis,
     )
     if (updated) {
       publishLocal()
       publish {
+        waiterTimedOut = false
         failures.remove(catalog)
         errorMessage(catalog, null)
+      }
+    } else {
+      publish {
+        if (waiterTimedOut) {
+          waiterTimedOut = false
+          failures.remove(catalog)
+          errorMessage(catalog, null)
+        }
+        if (forceRequested && !force) {
+          refreshPending = true
+          pendingForce = true
+        }
       }
     }
   }
@@ -272,19 +302,39 @@ internal class DirectoryRequests(
     authRepository.authorization.value.phase
   ).record()
 
-  private fun Request.handleFailure(error: Exception) {
-    val partial = if (catalog == Catalog.GROUPS && error.cause is SocketTimeoutException) {
-      val groups = directoryRepository.partialGroups()
-      if (groups.isEmpty()) emptyList() else (groups + rows(catalog)).distinctBy { it.choice.id }
-    } else {
-      emptyList()
+  private fun Request.partialGroupsOnTimeout(error: Exception): List<ScheduleDirectoryEntry> {
+    if (catalog != Catalog.GROUPS ||
+      NetworkFailure.classify(error).kind != NetworkFailureKind.TIMEOUT
+    ) {
+      return emptyList()
     }
+    val groups = directoryRepository.partialGroups()
+    if (groups.isEmpty()) return emptyList()
+    return (groups + rows(catalog))
+      .distinctBy { it.choice.id }
+      .sortedBy { it.choice.name }
+  }
+
+  private fun Request.handleWaiterFailure(error: Exception) {
+    val partial = partialGroupsOnTimeout(error)
     publish {
       if (partial.isNotEmpty()) entries(catalog, partial)
+      waiterTimedOut = true
+      failures[catalog] = error
+      errorMessage(catalog, failure(error).message)
+    }
+  }
+
+  private fun Request.handleFailure(error: Exception) {
+    val partial = partialGroupsOnTimeout(error)
+    publish {
+      if (partial.isNotEmpty()) entries(catalog, partial)
+      waiterTimedOut = false
       failures[catalog] = error
       val failure = failure(error)
       if (!failure.retryable || error is EiosRecoveryCodeRequired || error is EiosRefreshFailure) {
         refreshPending = false
+        pendingForce = false
         recovering = false
       }
       if (error !is EiosRecoveryCodeRequired) errorMessage(catalog, failure.message)

@@ -23,6 +23,7 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -652,4 +653,309 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
       vmScope.cancel()
     }
   }
+
+  @Test
+  fun interactiveWaiterTimeoutPublishesPartialGroupsRecordsFailureAndClearsOnCacheHit() =
+    runBlocking {
+      val timer = DeadlineDispatcher(coroutineContext)
+      val vmScope = detachedScope(timer)
+      val blocked = CompletableDeferred<Unit>()
+      val releaseFaculty5 = CompletableDeferred<Unit>()
+      val groupContainer = container { request ->
+        val id = request.url.parameters["facultyId"]?.toInt()
+        if (id == null) {
+          Response(200, faculties)
+        } else {
+          if (id == 5 && blocked.complete(Unit)) {
+            releaseFaculty5.await()
+          }
+          Response(200, """{"result":[{"Id":$id,"GroupName":"Г-$id"}]}""")
+        }
+      }
+      try {
+        val viewModel = createSearch(vmScope, groupContainer)
+        val producer = viewModel.requests.loadDirectory(Catalog.GROUPS, NetworkPriority.SYNC)!!
+        blocked.await()
+        val waiter = viewModel.requests.loadDirectory(Catalog.GROUPS)!!
+        yield()
+        timer.advanceBy(60_000)
+        waiter.join()
+        assertTrue(producer.isActive)
+        val state = viewModel.awaitUi {
+          it.directoryLoading.isEmpty() && Catalog.GROUPS in it.directoryErrors
+        }
+        val recorded = viewModel.requests.lastFailure(Catalog.GROUPS)
+        assertNotNull(recorded)
+        assertEquals(NetworkFailureKind.TIMEOUT, NetworkFailure.classify(recorded!!).kind)
+        val partialNames = state.directories[Catalog.GROUPS].orEmpty().map { it.choice.name }
+        assertEquals(listOf("Г-1", "Г-2", "Г-3", "Г-4"), partialNames)
+        releaseFaculty5.complete(Unit)
+        producer.join()
+        viewModel.finish()
+        val recovered = viewModel.awaitUi {
+          it.directoryErrors.isEmpty() && it.directories[Catalog.GROUPS]?.size == 5
+        }
+        assertNull(viewModel.requests.lastFailure(Catalog.GROUPS))
+        assertEquals(5, recovered.directories.getValue(Catalog.GROUPS).size)
+      } finally {
+        releaseFaculty5.complete(Unit)
+        vmScope.cancel()
+        groupContainer.close()
+      }
+
+      // Cache hit finishing cleanly after an interactive waiter timeout must clear the stale error.
+      val cacheTimer = DeadlineDispatcher(coroutineContext)
+      val cacheScope = detachedScope(cacheTimer)
+      val slowLocalEntered = CompletableDeferred<Unit>()
+      val releaseSlowLocal = CompletableDeferred<Unit>()
+      val teacherCalls = AtomicInteger()
+      val cacheContainer = container {
+        teacherCalls.incrementAndGet()
+        Response(200, """{"teacherList":[{"prepId":7,"fio":"Иванов"}]}""")
+      }
+      try {
+        assertTrue(cacheContainer.directoryRepository.loadScheduleDirectory(Catalog.TEACHERS))
+        assertEquals(1, teacherCalls.get())
+        var localReads = 0
+        val viewModel = createSearch(cacheScope, cacheContainer) { kind ->
+          if (kind == ScheduleKind.TEACHER && ++localReads == 1) {
+            slowLocalEntered.complete(Unit)
+            releaseSlowLocal.await()
+          }
+          cacheContainer.directoryRepository.scheduleDirectory(kind)
+        }
+        val producer = viewModel.requests.loadDirectory(Catalog.TEACHERS, NetworkPriority.SYNC)!!
+        slowLocalEntered.await()
+        val waiter = viewModel.requests.loadDirectory(Catalog.TEACHERS)!!
+        yield()
+        cacheTimer.advanceBy(60_000)
+        waiter.join()
+        viewModel.awaitUi {
+          it.directoryLoading.isEmpty() && Catalog.TEACHERS in it.directoryErrors
+        }
+        releaseSlowLocal.complete(Unit)
+        producer.join()
+        viewModel.finish()
+        val cleared = viewModel.awaitUi { it.directoryErrors.isEmpty() }
+        assertEquals(1, teacherCalls.get())
+        assertNull(viewModel.requests.lastFailure(Catalog.TEACHERS))
+        assertTrue(cleared.directoryErrors.isEmpty())
+      } finally {
+        releaseSlowLocal.complete(Unit)
+        cacheScope.cancel()
+        cacheContainer.close()
+      }
+    }
+
+  @Test
+  fun manualRetryDuringFailureRecoveryQueuesForcedReload() = runBlocking {
+    val vmScope = detachedScope(coroutineContext)
+    val recovering = CompletableDeferred<Unit>()
+    val releaseRecovery = CompletableDeferred<Unit>()
+    val calls = AtomicInteger()
+    val appContainer = container { request ->
+      when (request.url.encodedPath.substringAfterLast('/')) {
+        "facultyList" -> Response(200, """{"result":[]}""")
+
+        "teacherList" -> if (calls.incrementAndGet() == 1) {
+          Response(200, "{}")
+        } else {
+          Response(200, """{"teacherList":[{"prepId":9,"fio":"Петров"}]}""")
+        }
+
+        else -> error("Unexpected route: ${request.url.encodedPath}")
+      }
+    }
+    var teacherReads = 0
+    try {
+      val viewModel = createSearch(
+        scope = vmScope,
+        appContainer = appContainer,
+        readLocal = { kind ->
+          if (kind == ScheduleKind.TEACHER && ++teacherReads == 2) {
+            recovering.complete(Unit)
+            releaseRecovery.await()
+          }
+          appContainer.directoryRepository.scheduleDirectory(kind)
+        },
+      )
+      viewModel.openSearch()
+      recovering.await()
+      viewModel.retry(ScheduleSearchCategory.TEACHERS)
+      releaseRecovery.complete(Unit)
+      viewModel.finish()
+      assertEquals(2, calls.get())
+      assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+      assertEquals(
+        listOf("Петров"),
+        viewModel.uiState.value.directories.getValue(Catalog.TEACHERS).map { it.choice.name },
+      )
+    } finally {
+      releaseRecovery.complete(Unit)
+      vmScope.cancel()
+      appContainer.close()
+    }
+  }
+
+  @Test
+  fun nestedFacultySocketTimeoutStillMergesAndSortsPartialGroups() = runBlocking {
+    val vmScope = detachedScope(coroutineContext)
+    val threeFaculties = """{"result":[""" +
+      """{"Id":1,"Faculty":"И-1"},{"Id":2,"Faculty":"И-2"},{"Id":3,"Faculty":"И-3"}]}"""
+    val appContainer = container { request ->
+      val id = request.url.parameters["facultyId"]?.toInt()
+      when (id) {
+        null -> Response(200, threeFaculties)
+        1 -> Response(200, """{"result":[{"Id":10,"GroupName":"Я-101"}]}""")
+        2 -> throw java.net.SocketTimeoutException("Faculty 2 timeout")
+        3 -> Response(200, """{"result":[{"Id":30,"GroupName":"А-301"}]}""")
+        else -> error("Unexpected faculty $id")
+      }
+    }
+    try {
+      val viewModel = createSearch(
+        scope = vmScope,
+        appContainer = appContainer,
+        readLocal = { emptyList() },
+      )
+      viewModel.requests.loadDirectory(Catalog.GROUPS)!!.join()
+      viewModel.finish()
+      val recorded = viewModel.requests.lastFailure(Catalog.GROUPS)
+      assertNotNull(recorded)
+      assertEquals(NetworkFailureKind.TIMEOUT, NetworkFailure.classify(recorded!!).kind)
+      assertEquals(
+        listOf("А-301", "Я-101"),
+        viewModel.uiState.value.directories[Catalog.GROUPS].orEmpty().map { it.choice.name },
+      )
+    } finally {
+      vmScope.cancel()
+      appContainer.close()
+    }
+  }
+
+  @Test
+  fun localDirectoryReadFailureIsNotMisclassifiedAsNetworkError() = runBlocking {
+    val vmScope = detachedScope(coroutineContext)
+    val appContainer = container { Response(200, """{"teacherList":[]}""") }
+    try {
+      val viewModel = createSearch(
+        scope = vmScope,
+        appContainer = appContainer,
+        readLocal = { throw java.io.IOException("private-db-path-secret") },
+      )
+      viewModel.requests.loadDirectory(Catalog.TEACHERS)!!.join()
+      viewModel.finish()
+      val recorded = checkNotNull(viewModel.requests.lastFailure(Catalog.TEACHERS))
+      assertTrue(recorded is LocalStorageFailure)
+      val chain = generateSequence<Throwable>(recorded) { it.cause }.toList()
+      assertEquals("IOException", chain.last().javaClass.simpleName)
+      assertTrue(chain.none { it.message.orEmpty().contains("private-db-path-secret") })
+      val failure = recorded.failureFor(
+        FailedOperation.TEACHERS,
+        cached = false,
+        phase = EiosAuthPhase.READY,
+      )
+      assertEquals(NetworkFailureKind.STORAGE, failure.category)
+      assertEquals("IOException", failure.causeType)
+      val ui = viewModel.awaitUi { state ->
+        Catalog.TEACHERS in state.directoryErrors && state.directoryLoading.isEmpty()
+      }
+      val message = ui.directoryErrors[Catalog.TEACHERS]
+      assertEquals("Не удалось обратиться к локальному хранилищу. Попробуйте ещё раз.", message)
+      assertFalse(message.orEmpty().contains("private-db-path-secret"))
+      assertTrue(ui.directoryLoading.isEmpty())
+    } finally {
+      vmScope.cancel()
+      appContainer.close()
+    }
+  }
+
+  @Test
+  fun cachedDirectoryPreservesEntriesAndTtlAcross503CorruptAnd403UntilRetrySucceeds() =
+    runBlocking {
+      val vmScope = detachedScope(coroutineContext)
+      val calls = AtomicInteger()
+      val appContainer = container {
+        when (calls.incrementAndGet()) {
+          1 -> Response(200, """{"teacherList":[{"prepId":7,"fio":"Иванов"}]}""")
+          2 -> Response(503, "{}")
+          3 -> Response(200, "{}")
+          4 -> Response(403, "{}")
+          else -> Response(200, """{"teacherList":[{"prepId":8,"fio":"Петров"}]}""")
+        }
+      }
+      try {
+        val viewModel = createSearch(vmScope, appContainer)
+        viewModel.requests.loadDirectory(Catalog.TEACHERS)!!.join()
+        viewModel.finish()
+        assertEquals(
+          7,
+          viewModel.uiState.value.directories.getValue(Catalog.TEACHERS).single().choice.id,
+        )
+
+        // Advance past 24h TTL: 503 preserves cache, does NOT advance updatedAt, preserves 503 cause.
+        clock.advanceBy(25.hours)
+        viewModel.requests.loadDirectory(Catalog.TEACHERS)!!.join()
+        viewModel.finish()
+        assertEquals(
+          7,
+          viewModel.uiState.value.directories.getValue(Catalog.TEACHERS).single().choice.id,
+        )
+        assertEquals(
+          NetworkFailureKind.SERVER,
+          NetworkFailure.classify(viewModel.requests.lastFailure(Catalog.TEACHERS)!!).kind,
+        )
+        assertEquals(
+          "ЭИОС временно недоступна.",
+          viewModel.uiState.value.directoryErrors[Catalog.TEACHERS],
+        )
+        assertTrue(viewModel.uiState.value.directoryLoading.isEmpty())
+
+        // Corrupt JSON does NOT overwrite valid cache and does NOT advance TTL.
+        clock.advanceBy(2.hours)
+        viewModel.requests.loadDirectory(Catalog.TEACHERS)!!.join()
+        viewModel.finish()
+        assertEquals(
+          7,
+          viewModel.uiState.value.directories.getValue(Catalog.TEACHERS).single().choice.id,
+        )
+        assertEquals(
+          NetworkFailureKind.INVALID_RESPONSE,
+          NetworkFailure.classify(viewModel.requests.lastFailure(Catalog.TEACHERS)!!).kind,
+        )
+        assertEquals(
+          "Не удалось получить данные ЭИОС.",
+          viewModel.uiState.value.directoryErrors[Catalog.TEACHERS],
+        )
+
+        // 403 is not hidden behind cached entries.
+        viewModel.requests.loadDirectory(Catalog.TEACHERS)!!.join()
+        viewModel.finish()
+        assertEquals(
+          7,
+          viewModel.uiState.value.directories.getValue(Catalog.TEACHERS).single().choice.id,
+        )
+        assertEquals(
+          NetworkFailureKind.FORBIDDEN,
+          NetworkFailure.classify(viewModel.requests.lastFailure(Catalog.TEACHERS)!!).kind,
+        )
+        assertEquals(
+          "ЭИОС отказала в доступе.",
+          viewModel.uiState.value.directoryErrors[Catalog.TEACHERS],
+        )
+
+        // Subsequent retry succeeds: updates data and clears error.
+        viewModel.retry(ScheduleSearchCategory.TEACHERS)
+        viewModel.finish()
+        assertEquals(
+          8,
+          viewModel.uiState.value.directories.getValue(Catalog.TEACHERS).single().choice.id,
+        )
+        assertNull(viewModel.requests.lastFailure(Catalog.TEACHERS))
+        assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
+      } finally {
+        vmScope.cancel()
+        appContainer.close()
+      }
+    }
 }

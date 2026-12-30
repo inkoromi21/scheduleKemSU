@@ -71,7 +71,7 @@ internal class ScheduleDayUiState(state: ScheduleDisplay, val day: Int) {
   val missingMessage = if (state.offline) {
     state.scheduleVisit?.cacheReadWarning ?: "Нет интернета. Расписание на эту дату не сохранено."
   } else {
-    state.message ?: state.dayMessages[target]
+    state.message ?: state.dayMessages[target] ?: state.scheduleVisit?.cacheReadWarning
       ?: "Не удалось загрузить расписание на выбранную дату."
   }
 }

@@ -28,6 +28,7 @@ import ru.schedulekemsu.app.ScheduleNavigationRequest
 import ru.schedulekemsu.app.ScheduleNavigationTarget
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.awaitScheduleResult
+import ru.schedulekemsu.app.cacheReadFailure
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
@@ -130,8 +131,8 @@ internal class ExternalScheduleViewModel(
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
-      } catch (_: Exception) {
-        // Keep the last known calendar.
+      } catch (error: Exception) {
+        error.cacheReadFailure(screen.value.visibleSchedule != null).record()
       }
     },
     navigate = { generation, request ->

@@ -685,6 +685,29 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
   }
 
   @Test
+  fun revokedWriteDuringSelectedRefreshReturnsNullWithoutTransientFailure() = runBlocking {
+    val api = testApi { request ->
+      when (request.url.encodedPath) {
+        "/api/schedule/integration/currentDayInfo" -> request.reply(200, CURRENT_DAY_INFO)
+        "/api/schedule/integration/weekList" -> request.reply(200, WEEK_LIST)
+        "/api/schedule/integration/getGroupSheduleTable" -> request.reply(200, GROUP_RESPONSE)
+        else -> error("Unexpected path: ${request.url.encodedPath}")
+      }
+    }
+    val bundle = createBundle(api)
+    val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
+    val result = bundle.externalScheduleRepository.refreshSelectedSchedule(
+      choice = group,
+      knownPersonal = true,
+      selectedDay = kemerovoDay(FIXED_NOW_MILLIS),
+      stillCurrent = { true },
+      canWrite = { false },
+    )
+    assertNull(result)
+    assertTrue(bundle.cacheStore.localCache.value.schedules.isEmpty())
+  }
+
+  @Test
   fun clearAfterPersonalTablePreventsSemesterFromAdoptingNewEpoch() = runBlocking {
     val requests = mutableListOf<Int>()
     val bundle = semesterBundle(requests)
