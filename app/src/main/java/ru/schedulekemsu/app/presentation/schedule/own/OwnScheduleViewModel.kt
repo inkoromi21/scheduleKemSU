@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.Choice
-import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.FailedOperation
 import ru.schedulekemsu.app.NetworkFailureKind
 import ru.schedulekemsu.app.NetworkOperation
@@ -44,12 +43,13 @@ import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
 import ru.schedulekemsu.app.failureFor
 import ru.schedulekemsu.app.kemerovoDay
-import ru.schedulekemsu.app.presentation.schedule.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
+import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleAdmission
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations
@@ -98,7 +98,11 @@ internal class OwnScheduleViewModel(
       current.copy(
         authorization = authorization,
         cacheClearing = clearState.clearing,
-        savedSubgroups = if (current.hasSession) selectedSubgroups else emptyMap(),
+        savedSubgroups = if (current.hasSession) {
+          selectedSubgroups
+        } else {
+          emptyMap()
+        },
       )
     )
   }.stateIn(viewModelScope, SharingStarted.Eagerly, OwnScheduleUiState(screen.value))
@@ -110,8 +114,10 @@ internal class OwnScheduleViewModel(
 
   @Volatile
   private var pendingBackgroundReconnect = false
-  private val started = MutableStateFlow(false)
-  private val screenStarted get() = started.value
+  private data class ScreenVisibility(val active: Boolean = false, val startGeneration: Long = 0L)
+
+  private val started = MutableStateFlow(ScreenVisibility())
+  private val screenStarted get() = started.value.active
   private val connections = networkStatus.connections
     .stateIn(viewModelScope, SharingStarted.Eagerly, networkStatus.current())
 
@@ -142,8 +148,16 @@ internal class OwnScheduleViewModel(
         screen.update {
           it.copy(
             offline = !connection.online,
-            dayMessages = if (reconnected) emptyMap() else it.dayMessages,
-            dayLoadFailures = if (reconnected) emptySet() else it.dayLoadFailures,
+            dayMessages = if (reconnected) {
+              emptyMap()
+            } else {
+              it.dayMessages
+            },
+            dayLoadFailures = if (reconnected) {
+              emptySet()
+            } else {
+              it.dayLoadFailures
+            },
           )
         }
         if (!connection.online) {
@@ -163,18 +177,21 @@ internal class OwnScheduleViewModel(
   /** Combine lifecycle with admission so either can arrive first without a second startup job. */
   private suspend fun observeAdmission() {
     var previous: ScheduleAdmission? = null
-    var visible = false
+    var lastStartGeneration = 0L
     var waiting = false
     var startedFor: ScheduleAdmission.Prepared? = null
     combine(scheduleOperations.admission, started, authRepository.state, ::Triple)
-      .collect { (access, active, auth) ->
+      .collect { (access, visibility, auth) ->
+        val active = visibility.active
         val changed = access != previous
-        val becameVisible = active && !visible
-        visible = active
+        val becameVisible = active && visibility.startGeneration != lastStartGeneration
+        lastStartGeneration = visibility.startGeneration
         if (access !is ScheduleAdmission.Prepared) {
           previous = access
           startedFor = null
-          if (changed) resetScreen(access)
+          if (changed) {
+            resetScreen(access)
+          }
           waiting = false
           return@collect
         }
@@ -200,7 +217,9 @@ internal class OwnScheduleViewModel(
           pendingBackgroundReconnect = false
           applySavedSchedules()
           // Initial disk data came from LocalSessionRestorer. Reconcile only on a later start.
-          if (startedFor == access) applyLocalSchedules()
+          if (startedFor == access) {
+            applyLocalSchedules()
+          }
           startedFor = access
           startVisibleSynchronization(auth.authorization.phase, hadBackgroundReconnect)
         } else if (changed && access.synchronize) {
@@ -239,8 +258,16 @@ internal class OwnScheduleViewModel(
         cacheClearing = clearing,
         account = current.account.takeIf { clearing },
         hasSession = clearing && current.hasSession,
-        selectedDay = if (clearing) current.selectedDay else defaultDay,
-        section = if (clearing) current.section else ScheduleSection.OWN,
+        selectedDay = if (clearing) {
+          current.selectedDay
+        } else {
+          defaultDay
+        },
+        section = if (clearing) {
+          current.section
+        } else {
+          ScheduleSection.OWN
+        },
       )
     }
   }
@@ -258,8 +285,16 @@ internal class OwnScheduleViewModel(
         offline = !connections.value.online,
         academicPeriod = cache?.academicPeriod,
         observedWeeks = cache?.observedWeeks.orEmpty(),
-        selectedDay = if (current.account == account) current.selectedDay else kemerovoDay(),
-        section = if (current.account == account) current.section else ScheduleSection.OWN,
+        selectedDay = if (current.account == account) {
+          current.selectedDay
+        } else {
+          kemerovoDay()
+        },
+        section = if (current.account == account) {
+          current.section
+        } else {
+          ScheduleSection.OWN
+        },
       ).withSavedSchedules(cache?.schedules.orEmpty())
       restored.copy(sync = restored.sync.copy(preparing = restored.personalSchedules.isEmpty()))
     }
@@ -296,17 +331,31 @@ internal class OwnScheduleViewModel(
   }
 
   fun selectDay(day: Int) {
-    if (screen.value.selectedDay == day) return
+    if (screen.value.selectedDay == day) {
+      return
+    }
     loads.cancelVisible()
     screen.update { current -> current.withSelectedDay(day) }
   }
 
   fun onScreenStarted() {
-    started.value = true
+    started.update { current ->
+      if (current.active) {
+        current
+      } else {
+        ScreenVisibility(active = true, startGeneration = current.startGeneration + 1L)
+      }
+    }
   }
 
   fun onScreenStopped() {
-    started.value = false
+    started.update { current ->
+      if (!current.active) {
+        current
+      } else {
+        current.copy(active = false)
+      }
+    }
     loads.cancelTask(ScheduleTask.LOCAL)
     loads.cancelTask(ScheduleTask.RECONNECT)
     applySavedSchedules()
@@ -343,7 +392,9 @@ internal class OwnScheduleViewModel(
           },
         ) ?: return@launchTracked
         coroutineContext.ensureActive()
-        if (!isCurrent()) return@launchTracked
+        if (!isCurrent()) {
+          return@launchTracked
+        }
         val latest = screen.value
         if (synced.schedules.isNotEmpty() || synced.academicPeriod != null ||
           synced.observedWeeks.isNotEmpty()
@@ -367,7 +418,9 @@ internal class OwnScheduleViewModel(
       return
     }
     val account = authRepository.currentAccount() ?: return
-    if (screen.value.account?.matchesScheduleAccount(account) != true) return
+    if (screen.value.account?.matchesScheduleAccount(account) != true) {
+      return
+    }
     val activeKeys = scheduleOperations.active(loads.owner).mapNotNull { it.target?.key }.toSet()
     val cache = cacheFor(account) ?: return
     screen.update {
@@ -389,8 +442,16 @@ internal class OwnScheduleViewModel(
       }
       val updatingVisible = it.refreshableSchedule?.key in activeKeys
       it.withAccount(account).withSavedSchedules(available).copy(
-        academicPeriod = if (updatingVisible) it.academicPeriod else cache.academicPeriod,
-        observedWeeks = if (updatingVisible) it.observedWeeks else cache.observedWeeks,
+        academicPeriod = if (updatingVisible) {
+          it.academicPeriod
+        } else {
+          cache.academicPeriod
+        },
+        observedWeeks = if (updatingVisible) {
+          it.observedWeeks
+        } else {
+          cache.observedWeeks
+        },
       )
     }
   }
@@ -416,7 +477,11 @@ internal class OwnScheduleViewModel(
     ) {
       return
     }
-    val priority = if (userRequested) NetworkPriority.INTERACTIVE else NetworkPriority.SYNC
+    val priority = if (userRequested) {
+      NetworkPriority.INTERACTIVE
+    } else {
+      NetworkPriority.SYNC
+    }
     val syncToken = Any()
     val job = viewModelScope.launch(
       NetworkWork(priority, NetworkOperation.PERSONAL_SCHEDULE) + accountStorageContextProvider(),
@@ -498,7 +563,13 @@ internal class OwnScheduleViewModel(
     ownScheduleRepository.shouldRefreshPersonalSchedule(force = userRequested)
 
   private suspend fun executePersonalSync(context: PersonalSyncContext): ScheduleSynchronization =
-    awaitScheduleResult(if (context.userRequested) 60_000L else 180_000L) {
+    awaitScheduleResult(
+      if (context.userRequested) {
+        60_000L
+      } else {
+        180_000L
+      }
+    ) {
       ownScheduleRepository.synchronizeSchedules(
         stillCurrent = context.stillCurrent,
         persist = { fresh, isCurrent ->
@@ -897,7 +968,9 @@ internal class OwnScheduleViewModel(
     if (screen.value.logoutPending) {
       return
     }
-    if (screen.value.account?.matchesScheduleAccount(owner) != true) return
+    if (screen.value.account?.matchesScheduleAccount(owner) != true) {
+      return
+    }
     screen.update { it.copy(message = null).withAccount(owner) }
     val destination = loads.destination() ?: return
     if (scheduleOperations.awaits(destination)) {
@@ -908,7 +981,9 @@ internal class OwnScheduleViewModel(
   }
 
   private fun resumePendingAction(): Boolean {
-    if (!dayActions.canRefreshSchedule(screen.value)) return false
+    if (!dayActions.canRefreshSchedule(screen.value)) {
+      return false
+    }
     val destination = loads.destination() ?: return false
     val action = scheduleOperations.take(destination) ?: return false
     when (action.slot) {
@@ -941,6 +1016,8 @@ internal class OwnScheduleViewModel(
 
   fun setExternalVisible(visible: Boolean) {
     externalVisible = visible
-    if (visible) loads.cancelVisible()
+    if (visible) {
+      loads.cancelVisible()
+    }
   }
 }

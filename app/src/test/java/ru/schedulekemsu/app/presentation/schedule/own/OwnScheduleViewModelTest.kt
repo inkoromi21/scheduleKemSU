@@ -30,12 +30,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.AcademicPeriod
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
-import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.LocalAcademicCalendar
@@ -59,12 +57,14 @@ import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
 import ru.schedulekemsu.app.domain.calendar.ScheduleUncoveredReason
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
-import ru.schedulekemsu.app.presentation.schedule.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
+import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
 import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleAdmission
@@ -383,7 +383,7 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
       val releaseSync = CompletableDeferred<Unit>()
       val groupCalls = AtomicInteger()
       val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-      val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = true))
+      val networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = true))
       val api = testApi(
         coordinator = testCoordinator(clock),
       ) { req ->
@@ -427,21 +427,21 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
 
         // Drop offline and immediately reconnect while the first sync is STILL in flight.
         // Because CONC-03 is fixed, connections.collect must never block on sync.join().
-        networkStatus.setOnline(false)
+        networkStatus.update(ScheduleConnection(online = false))
         val offlineState = viewModel.awaitSchedule { state -> state.offline }
         assertTrue(offlineState.offline)
 
-        networkStatus.setOnline(true)
+        networkStatus.update(ScheduleConnection(online = true))
         val backOnline = viewModel.awaitSchedule { state -> !state.offline }
         assertFalse(backOnline.offline)
 
         // Immediately dropping offline again must STILL propagate without waiting for sync!
-        networkStatus.setOnline(false)
+        networkStatus.update(ScheduleConnection(online = false))
         val secondOffline = viewModel.awaitSchedule { state -> state.offline }
         assertTrue(secondOffline.offline)
 
         releaseSync.complete(Unit)
-        networkStatus.setOnline(true)
+        networkStatus.update(ScheduleConnection(online = true))
         val loaded = viewModel.awaitSchedule { state ->
           !state.offline && state.visibleSchedule != null
         }
@@ -528,7 +528,7 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
   @Test
   fun logoutPreservesOfflineStateAndIsolatesNextAccountSchedules() = runBlocking {
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = false))
+    val networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = false))
     val api = testApi(
       coordinator = testCoordinator(clock),
       offline = true,
@@ -602,7 +602,7 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
       val api = testApi(coordinator = testCoordinator(clock)) { req ->
         observed += req.url.encodedPath
         when (req.url.encodedPath) {
-          EiosApi.loginPath -> req.reply(200, STUDENT_TOKENS)
+          EiosApi.MOBILE_LOGIN_PATH -> req.reply(200, STUDENT_TOKENS)
 
           EiosSessionManager.PROFILE -> req.reply(200, STUDENT_PROFILE)
 
@@ -664,7 +664,7 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
         assertEquals(1, observed.count { it == EiosSessionManager.PROFILE })
         assertTrue(
           observed.all { path ->
-            path == EiosApi.loginPath || path == EiosSessionManager.PROFILE ||
+            path == EiosApi.MOBILE_LOGIN_PATH || path == EiosSessionManager.PROFILE ||
               path.substringAfterLast("/") in scheduleEndpoints
           }
         )
@@ -693,7 +693,7 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
         scheduleModel.dayActions.refreshVisibleSchedule(anchorMonday, missingDay = false)
         withTimeout(5_000L) { authModel.uiState.first { state -> state.passwordDialogVisible } }
 
-        authModel.submitNewPassword("updated-password")
+        authModel.submitRecoveryPassword("updated-password")
         withTimeout(5_000L) {
           authModel.uiState.first { state ->
             !state.busy && state.authorization.phase == EiosAuthPhase.READY
@@ -1062,7 +1062,7 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
       val clearRelease = CompletableDeferred<Unit>()
       val calls = AtomicInteger()
       val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-      val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = true))
+      val networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = true))
       val api = testApi(coordinator = testCoordinator(clock)) { req ->
         when (req.url.encodedPath) {
           "/api/schedule/integration/currentGroupList" -> req.reply(200, OWN_GROUPS)
@@ -1088,10 +1088,12 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
         networkStatus = networkStatus,
         settingsStorage = object : SettingsStorage {
           override suspend fun selectedSubgroups(login: String) = emptyMap<Int, Int>()
+
           override suspend fun setSelectedSubgroup(login: String, groupId: Int, subgroupId: Int?) =
             emptyMap<Int, Int>()
 
           override suspend fun cacheUsage(login: String) = CacheUsage(0L, 0L, 0L, 0L)
+
           override suspend fun clearCachedData(login: String) {
             clearEntered.complete(Unit)
             clearRelease.await()
@@ -1119,7 +1121,7 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
           runCatching { container.settingsRepository.clearCachedData("student-sync-a") }
         }
         withTimeout(5_000L) { clearEntered.await() }
-        networkStatus.setOnline(false)
+        networkStatus.update(ScheduleConnection(online = false))
         val clearingState = model.awaitSchedule { state -> state.cacheClearing && state.offline }
         assertEquals(customDay, clearingState.selectedDay)
 
@@ -1144,11 +1146,25 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
   @Test
   fun formerStudentWithoutActiveGroupSettlesWithoutRetryLoopOrFakeRole() = runBlocking {
     val scheduleCalls = AtomicInteger()
+    val secondCallEntered = CompletableDeferred<Unit>()
+    val secondCallRelease = CompletableDeferred<Unit>()
+    val thirdCallEntered = CompletableDeferred<Unit>()
+    val thirdCallRelease = CompletableDeferred<Unit>()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
     val api = testApi(browser = true, coordinator = testCoordinator(clock)) { req ->
       when (req.url.encodedPath) {
         EiosApi.OWN_SCHEDULE -> {
-          scheduleCalls.incrementAndGet()
+          when (scheduleCalls.incrementAndGet()) {
+            2 -> {
+              secondCallEntered.complete(Unit)
+              secondCallRelease.await()
+            }
+
+            3 -> {
+              thirdCallEntered.complete(Unit)
+              thirdCallRelease.await()
+            }
+          }
           req.reply(200, BROWSER_NO_ACTIVE_STUDY_SCHEDULE)
         }
 
@@ -1204,16 +1220,28 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
       clock.advanceBy(2.hours)
       viewModel.onScreenStopped()
       viewModel.onScreenStarted()
-      viewModel.awaitSchedule { state ->
-        !state.personalSyncActive && scheduleCalls.get() == 2
-      }
+      withTimeout(5_000L) { secondCallEntered.await() }
+      val secondSyncJob = requireNotNull(container.scheduleOperations.syncJob())
+      secondCallRelease.complete(Unit)
+      withTimeout(5_000L) { secondSyncJob.join() }
+      val afterInterval = viewModel.awaitSchedule { state -> !state.personalSyncActive }
+      assertEquals(
+        PersonalScheduleAvailability.NO_PERSONAL_SCHEDULE,
+        afterInterval.sync.availability,
+      )
       assertEquals(2, scheduleCalls.get())
 
       // Explicit manual retry still triggers a fresh check immediately.
       viewModel.retryInitialSchedule()
-      viewModel.awaitSchedule { state ->
-        !state.personalSyncActive && scheduleCalls.get() == 3
-      }
+      withTimeout(5_000L) { thirdCallEntered.await() }
+      val thirdSyncJob = requireNotNull(container.scheduleOperations.syncJob())
+      thirdCallRelease.complete(Unit)
+      withTimeout(5_000L) { thirdSyncJob.join() }
+      val afterRetry = viewModel.awaitSchedule { state -> !state.personalSyncActive }
+      assertEquals(
+        PersonalScheduleAvailability.NO_PERSONAL_SCHEDULE,
+        afterRetry.sync.availability,
+      )
       assertEquals(3, scheduleCalls.get())
 
       // Unknown role without group stays UNKNOWN (never promoted to STUDENT or TEACHER).
@@ -1233,6 +1261,8 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
       }
       assertNull(container.authRepository.currentAccount()?.role)
     } finally {
+      secondCallRelease.complete(Unit)
+      thirdCallRelease.complete(Unit)
       store.clear()
       container.close()
     }
@@ -1419,7 +1449,7 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
     val failSync = AtomicBoolean(false)
     val groupCalls = AtomicInteger()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = true))
+    val networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = true))
     val api = testApi(coordinator = testCoordinator(clock)) { req ->
       when (req.url.encodedPath) {
         "/api/schedule/integration/currentGroupList" -> {
@@ -1481,9 +1511,9 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
       // Background the app, expire TTL, then flap offline -> online in background.
       viewModel.onScreenStopped()
       clock.advanceBy(2.hours)
-      networkStatus.setOnline(false)
+      networkStatus.update(ScheduleConnection(online = false))
       viewModel.awaitSchedule { state -> state.offline }
-      networkStatus.setOnline(true)
+      networkStatus.update(ScheduleConnection(online = true))
       viewModel.awaitSchedule { state -> !state.offline }
       assertNull(container.scheduleOperations.syncJob())
       assertEquals(0, groupCalls.get())
@@ -1503,7 +1533,7 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
     // Returning to foreground while offline must preserve an earlier sync.error.
     failSync.set(true)
     val errorClock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val errorNetwork = MutableNetworkStatusProvider(ScheduleConnection(online = true))
+    val errorNetwork = StaticNetworkStatusProvider(ScheduleConnection(online = true))
     val errorApi = testApi(coordinator = testCoordinator(errorClock)) { req ->
       req.reply(503, """{"message":"unavailable"}""")
     }
@@ -1536,7 +1566,7 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
         !state.personalSyncActive && state.sync.error != null
       }
       val originalError = failed.sync.error
-      errorNetwork.setOnline(false)
+      errorNetwork.update(ScheduleConnection(online = false))
       viewModel.awaitSchedule { state -> state.offline }
       viewModel.onScreenStopped()
       viewModel.onScreenStarted()
@@ -1553,10 +1583,10 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
   fun deferredManualRefreshSurvivesOfflineAuthRecoveryAndRunsOnReconnect() = runBlocking {
     val refreshCalls = AtomicInteger()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = true))
+    val networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = true))
     val api = testApi(coordinator = testCoordinator(clock)) { req ->
       when (req.url.encodedPath) {
-        EiosApi.loginPath -> req.reply(200, STUDENT_TOKENS)
+        EiosApi.MOBILE_LOGIN_PATH -> req.reply(200, STUDENT_TOKENS)
 
         EiosSessionManager.PROFILE -> req.reply(200, STUDENT_PROFILE)
 
@@ -1608,15 +1638,15 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
       assertEquals(0, refreshCalls.get())
 
       // Network drops before auth recovery completes; recovery reaches READY while offline.
-      networkStatus.setOnline(false)
+      networkStatus.update(ScheduleConnection(online = false))
       viewModel.awaitSchedule { state -> state.offline }
-      container.authRepository.replacePassword("new-password")
+      container.authRepository.reauthenticateWithPassword("new-password")
       viewModel.awaitSchedule { state -> state.authorization.phase == EiosAuthPhase.READY }
       assertEquals(0, refreshCalls.get())
 
       // Reconnecting must execute the preserved deferred manual refresh without dropping it.
       clock.advanceBy(2.minutes)
-      networkStatus.setOnline(true)
+      networkStatus.update(ScheduleConnection(online = true))
       val refreshed = viewModel.awaitSchedule { state ->
         !state.offline && refreshCalls.get() == 1 && state.manualRefreshes.isEmpty()
       }
@@ -1637,16 +1667,6 @@ internal class OwnScheduleViewModelTest : EiosApiTestSupport() {
     "accessToken=$access; Path=/; Secure; HttpOnly",
     "refreshToken=$refresh; Path=/; Secure; HttpOnly",
   )
-
-  private class MutableNetworkStatusProvider(initial: ScheduleConnection) : NetworkStatusProvider {
-    private val state = MutableStateFlow(initial)
-    override val connections = state
-    override fun current(): ScheduleConnection = state.value
-
-    fun setOnline(online: Boolean) {
-      state.value = ScheduleConnection(online = online)
-    }
-  }
 }
 
 private val scheduleEndpoints = setOf(

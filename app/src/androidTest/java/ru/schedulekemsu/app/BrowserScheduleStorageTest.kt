@@ -6,6 +6,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.schedulekemsu.app.domain.calendar.lessonsOn
+import ru.schedulekemsu.app.domain.model.AccountType
 
 internal class BrowserScheduleStorageTest : StorageFixture() {
   private val clock = object : NetworkClock by SystemNetworkClock {
@@ -28,7 +30,9 @@ internal class BrowserScheduleStorageTest : StorageFixture() {
     val fail = java.util.concurrent.atomic.AtomicBoolean()
     val fixture = object : EiosApiTestSupport() {
       fun api() = testApi(browser = true) { request ->
-        if (fail.get()) return@testApi request.reply(503, "{}")
+        if (fail.get()) {
+          return@testApi request.reply(503, "{}")
+        }
         val subject = when (request.url.encodedPath.substringAfterLast('/')) {
           "shedule" -> "Личное"
           "groupSchedule" -> "Группа"

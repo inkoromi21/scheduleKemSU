@@ -6,7 +6,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosSessionUnavailable
@@ -18,6 +17,7 @@ import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.number
 import ru.schedulekemsu.app.numberOrNull
 import ru.schedulekemsu.app.objects

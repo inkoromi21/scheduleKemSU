@@ -18,7 +18,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -27,7 +26,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.DeadlineDispatcher
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
@@ -47,6 +45,7 @@ import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.data.profile.PhotoCodec
 import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.reply
 
 internal class ProfileViewModelTest : EiosApiTestSupport() {
@@ -65,7 +64,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
           code = 200,
           body = "",
           contentType = "image/png",
-          channel = ByteReadChannel(VALID_PNG_BYTES),
+          channel = ByteReadChannel(validPngBytes),
         )
 
         else -> request.reply(404, "{}")
@@ -87,7 +86,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
           state.profile.photo != null
       }
       assertEquals(AccountType.STUDENT, loaded.accountType)
-      assertEquals(Base64.getEncoder().encodeToString(VALID_PNG_BYTES), loaded.profile?.photo)
+      assertEquals(Base64.getEncoder().encodeToString(validPngBytes), loaded.profile?.photo)
       assertNull(loaded.profileMessage)
       assertFalse(loaded.profileRetryable)
       assertEquals(1, container.studyRepository.currentOwnGroups().size)
@@ -185,10 +184,12 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
     val profileCalls = AtomicInteger()
     val networkCalls = AtomicInteger()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = false))
+    val networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = false))
     val api = testApi(coordinator = testCoordinator(clock)) { request ->
       networkCalls.incrementAndGet()
-      if (request.url.encodedPath == EiosSessionManager.PROFILE) profileCalls.incrementAndGet()
+      if (request.url.encodedPath == EiosSessionManager.PROFILE) {
+        profileCalls.incrementAndGet()
+      }
       when (request.url.encodedPath) {
         EiosSessionManager.PROFILE -> request.reply(200, STUDENT_IDENTITY_FULL)
         "/api/schedule/integration/currentGroupList" -> request.reply(200, OWN_GROUPS)
@@ -215,7 +216,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
       assertFalse(offline.profileRetryable)
       assertEquals(0, networkCalls.get())
 
-      networkStatus.setOnline(true)
+      networkStatus.update(ScheduleConnection(online = true))
       val refreshed = viewModel.awaitState { state ->
         !state.offline &&
           !state.profileLoading &&
@@ -319,10 +320,14 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
     val storage = InMemorySettingsStorage()
     val api = testApi(coordinator = testCoordinator(clock)) { request ->
       when (request.url.encodedPath) {
-        EiosSessionManager.PROFILE -> {
-          loadStarted.complete(Unit)
-          releaseLoad.await()
-          request.reply(200, STUDENT_IDENTITY_FULL)
+        EiosSessionManager.PROFILE -> when (request.headers["x-access-token"]) {
+          "access-b" -> request.reply(200, TEACHER_IDENTITY_FULL)
+
+          else -> {
+            loadStarted.complete(Unit)
+            releaseLoad.await()
+            request.reply(200, STUDENT_IDENTITY_FULL)
+          }
         }
 
         "/api/schedule/integration/currentGroupList" -> request.reply(200, OWN_GROUPS)
@@ -566,7 +571,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
   @Test
   fun offlineRestorePreservesUnknownRoleProfileWithoutInfiniteLoading() = runBlocking {
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = false))
+    val networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = false))
     val api = testApi(browser = true, coordinator = testCoordinator(clock)) {
       error("No network expected offline")
     }
@@ -667,7 +672,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
   fun backgroundReconnectWaitsForForegroundBeforeRefreshingProfile() = runBlocking {
     val profileCalls = AtomicInteger()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
-    val networkStatus = MutableNetworkStatusProvider(ScheduleConnection(online = false))
+    val networkStatus = StaticNetworkStatusProvider(ScheduleConnection(online = false))
     val api = testApi(coordinator = testCoordinator(clock)) { request ->
       when (request.url.encodedPath) {
         EiosSessionManager.PROFILE -> {
@@ -706,7 +711,7 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
 
         // Reconnecting while backgrounded must not trigger network requests until foreground.
         viewModel.onScreenStopped()
-        networkStatus.setOnline(true)
+        networkStatus.update(ScheduleConnection(online = true))
         viewModel.awaitState { state -> !state.offline }
         assertEquals(0, profileCalls.get())
         assertFalse(viewModel.uiState.value.profileLoading)
@@ -774,20 +779,10 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
     )
   }
 
-  private class MutableNetworkStatusProvider(initial: ScheduleConnection) : NetworkStatusProvider {
-    private val state = MutableStateFlow(initial)
-    override val connections = state
-    override fun current(): ScheduleConnection = state.value
-
-    fun setOnline(online: Boolean) {
-      state.value = ScheduleConnection(online = online)
-    }
-  }
-
   private object ValidPngPhotoCodec : PhotoCodec {
     override suspend fun validateAndEncode(bytes: ByteArray): String {
-      if (bytes.size < VALID_PNG_BYTES.size ||
-        !bytes.copyOf(VALID_PNG_BYTES.size).contentEquals(VALID_PNG_BYTES)
+      if (bytes.size < validPngBytes.size ||
+        !bytes.copyOf(validPngBytes.size).contentEquals(validPngBytes)
       ) {
         throw IOException("Invalid PNG header")
       }
@@ -798,10 +793,13 @@ internal class ProfileViewModelTest : EiosApiTestSupport() {
   private companion object {
     const val GROUP_ID = 42
     const val FIXED_NOW_MILLIS = 1_796_363_400_000L
-    val VALID_PNG_BYTES = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+    val validPngBytes = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
     const val STUDENT_IDENTITY_FULL =
       """{"userType":"обучающийся","lastName":"Петров",""" +
         """"firstName":"Пётр","middleName":"Петрович"}"""
+    const val TEACHER_IDENTITY_FULL =
+      """{"userType":"сотрудник","lastName":"Сидоров",""" +
+        """"firstName":"Сергей","middleName":"Сергеевич"}"""
     const val OWN_GROUPS =
       """{"success":true,"currentGroupList":[{"groupId":42,"groupName":"ПИ-251",""" +
         """"facultyId":5,"facultyName":"ИЦ","studyYear":2,"semesterId":101}]}"""

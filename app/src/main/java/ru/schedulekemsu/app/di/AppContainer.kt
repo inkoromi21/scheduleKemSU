@@ -201,7 +201,13 @@ internal class AppContainer internal constructor(
     registry = OwnedJobRegistry(),
     currentAccount = authRepository::currentAccount,
     cacheGeneration = {
-      settingsRepository.cacheClearState.value.let { if (it.clearing) null else it.generation }
+      settingsRepository.cacheClearState.value.let {
+        if (it.clearing) {
+          null
+        } else {
+          it.generation
+        }
+      }
     },
   )
 
@@ -226,7 +232,6 @@ internal class AppContainer internal constructor(
       }
       return AuthViewModel(
         authRepository = authRepository,
-        networkStatus = networkStatus,
         coroutineScope = viewModelScopeFactory?.invoke(),
       ) as Model
     }
@@ -301,7 +306,7 @@ internal class AppContainer internal constructor(
 
   val appSessionViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+    override fun <Model : ViewModel> create(modelClass: Class<Model>): Model {
       require(modelClass.isAssignableFrom(AppSessionViewModel::class.java)) {
         "Unsupported ViewModel class: ${modelClass.name}"
       }
@@ -312,7 +317,7 @@ internal class AppContainer internal constructor(
         cacheStore,
         scheduleOperations,
         coroutineScope = viewModelScopeFactory?.invoke(),
-      ) as T
+      ) as Model
     }
   }
 
@@ -322,21 +327,31 @@ internal class AppContainer internal constructor(
     savedState: SavedStateHandle,
   ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+    override fun <Model : ViewModel> create(modelClass: Class<Model>): Model {
       require(modelClass == ExternalScheduleViewModel::class.java)
       return ExternalScheduleViewModel(
-        target, account, savedState, scheduleOperations, authRepository, externalScheduleRepository,
-        cacheStore, directoryRepository, settingsRepository, networkStatus, {
+        target,
+        account,
+        savedState,
+        scheduleOperations,
+        authRepository,
+        externalScheduleRepository,
+        cacheStore,
+        directoryRepository,
+        settingsRepository,
+        networkStatus,
+        {
           accountStorageContext
         },
-        diagnosticLog, viewModelScopeFactory?.invoke(),
-      ) as T
+        diagnosticLog,
+        viewModelScopeFactory?.invoke(),
+      ) as Model
     }
   }
 
   val ownScheduleViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+    override fun <Model : ViewModel> create(modelClass: Class<Model>): Model {
       require(modelClass.isAssignableFrom(OwnScheduleViewModel::class.java)) {
         "Unsupported ViewModel class: ${modelClass.name}"
       }
@@ -352,7 +367,7 @@ internal class AppContainer internal constructor(
         accountStorageContextProvider = { accountStorageContext },
         diagnosticLog = diagnosticLog,
         coroutineScope = viewModelScopeFactory?.invoke(),
-      ) as T
+      ) as Model
     }
   }
 

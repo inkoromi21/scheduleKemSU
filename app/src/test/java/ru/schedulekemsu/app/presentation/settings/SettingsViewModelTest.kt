@@ -28,7 +28,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.EiosApi
@@ -42,6 +41,7 @@ import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.data.settings.AppearanceStore
 import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
@@ -293,9 +293,13 @@ internal class SettingsViewModelTest : EiosApiTestSupport() {
 
       // CancellationException thrown by storage must not be reported as success either.
       val failCancelCalls = AtomicInteger()
+      val cancelClearStarted = CompletableDeferred<Unit>()
+      val cancelClearRelease = CompletableDeferred<Unit>()
       val cancellingStorage = FakeSettingsStorage(
         onClearCache = {
           failCancelCalls.incrementAndGet()
+          cancelClearStarted.complete(Unit)
+          cancelClearRelease.await()
           throw CancellationException("Obsolete cache operation")
         },
       )
@@ -310,13 +314,15 @@ internal class SettingsViewModelTest : EiosApiTestSupport() {
       try {
         cancelContainer.authRepository.session = studentSession("student-cancel-storage")
         cancelVm.clearCache()
-        withTimeout(5_000L) {
-          cancelParent.children.first().join()
-        }
+        withTimeout(5_000L) { cancelClearStarted.await() }
+        val cancelJob = requireNotNull(cancelParent.children.singleOrNull())
+        cancelClearRelease.complete(Unit)
+        withTimeout(5_000L) { cancelJob.join() }
         assertEquals(1, failCancelCalls.get())
         assertNull(cancelVm.uiState.value.cacheMessage)
         assertFalse(cancelVm.uiState.value.cacheClearing)
       } finally {
+        cancelClearRelease.complete(Unit)
         cancelParent.cancel()
         cancelContainer.close()
       }

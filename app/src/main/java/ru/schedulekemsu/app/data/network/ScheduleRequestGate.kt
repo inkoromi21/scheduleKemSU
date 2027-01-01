@@ -17,13 +17,6 @@ import ru.schedulekemsu.app.SystemNetworkClock
 import ru.schedulekemsu.app.UnconfirmedSchedule
 import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 
-internal class ScheduleReadBatch(val startedAt: Long = System.nanoTime()) :
-  AbstractCoroutineContextElement(Key) {
-  companion object Key : CoroutineContext.Key<ScheduleReadBatch>
-
-  val calendar: MutableMap<String, JsonObject> = mutableMapOf()
-}
-
 internal data class ScheduleResponse(val body: JsonObject, val receivedAt: Long)
 
 /**
@@ -41,6 +34,23 @@ internal class ScheduleRequestGate(
   private val promote: (NetworkWork, NetworkPriority) -> Unit = { _, _ -> },
 ) {
   private data class RequestKey(val epoch: Any, val method: String, val query: Map<String, Int>)
+
+  // A coroutine can enter another runtime. Only this gate may access batches under its monitor.
+  private val batchKey = object : CoroutineContext.Key<ScheduleReadBatch> {}
+
+  /** Children inherit the batch. Calendar access and reset share the recentResponses monitor. */
+  private class ScheduleReadBatch(
+    key: CoroutineContext.Key<ScheduleReadBatch>,
+    val startedAt: Long
+  ) : AbstractCoroutineContextElement(key) {
+    private val calendar = mutableMapOf<RequestKey, JsonObject>()
+
+    fun cached(key: RequestKey): JsonObject? = calendar[key]
+
+    fun remember(key: RequestKey, body: JsonObject) {
+      calendar[key] = body
+    }
+  }
 
   private data class RecentResponse(val recordedAtNanos: Long, val response: ScheduleResponse)
 
@@ -73,17 +83,25 @@ internal class ScheduleRequestGate(
   }
 
   suspend fun <Result> withBatch(action: suspend () -> Result): Result =
-    withContext(ScheduleReadBatch(nanoClock())) { action() }
+    withContext(ScheduleReadBatch(batchKey, nanoClock())) { action() }
 
   suspend fun read(method: String, query: Map<String, Int> = emptyMap()): JsonObject {
-    val batch = currentCoroutineContext()[ScheduleReadBatch]
-    val isCalendar = method == "currentDayInfo" || method == "weekList"
-    if (isCalendar) {
-      batch?.calendar?.get(method)?.let { cached -> return cached }
+    val batch = currentCoroutineContext()[batchKey]
+    if (batch == null || (method != "currentDayInfo" && method != "weekList")) {
+      return requestOnce(method, query).body
     }
-    val result = requestOnce(method, query, batch?.startedAt).body
-    if (isCalendar) {
-      batch?.calendar?.put(method, result)
+    val parameters = query.toMap()
+    ensureSupportedMethod(method, parameters)
+    val key = synchronized(recentResponses) {
+      val captured = RequestKey(requestEpoch, method, parameters)
+      batch.cached(captured)?.let { return it }
+      captured
+    }
+    val result = requestOnce(key, batch.startedAt).body
+    synchronized(recentResponses) {
+      if (requestEpoch === key.epoch) {
+        batch.remember(key, result)
+      }
     }
     return result
   }
@@ -93,12 +111,16 @@ internal class ScheduleRequestGate(
     query: Map<String, Int> = emptyMap(),
     startedAt: Long? = null,
   ): ScheduleResponse {
-    ensureSupportedMethod(method, query)
-    val batchStartedAt = startedAt ?: currentCoroutineContext()[ScheduleReadBatch]?.startedAt
+    val parameters = query.toMap()
+    ensureSupportedMethod(method, parameters)
+    val batchStartedAt = startedAt ?: currentCoroutineContext()[batchKey]?.startedAt
+    return requestOnce(RequestKey(requestEpoch, method, parameters), batchStartedAt)
+  }
+
+  private suspend fun requestOnce(key: RequestKey, batchStartedAt: Long?): ScheduleResponse {
     val callerWork = currentCoroutineContext()[NetworkWork]
     val callerPriority = callerWork?.priority ?: NetworkPriority.INTERACTIVE
-    val epoch = requestEpoch
-    val key = RequestKey(epoch, method, query)
+    val (epoch, method, query) = key
     while (true) {
       if (epoch !== requestEpoch) {
         throw EiosSessionUnavailable()

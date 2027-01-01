@@ -118,7 +118,11 @@ internal class NavigationRouteTest {
         entry?.destination?.hasRoute<SettingsRoute>() == true
       LaunchedEffect(isProfile) {
         currentScreen = currentScreen.withNavigationSection(
-          if (isProfile) ScheduleSection.PROFILE else ScheduleSection.OWN,
+          if (isProfile) {
+            ScheduleSection.PROFILE
+          } else {
+            ScheduleSection.OWN
+          },
         )
       }
       controller = nav

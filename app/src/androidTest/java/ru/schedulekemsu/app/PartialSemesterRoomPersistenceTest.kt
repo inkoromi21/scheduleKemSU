@@ -10,6 +10,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
+import ru.schedulekemsu.app.domain.calendar.lessonsOn
+import ru.schedulekemsu.app.domain.model.AccountType
 
 /**
  * Verifies disk persistence of a partially downloaded semester through Room (I.3a.7–I.3a.8):

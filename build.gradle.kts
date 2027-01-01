@@ -25,6 +25,8 @@ dependencies {
 
 val kotlinSourceGlobs = listOf(
   "app/src/main/java/**/*.kt",
+  "app/src/storageCheck/java/**/*.kt",
+  "app/src/testStorageCheck/java/**/*.kt",
   "app/src/test/java/**/*.kt",
   "app/src/testShared/java/**/*.kt",
   "app/src/androidTest/java/**/*.kt",
@@ -34,6 +36,8 @@ val kotlinSourceGlobs = listOf(
 
 val detektInputs = listOf(
   "app/src/main/java",
+  "app/src/storageCheck/java",
+  "app/src/testStorageCheck/java",
   "app/src/test/java",
   "app/src/testShared/java",
   "app/src/androidTest/java",
@@ -211,6 +215,8 @@ tasks.register<Exec>("architectureCheck") {
   val testRoot = layout.projectDirectory.dir("app/src/test/java").asFile
   val testSharedRoot = layout.projectDirectory.dir("app/src/testShared/java").asFile
   val androidTestRoot = layout.projectDirectory.dir("app/src/androidTest/java").asFile
+  val demoRoot = layout.projectDirectory.dir("app/src/storageCheck/java").asFile
+  val demoTestRoot = layout.projectDirectory.dir("app/src/testStorageCheck/java").asFile
   val textReport = reportDir.resolve("architecture-check.txt")
   val jsonReport = reportDir.resolve("architecture-check.json")
   val pythonExecutable = providers.environmentVariable("PYTHON3").orElse("python3").get()
@@ -221,6 +227,8 @@ tasks.register<Exec>("architectureCheck") {
   inputs.dir(testRoot)
   inputs.dir(testSharedRoot)
   inputs.dir(androidTestRoot)
+  inputs.dir(demoRoot)
+  inputs.dir(demoTestRoot)
   outputs.file(textReport)
   outputs.file(jsonReport)
 
@@ -238,6 +246,10 @@ tasks.register<Exec>("architectureCheck") {
     testSharedRoot.absolutePath,
     "--extra-legacy-root",
     androidTestRoot.absolutePath,
+    "--extra-legacy-root",
+    demoRoot.absolutePath,
+    "--extra-legacy-root",
+    demoTestRoot.absolutePath,
     "--report",
     textReport.absolutePath,
     "--json-report",

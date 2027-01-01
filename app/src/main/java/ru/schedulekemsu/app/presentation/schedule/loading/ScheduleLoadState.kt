@@ -28,7 +28,11 @@ import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshFinished
 import ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshSlotStarted
 
 internal val ScheduleRefreshSlot.task: ScheduleTask
-  get() = if (this == ScheduleRefreshSlot.DAY) ScheduleTask.DAY else ScheduleTask.MANUAL
+  get() = if (this == ScheduleRefreshSlot.DAY) {
+    ScheduleTask.DAY
+  } else {
+    ScheduleTask.MANUAL
+  }
 
 /** Screen-local indicator transitions. No jobs or authorization data are retained here. */
 internal class ScheduleLoadState(
@@ -47,7 +51,11 @@ internal class ScheduleLoadState(
     context: CoroutineContext = EmptyCoroutineContext,
     action: suspend CoroutineScope.(() -> Boolean) -> Unit,
   ) {
-    val destination = if (task.visible) destination() ?: return else null
+    val destination = if (task.visible) {
+      destination() ?: return
+    } else {
+      null
+    }
     val account = destination?.account ?: screen.value.account
     val work = ScheduleWork(owner, task, account, destination)
     val token = Any()
@@ -61,7 +69,9 @@ internal class ScheduleLoadState(
   }
 
   fun destination(state: ScheduleDisplay = screen.value): ScheduleDestination? {
-    if (!state.hasSession || state.logoutPending || state.cacheClearing) return null
+    if (!state.hasSession || state.logoutPending || state.cacheClearing) {
+      return null
+    }
     return ScheduleDestination(
       owner,
       state.account ?: return null,
@@ -82,11 +92,16 @@ internal class ScheduleLoadState(
     val origin = destination() ?: return job.cancel()
     val task = key.slot.task
     val work = ScheduleWork(owner, task, origin.account, origin, target)
-    operations.start(work, token, job, onStart = {
-      screen.update {
-        it.withScheduleRefreshSlotStarted(key.scheduleKey, target, key.slot, userRequested)
+    operations.start(
+      work,
+      token,
+      job,
+      onStart = {
+        screen.update {
+          it.withScheduleRefreshSlotStarted(key.scheduleKey, target, key.slot, userRequested)
+        }
       }
-    }) {
+    ) {
       screen.update { it.withScheduleRefreshFinished(key.scheduleKey, target, key.slot) }
     }
   }
@@ -94,20 +109,30 @@ internal class ScheduleLoadState(
   fun startOpening(key: Pair<ScheduleKind, Int>, token: Any, job: Job) {
     val origin = destination() ?: return job.cancel()
     val work = ScheduleWork(owner, ScheduleTask.OPEN, origin.account, origin)
-    operations.start(work, token, job, onStart = {
-      screen.update { it.copy(openingSchedules = it.openingSchedules + key) }
-    }) {
+    operations.start(
+      work,
+      token,
+      job,
+      onStart = {
+        screen.update { it.copy(openingSchedules = it.openingSchedules + key) }
+      }
+    ) {
       screen.update { it.copy(openingSchedules = it.openingSchedules - key) }
     }
   }
 
   fun startSync(token: Any, job: Job, account: AccountIdentity? = screen.value.account) {
     val work = ScheduleWork(owner, ScheduleTask.SYNC, account)
-    operations.start(work, token, job, onStart = {
-      screen.update {
-        it.copy(sync = it.sync.copy(owner = token, error = null))
+    operations.start(
+      work,
+      token,
+      job,
+      onStart = {
+        screen.update {
+          it.copy(sync = it.sync.copy(owner = token, error = null))
+        }
       }
-    }) {
+    ) {
       screen.update { it.withPersonalSyncFinished(token) }
     }
   }
@@ -148,7 +173,9 @@ internal suspend fun MutableStateFlow<ScheduleDisplay>.readOpeningCache(
     throw cancelled
   } catch (error: Exception) {
     currentCoroutineContext().ensureActive()
-    if (!isCurrent(value)) return
+    if (!isCurrent(value)) {
+      return
+    }
     val failure = error.cacheReadFailure(value.visibleSchedule != null).record()
     update {
       if (!isCurrent(it)) {

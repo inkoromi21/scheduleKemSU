@@ -103,7 +103,9 @@ internal class EiosClientIdentity(
     }
 
     internal fun androidAppLanguageTags(appContext: Context): List<String> {
-      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return emptyList()
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        return emptyList()
+      }
       val manager = appContext.getSystemService(LocaleManager::class.java)
       return localeListToTags(manager?.applicationLocales)
     }
@@ -112,17 +114,25 @@ internal class EiosClientIdentity(
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val manager = appContext.getSystemService(LocaleManager::class.java)
         val managerTags = localeListToTags(manager?.systemLocales)
-        if (managerTags.isNotEmpty()) return managerTags
+        if (managerTags.isNotEmpty()) {
+          return managerTags
+        }
       }
       val defaultListTags = localeListToTags(LocaleList.getDefault())
-      if (defaultListTags.isNotEmpty()) return defaultListTags
+      if (defaultListTags.isNotEmpty()) {
+        return defaultListTags
+      }
       val configTags = localeListToTags(appContext.resources?.configuration?.locales)
-      if (configTags.isNotEmpty()) return configTags
+      if (configTags.isNotEmpty()) {
+        return configTags
+      }
       return listOfNotNull(Locale.getDefault()?.toLanguageTag())
     }
 
     private fun localeListToTags(localeList: LocaleList?): List<String> {
-      if (localeList == null || localeList.isEmpty) return emptyList()
+      if (localeList == null || localeList.isEmpty) {
+        return emptyList()
+      }
       return List(localeList.size()) { index -> localeList[index].toLanguageTag() }
     }
 
@@ -132,7 +142,9 @@ internal class EiosClientIdentity(
       read: () -> String?,
       timeoutMs: Long = MAIN_THREAD_RESOLVE_TIMEOUT_MS,
     ): String? {
-      if (isMainThread) return read()
+      if (isMainThread) {
+        return read()
+      }
       val result = AtomicReference<String?>()
       val failure = AtomicReference<Throwable?>()
       val latch = CountDownLatch(1)
@@ -147,14 +159,18 @@ internal class EiosClientIdentity(
           }
         },
       )
-      if (!posted) return null
+      if (!posted) {
+        return null
+      }
       val completed = try {
         latch.await(timeoutMs, TimeUnit.MILLISECONDS)
       } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
         return null
       }
-      if (!completed) return null
+      if (!completed) {
+        return null
+      }
       failure.get()?.let { throw it }
       return result.get()
     }
@@ -187,17 +203,25 @@ internal class EiosClientIdentity(
       val valid = trimmed.isNotEmpty() &&
         trimmed.length <= MAX_VERSION_LENGTH &&
         trimmed.all(::isHttpTokenChar)
-      return if (valid) trimmed else UNKNOWN_VERSION
+      return if (valid) {
+        trimmed
+      } else {
+        UNKNOWN_VERSION
+      }
     }
 
     private fun sanitizeAndroidVersion(raw: String): String {
       val trimmed = raw.trim()
-      if (trimmed.isEmpty()) return UNKNOWN_VERSION
+      if (trimmed.isEmpty()) {
+        return UNKNOWN_VERSION
+      }
       val normalized = buildString(trimmed.length) {
         var previousSpace = false
         for (ch in trimmed) {
           if (ch == ' ') {
-            if (!previousSpace) append(ch)
+            if (!previousSpace) {
+              append(ch)
+            }
             previousSpace = true
           } else {
             append(ch)
@@ -207,7 +231,11 @@ internal class EiosClientIdentity(
       }
       val valid = normalized.length <= MAX_VERSION_LENGTH &&
         normalized.all { ch -> ch in ' '..'~' && ch != '(' && ch != ')' && ch != '\\' }
-      return if (valid) normalized else UNKNOWN_VERSION
+      return if (valid) {
+        normalized
+      } else {
+        UNKNOWN_VERSION
+      }
     }
 
     private fun isHttpTokenChar(ch: Char): Boolean = ch in '0'..'9' ||

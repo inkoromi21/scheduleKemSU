@@ -156,7 +156,11 @@ internal class SemesterSynchronizer(
   ): List<Int?> {
     val matching = matchingPeriod(choice, cached, calendar.periodKey)
     if (choice.kind != ScheduleKind.GROUP) {
-      return if (matching == null) listOf(null) else emptyList()
+      return if (matching == null) {
+        listOf(null)
+      } else {
+        emptyList()
+      }
     }
     val preferred = preferredDay?.let { day ->
       calendar.week?.plus((mondayOf(day) - mondayOf(calendar.day)) / DAYS_IN_WEEK)

@@ -1,7 +1,5 @@
 package ru.schedulekemsu.app.ui.profile
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -42,18 +40,14 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.GroupListState
-import ru.schedulekemsu.app.MAX_PROFILE_PHOTO_BYTES
-import ru.schedulekemsu.app.MAX_PROFILE_PHOTO_PX
 import ru.schedulekemsu.app.ProfileDiagnostics
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.ProfileStudy
 import ru.schedulekemsu.app.ProfileStudySummary
-import ru.schedulekemsu.app.calculateBoundedDimensions
-import ru.schedulekemsu.app.calculatePhotoSampleSize
-import ru.schedulekemsu.app.detectPhotoImageFormat
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.domain.model.AppThemeMode
+import ru.schedulekemsu.app.platform.photo.decodeProfileImageBitmap
 import ru.schedulekemsu.app.presentation.profile.ProfileUiState
 import ru.schedulekemsu.app.presentation.profile.SubgroupUiState
 import ru.schedulekemsu.app.presentation.settings.SettingsUiState
@@ -202,7 +196,11 @@ private fun buildProfileDisplayModel(
     !cacheClearing &&
     !logoutPending
   val studies = resolveDisplayStudies(
-    ownStudies = if (canShowStudies) state.profileStudies.orEmpty() else emptyList(),
+    ownStudies = if (canShowStudies) {
+      state.profileStudies.orEmpty()
+    } else {
+      emptyList()
+    },
     profileStudy = profile?.study.takeUnless { cacheClearing || logoutPending },
   )
   val loaded = profile != null || studies.isNotEmpty() || departments.isNotEmpty()
@@ -265,50 +263,6 @@ private fun resolveDisplayStudies(
       groupListAmbiguous = profileStudy.groupListState == GroupListState.AMBIGUOUS,
     ),
   )
-}
-
-private fun decodeProfileImageBitmap(bytes: ByteArray): Bitmap? {
-  if (bytes.isEmpty() ||
-    bytes.size > MAX_PROFILE_PHOTO_BYTES ||
-    detectPhotoImageFormat(bytes) == null
-  ) {
-    ProfileDiagnostics.log("photo_decode", "invalid_image_format")
-    return null
-  }
-  val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-  BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-  val sampleSize = calculatePhotoSampleSize(bounds.outWidth, bounds.outHeight) ?: run {
-    ProfileDiagnostics.log("photo_decode", "invalid_image_bounds")
-    return null
-  }
-  val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-  val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-  if (decoded == null) {
-    ProfileDiagnostics.log("photo_decode", "bitmap_decode_failed")
-    return null
-  }
-  val target = calculateBoundedDimensions(decoded.width, decoded.height) ?: run {
-    decoded.recycle()
-    return null
-  }
-  val bounded = if (target.first == decoded.width && target.second == decoded.height) {
-    decoded
-  } else {
-    try {
-      Bitmap.createScaledBitmap(decoded, target.first, target.second, true)
-    } finally {
-      decoded.recycle()
-    }
-  }
-  val valid = bounded.width in 1..MAX_PROFILE_PHOTO_PX &&
-    bounded.height in 1..MAX_PROFILE_PHOTO_PX
-  if (!valid) {
-    bounded.recycle()
-    ProfileDiagnostics.log("photo_decode", "bitmap_decode_failed")
-    return null
-  }
-  ProfileDiagnostics.log("photo_decode", "bitmap_decoded")
-  return bounded
 }
 
 @Composable
@@ -388,7 +342,11 @@ internal fun ProfileContent(
       ProfileStudiesSection(display)
       if (display.departments.isNotEmpty()) {
         ProfileDivider()
-        val label = if (display.departments.size == 1) "Подразделение" else "Подразделения"
+        val label = if (display.departments.size == 1) {
+          "Подразделение"
+        } else {
+          "Подразделения"
+        }
         ProfileField(label, display.departments.joinToString("\n"))
       }
       if (!display.showSkeleton &&
@@ -510,62 +468,93 @@ private fun ProfileStudiesSection(display: ProfileDisplayModel) {
 
 @Composable
 private fun ProfileDivider() {
-    HorizontalDivider(thickness = KemsuDimensions.Border, color = LocalKemsuColors.current.profileDivider)
+  HorizontalDivider(
+    thickness = KemsuDimensions.Border,
+    color = LocalKemsuColors.current.profileDivider
+  )
 }
 
 @Composable
 private fun ProfileFieldSkeleton(label: String, showValue: Boolean = true) {
-    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileTextGap)) {
-        Text(label, style = KemsuText.ChoiceLabel, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (showValue) {
-            val valueHeight = with(LocalDensity.current) { KemsuText.Body.lineHeight.toDp() }
-            KemsuSkeleton(Modifier.fillMaxWidth(0.62f).height(valueHeight))
-        }
+  Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileTextGap)) {
+    Text(
+      label,
+      style = KemsuText.ChoiceLabel,
+      color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (showValue) {
+      val valueHeight = with(LocalDensity.current) { KemsuText.Body.lineHeight.toDp() }
+      KemsuSkeleton(Modifier.fillMaxWidth(0.62f).height(valueHeight))
     }
+  }
 }
 
 @Composable
 private fun ProfileAvatar(bitmap: ImageBitmap?, modifier: Modifier) {
-    val shape = modifier.size(KemsuDimensions.ProfileAvatar).clip(CircleShape)
-    if (bitmap != null) {
-        Image(bitmap, "Фотография профиля", shape, contentScale = ContentScale.Crop)
-    } else {
-        val palette = MaterialTheme.colorScheme
-        Box(
-            shape.background(palette.primaryContainer).semantics { contentDescription = "Стандартная аватарка" },
-            contentAlignment = Alignment.Center
-        ) {
-            KemsuLineIcon(KemsuIcon.Profile, Modifier.size(KemsuDimensions.AvatarIcon), tint = palette.onPrimaryContainer)
-        }
+  val shape = modifier.size(KemsuDimensions.ProfileAvatar).clip(CircleShape)
+  if (bitmap != null) {
+    Image(bitmap, "Фотография профиля", shape, contentScale = ContentScale.Crop)
+  } else {
+    val palette = MaterialTheme.colorScheme
+    Box(
+      shape.background(palette.primaryContainer).semantics {
+        contentDescription =
+          "Стандартная аватарка"
+      },
+      contentAlignment = Alignment.Center
+    ) {
+      KemsuLineIcon(
+        KemsuIcon.PROFILE,
+        Modifier.size(KemsuDimensions.AvatarIcon),
+        tint = palette.onPrimaryContainer
+      )
     }
+  }
 }
 
 @Composable
 internal fun ProfileHeading(title: String) {
-    Text(title, Modifier.semantics { heading() }, color = MaterialTheme.colorScheme.onSurface, style = KemsuText.ProfileHeading)
+  Text(
+    title,
+    Modifier.semantics {
+      heading()
+    },
+    color = MaterialTheme.colorScheme.onSurface,
+    style = KemsuText.ProfileHeading
+  )
 }
 
 @Composable
 internal fun ProfileNote(
-    text: String,
-    announce: Boolean = false,
-    color: Color = MaterialTheme.colorScheme.onSurfaceVariant
+  text: String,
+  announce: Boolean = false,
+  color: Color = MaterialTheme.colorScheme.onSurfaceVariant
 ) {
-    Text(
-        text = text,
-        modifier = if (announce) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
-        color = color,
-        style = KemsuText.Body
-    )
+  Text(
+    text = text,
+    modifier = if (announce) {
+      Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+    } else {
+      Modifier
+    },
+    color = color,
+    style = KemsuText.Body
+  )
 }
 
 @Composable
 private fun ProfileField(label: String, value: String?) {
-    if (value.isNullOrBlank()) return
-    Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileTextGap)) {
-        Text(label, style = KemsuText.ChoiceLabel, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = KemsuText.Body)
-    }
+  if (value.isNullOrBlank()) {
+    return
+  }
+  Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.ProfileTextGap)) {
+    Text(
+      label,
+      style = KemsuText.ChoiceLabel,
+      color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Text(value, style = KemsuText.Body)
+  }
 }
 
 @Composable
@@ -615,29 +604,31 @@ internal fun ProfileSubgroupSettings(
 
 @Composable
 private fun ProfileThemeSettings(state: SettingsUiState, onSelectTheme: (AppThemeMode) -> Unit) {
-    KemsuCard(
-        Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(
-            horizontal = KemsuDimensions.ProfileCardInset,
-            vertical = KemsuDimensions.ThemeVerticalInset
-        ),
-        verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)
-    ) {
-        KemsuChoiceMenu(
-            label = "Тема оформления",
-            value = state.themeMode,
-            highlighted = true,
-            options = AppThemeMode.entries,
-            optionLabel = { it.label },
+  KemsuCard(
+    Modifier.fillMaxWidth(),
+    contentPadding = PaddingValues(
+      horizontal = KemsuDimensions.ProfileCardInset,
+      vertical = KemsuDimensions.ThemeVerticalInset
+    ),
+    verticalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap)
+  ) {
+    KemsuChoiceMenu(
+      label = "Тема оформления",
+      value = state.themeMode,
+      highlighted = true,
+      options = AppThemeMode.entries,
+      optionLabel = { it.label },
       onSelect = onSelectTheme
-        )
-        state.themeMessage?.let {
-            Text(
-                it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                color = MaterialTheme.colorScheme.error, style = KemsuText.Body
-            )
-        }
+    )
+    state.themeMessage?.let {
+      Text(
+        it,
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        color = MaterialTheme.colorScheme.error,
+        style = KemsuText.Body
+      )
     }
+  }
 }
 
 @Composable
@@ -673,10 +664,16 @@ private fun ProfileLogout(
         KemsuButton("Отмена", { confirmation = false }, secondary = true)
       },
       confirmButton = {
-        KemsuButton("Выйти", {
-          confirmation = false
-          logout()
-        }, enabled = enabled, secondary = true, destructive = true)
+        KemsuButton(
+          "Выйти",
+          {
+            confirmation = false
+            logout()
+          },
+          enabled = enabled,
+          secondary = true,
+          destructive = true
+        )
       },
       centerActions = true,
     )

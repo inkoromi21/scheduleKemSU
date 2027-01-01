@@ -62,10 +62,18 @@ internal class SettingsViewModel(
     SettingsUiState(
       themeMode = themeMode,
       themeMessage = local.themeMessage,
-      cacheUsage = if (hasSession) local.cacheUsage else null,
+      cacheUsage = if (hasSession) {
+        local.cacheUsage
+      } else {
+        null
+      },
       cacheUsageLoading = hasSession && local.cacheUsageLoading,
       cacheClearing = clearState.clearing,
-      cacheMessage = if (hasSession) local.cacheMessage else null,
+      cacheMessage = if (hasSession) {
+        local.cacheMessage
+      } else {
+        null
+      },
     )
   }.stateIn(
     scope = viewModelScope,

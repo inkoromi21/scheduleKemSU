@@ -1,11 +1,11 @@
 package ru.schedulekemsu.app.presentation.profile
 
-import ru.schedulekemsu.app.AccountType
-import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.ProfileRequest
 import ru.schedulekemsu.app.ProfileStudy
 import ru.schedulekemsu.app.UserProfile
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
+import ru.schedulekemsu.app.domain.model.EiosAuthState
 
 /**
  * Independent immutable UI state for the user profile screen, own study groups,

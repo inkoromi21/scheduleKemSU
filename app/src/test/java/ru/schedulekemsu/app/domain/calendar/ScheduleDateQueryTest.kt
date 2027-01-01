@@ -15,7 +15,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.AcademicPeriod
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.FakeNetworkClock
@@ -31,14 +30,13 @@ import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.WeekRange
 import ru.schedulekemsu.app.academicPeriod
-import ru.schedulekemsu.app.dayDataOn
-import ru.schedulekemsu.app.lessonsOn
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.mondayOf
-import ru.schedulekemsu.app.presentation.schedule.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
+import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
 import ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations

@@ -12,6 +12,7 @@ import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.writeFully
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -19,137 +20,160 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
-import org.junit.Assert.*
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
 
 internal class EiosPhotoTest {
-    private val imageHeaders = headersOf(HttpHeaders.ContentType, "image/png")
-    private val events = mutableListOf<String>()
-    private lateinit var api: EiosApi
+  private val imageHeaders = headersOf(HttpHeaders.ContentType, "image/png")
+  private val events = mutableListOf<String>()
+  private lateinit var api: EiosApi
 
-    private fun setup(handler: MockRequestHandler) {
-        val client = HttpClient(MockEngine) {
-            configureEiosHttp()
-            engine { addHandler(handler) }
+  private fun setup(handler: MockRequestHandler) {
+    val client = HttpClient(MockEngine) {
+      configureEiosHttp()
+      engine { addHandler(handler) }
+    }
+    api =
+      EiosApi(
+        "15",
+        "3.0.0",
+        "https://api-next.kemsu.ru/".toHttpUrl(),
+        client,
+        photoLog = {
+          events +=
+            it
         }
-        api = EiosApi("15", "3.0.0", "https://api-next.kemsu.ru/".toHttpUrl(), client, photoLog = { events += it })
+      )
+  }
+
+  @After
+  fun closeApi() = runBlocking {
+    if (::api.isInitialized) {
+      api.close()
     }
+  }
 
-    @After
-    fun closeApi() = runBlocking {
-        if (::api.isInitialized) api.close()
+  private suspend fun download(path: String = "/photo", sameOriginOnly: Boolean = true) =
+    api.photo(path, "test-token", sameOriginOnly)
+
+  private suspend fun expectIoFailure(event: String) {
+    val error = runCatching { download() }.exceptionOrNull()
+    assertTrue("Unexpected result: $error", error is IOException)
+    assertTrue("Missing $event in $events", event in events)
+    assertEquals("error=io", events.last())
+  }
+
+  @Test
+  fun imageUsesHeaderTokenOnlyAndPreservesUserAgent() = runBlocking {
+    val bytes = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+    setup { request ->
+      assertEquals(HttpMethod.Get, request.method)
+      assertEquals("https://api-next.kemsu.ru/photo?id=42", request.url.toString())
+      assertEquals(listOf("test-token"), request.headers.getAll("x-access-token"))
+      assertNull(request.headers[HttpHeaders.Cookie])
+      assertEquals(
+        "KemsuSchedule/3.0.0 (Android 15)",
+        request.headers[HttpHeaders.UserAgent]
+      )
+      respond(
+        bytes,
+        headers = headersOf(HttpHeaders.ContentType, "IMAGE/PNG; charset=binary")
+      )
     }
+    assertArrayEquals(bytes, download("/photo?accessToken=old&id=42&accessToken=other"))
+    assertEquals(listOf("start", "http=200", "bytes_received"), events)
+  }
 
-    private suspend fun download(path: String = "/photo", sameOriginOnly: Boolean = true) =
-        api.photo(path, "test-token", sameOriginOnly)
-
-    private suspend fun expectIoFailure(event: String) {
-        val error = runCatching { download() }.exceptionOrNull()
-        assertTrue("Unexpected result: $error", error is IOException)
-        assertTrue("Missing $event in $events", event in events)
-        assertEquals("error=io", events.last())
-    }
-
-    @Test
-    fun imageUsesHeaderTokenOnlyAndPreservesUserAgent() = runBlocking {
-        val bytes = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
-        setup { request ->
-            assertEquals(HttpMethod.Get, request.method)
-            assertEquals("https://api-next.kemsu.ru/photo?id=42", request.url.toString())
-            assertEquals(listOf("test-token"), request.headers.getAll("x-access-token"))
-            assertNull(request.headers[HttpHeaders.Cookie])
-            assertEquals("KemsuSchedule/3.0.0 (Android 15)",
-                request.headers[HttpHeaders.UserAgent])
-            respond(bytes, headers = headersOf(HttpHeaders.ContentType, "IMAGE/PNG; charset=binary"))
-        }
-        assertArrayEquals(bytes, download("/photo?accessToken=old&id=42&accessToken=other"))
-        assertEquals(listOf("start", "http=200", "bytes_received"), events)
-    }
-
-    @Test
-    fun alternateUniversityHostRequiresTeacherPolicy() = runBlocking {
-        var requests = 0
-        setup { request ->
-            requests++
-            assertEquals("api.kemsu.ru", request.url.host)
-            assertEquals("test-token", request.headers["x-access-token"])
+  @Test
+  fun alternateUniversityHostRequiresTeacherPolicy() = runBlocking {
+    var requests = 0
+    setup { request ->
+      requests++
+      assertEquals("api.kemsu.ru", request.url.host)
+      assertEquals("test-token", request.headers["x-access-token"])
       respond(validPngHeader, headers = imageHeaders)
-        }
-        val url = "https://api.kemsu.ru/photo"
-        assertTrue(runCatching { download(url) }.exceptionOrNull() is IllegalArgumentException)
-        val otherPort = runCatching { download("https://api-next.kemsu.ru:8443/photo") }
-        assertTrue(otherPort.exceptionOrNull() is IllegalArgumentException)
+    }
+    val url = "https://api.kemsu.ru/photo"
+    assertTrue(runCatching { download(url) }.exceptionOrNull() is IllegalArgumentException)
+    val otherPort = runCatching { download("https://api-next.kemsu.ru:8443/photo") }
+    assertTrue(otherPort.exceptionOrNull() is IllegalArgumentException)
     val legacyOtherPort = runCatching {
       download("https://api.kemsu.ru:8443/photo", sameOriginOnly = false)
     }
     assertTrue(legacyOtherPort.exceptionOrNull() is IllegalArgumentException)
     assertArrayEquals(validPngHeader, download(url, sameOriginOnly = false))
-        assertEquals(1, requests)
-    }
+    assertEquals(1, requests)
+  }
 
-    @Test
+  @Test
   fun emptyImageIsRejectedWithDiagnostic() = runBlocking {
-        setup { respond(ByteArray(0), headers = imageHeaders) }
+    setup { respond(ByteArray(0), headers = imageHeaders) }
     expectIoFailure("empty_body")
-    }
+  }
 
-    @Test
-    fun httpErrorRejectsEvenAnImage() = runBlocking {
-        setup { respond("error", HttpStatusCode.Forbidden, imageHeaders) }
-        expectIoFailure("http=403")
-    }
+  @Test
+  fun httpErrorRejectsEvenAnImage() = runBlocking {
+    setup { respond("error", HttpStatusCode.Forbidden, imageHeaders) }
+    expectIoFailure("http=403")
+  }
 
-    @Test
-    fun rejectsNonImageMissingAndMalformedMime() = runBlocking {
-        val types = listOf("text/html", null, "image")
-        var index = 0
-        setup {
-            val type = types[index++]
-            respond("body", headers = headers { type?.let { append(HttpHeaders.ContentType, it) } })
+  @Test
+  fun rejectsNonImageMissingAndMalformedMime() = runBlocking {
+    val types = listOf("text/html", null, "image")
+    var index = 0
+    setup {
+      val type = types[index++]
+      respond("body", headers = headers { type?.let { append(HttpHeaders.ContentType, it) } })
+    }
+    repeat(types.size) {
+      events.clear()
+      expectIoFailure("non_image_content_type")
+    }
+  }
+
+  @Test
+  fun excessiveContentLengthIsRejectedBeforeWaitingForBody() = runBlocking {
+    val body = ByteChannel()
+    setup {
+      respond(
+        body,
+        headers = headers {
+          append(HttpHeaders.ContentType, "image/png")
+          append(HttpHeaders.ContentLength, "5000001")
         }
-        repeat(types.size) {
-            events.clear()
-            expectIoFailure("non_image_content_type")
-        }
+      )
     }
+    withTimeout(5000) { expectIoFailure("size_limit") }
+    assertTrue(body.isClosedForRead)
+  }
 
-    @Test
-    fun excessiveContentLengthIsRejectedBeforeWaitingForBody() = runBlocking {
-        val body = ByteChannel()
-        setup {
-            respond(body, headers = headers {
-                append(HttpHeaders.ContentType, "image/png")
-                append(HttpHeaders.ContentLength, "5000001")
-            })
-        }
-        withTimeout(5000) { expectIoFailure("size_limit") }
-        assertTrue(body.isClosedForRead)
+  @Test
+  fun unannouncedOversizeStopsWithoutWaitingForEof() = runBlocking {
+    withTimeout(5000) {
+      val body = ByteChannel()
+      setup { respond(body, headers = imageHeaders) }
+      val result = async { expectIoFailure("size_limit") }
+      val chunk = ByteArray(10_000)
+      repeat(500) { body.writeFully(chunk) }
+      body.writeFully(byteArrayOf(1))
+      body.flush()
+      // Leave the writer open. Buffering the full response would hang here.
+      result.await()
+      assertTrue(body.isClosedForRead)
     }
+  }
 
-    @Test
-    fun unannouncedOversizeStopsWithoutWaitingForEof() = runBlocking {
-        withTimeout(5000) {
-            val body = ByteChannel()
-            setup { respond(body, headers = imageHeaders) }
-            val result = async { expectIoFailure("size_limit") }
-            val chunk = ByteArray(10_000)
-            repeat(500) { body.writeFully(chunk) }
-            body.writeFully(byteArrayOf(1))
-            body.flush()
-            // Leave the writer open. Buffering the full response would hang here.
-            result.await()
-            assertTrue(body.isClosedForRead)
-        }
-    }
-
-    @Test
-    fun exactLimitIsAcceptedWithoutContentLength() = runBlocking {
-        val bytes = ByteArray(5_000_000) { it.toByte() }
+  @Test
+  fun exactLimitIsAcceptedWithoutContentLength() = runBlocking {
+    val bytes = ByteArray(5_000_000) { it.toByte() }
     validPngHeader.copyInto(bytes)
-        setup { respond(bytes, headers = imageHeaders) }
-        assertArrayEquals(bytes, download())
-    }
+    setup { respond(bytes, headers = imageHeaders) }
+    assertArrayEquals(bytes, download())
+  }
 
   @Test
   fun acceptsValidJpegAndRejectsUnsupportedMimeAndFormatMismatch() = runBlocking {
@@ -267,64 +291,76 @@ internal class EiosPhotoTest {
     assertNull(calculateBoundedDimensions(0, 512))
   }
 
-    @Test
-    fun foreignHostNeverReachesEngine() = runBlocking {
-        setup { error("Unexpected request") }
-        val failure = runCatching { download("https://api.kemsu.ru.example.test/photo", false) }.exceptionOrNull()
-        assertTrue(failure is IllegalArgumentException)
-        assertEquals("address_rejected", events.last())
-    }
+  @Test
+  fun foreignHostNeverReachesEngine() = runBlocking {
+    setup { error("Unexpected request") }
+    val failure = runCatching {
+      download("https://api.kemsu.ru.example.test/photo", false)
+    }.exceptionOrNull()
+    assertTrue(failure is IllegalArgumentException)
+    assertEquals("address_rejected", events.last())
+  }
 
-    @Test
-    fun plainHttpNeverReachesEngine() = runBlocking {
-        setup { error("Unexpected request") }
-        val failure = runCatching { download("http://api-next.kemsu.ru/photo", false) }.exceptionOrNull()
-        assertTrue(failure is IllegalArgumentException)
-        assertEquals("address_rejected", events.last())
-    }
+  @Test
+  fun plainHttpNeverReachesEngine() = runBlocking {
+    setup { error("Unexpected request") }
+    val failure = runCatching {
+      download("http://api-next.kemsu.ru/photo", false)
+    }.exceptionOrNull()
+    assertTrue(failure is IllegalArgumentException)
+    assertEquals("address_rejected", events.last())
+  }
 
-    @Test
-    fun redirectIsRejectedWithoutSecondRequest() = runBlocking {
-        val hosts = mutableListOf<String>()
-        setup {
-            hosts += it.url.host
-            respond("", HttpStatusCode.Found, headers {
-                append(HttpHeaders.Location, "https://other.example.test/photo")
-                append(HttpHeaders.ContentType, "image/png")
-            })
+  @Test
+  fun redirectIsRejectedWithoutSecondRequest() = runBlocking {
+    val hosts = mutableListOf<String>()
+    setup {
+      hosts += it.url.host
+      respond(
+        "",
+        HttpStatusCode.Found,
+        headers {
+          append(HttpHeaders.Location, "https://other.example.test/photo")
+          append(HttpHeaders.ContentType, "image/png")
         }
-        expectIoFailure("http=302")
-        assertEquals(listOf("api-next.kemsu.ru"), hosts)
+      )
     }
+    expectIoFailure("http=302")
+    assertEquals(listOf("api-next.kemsu.ru"), hosts)
+  }
 
-    @Test
-    fun cancellingDownloadClosesPendingBody() = checkCancellation(closeApi = false)
+  @Test
+  fun cancellingDownloadClosesPendingBody() = checkCancellation(closeApi = false)
 
-    @Test
-    fun closingApiCancelsDownloadAndRejectsNewPhotos() = checkCancellation(closeApi = true)
+  @Test
+  fun closingApiCancelsDownloadAndRejectsNewPhotos() = checkCancellation(closeApi = true)
 
-    private fun checkCancellation(closeApi: Boolean) = runBlocking {
-        withTimeout(5000) {
-            val waiting = CompletableDeferred<Unit>()
-            val body = ByteChannel()
-            val stream = object : ByteReadChannel by body {
-                override suspend fun awaitContent(min: Int): Boolean {
-                    waiting.complete(Unit)
-                    return body.awaitContent(min)
-                }
-            }
-            setup { respond(stream, headers = imageHeaders) }
-            val request = async { download() }
-            waiting.await()
-            if (closeApi) api.close() else request.cancel()
-            assertTrue(runCatching { request.await() }.exceptionOrNull() is CancellationException)
-            assertTrue(body.isClosedForRead)
-            assertFalse("bytes_received" in events)
-            if (closeApi) {
-                assertTrue(runCatching { download() }.exceptionOrNull() is CancellationException)
-            }
+  private fun checkCancellation(closeApi: Boolean) = runBlocking {
+    withTimeout(5000) {
+      val waiting = CompletableDeferred<Unit>()
+      val body = ByteChannel()
+      val stream = object : ByteReadChannel by body {
+        override suspend fun awaitContent(min: Int): Boolean {
+          waiting.complete(Unit)
+          return body.awaitContent(min)
         }
+      }
+      setup { respond(stream, headers = imageHeaders) }
+      val request = async { download() }
+      waiting.await()
+      if (closeApi) {
+        api.close()
+      } else {
+        request.cancel()
+      }
+      assertTrue(runCatching { request.await() }.exceptionOrNull() is CancellationException)
+      assertTrue(body.isClosedForRead)
+      assertFalse("bytes_received" in events)
+      if (closeApi) {
+        assertTrue(runCatching { download() }.exceptionOrNull() is CancellationException)
+      }
     }
+  }
 
   private companion object {
     val validPngHeader = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)

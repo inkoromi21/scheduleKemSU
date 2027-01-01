@@ -1,7 +1,11 @@
 package ru.schedulekemsu.app.domain.model
 
-import ru.schedulekemsu.app.AccountType
-import ru.schedulekemsu.app.EiosAuthState
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+@SerialName("ru.schedulekemsu.app.AccountType")
+internal enum class AccountType { STUDENT, TEACHER }
 
 /**
  * Secret-free identity of the active EIOS account derived from the single session owner.

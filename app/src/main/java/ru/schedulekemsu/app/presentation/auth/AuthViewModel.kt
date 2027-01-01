@@ -20,8 +20,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import ru.schedulekemsu.app.AuthStorageUnavailable
 import ru.schedulekemsu.app.EiosAuthFailure
-import ru.schedulekemsu.app.EiosAuthPhase
-import ru.schedulekemsu.app.EiosAuthProblem
 import ru.schedulekemsu.app.EiosError
 import ru.schedulekemsu.app.EiosRecoveryCodeRequired
 import ru.schedulekemsu.app.FailedOperation
@@ -29,8 +27,9 @@ import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.awaitScheduleResult
 import ru.schedulekemsu.app.data.auth.AuthRepository
-import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
+import ru.schedulekemsu.app.domain.model.EiosAuthProblem
 import ru.schedulekemsu.app.failureFor
 
 /**
@@ -42,7 +41,6 @@ import ru.schedulekemsu.app.failureFor
  */
 internal class AuthViewModel(
   private val authRepository: AuthRepository,
-  networkStatus: NetworkStatusProvider,
   coroutineScope: CoroutineScope? = null,
 ) : ViewModel(coroutineScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) {
   // A null owner denotes a signed-out login, including its initial challenge.
@@ -58,7 +56,6 @@ internal class AuthViewModel(
       AuthUiState(
         authorization = session.authorization,
         account = session.account,
-        offline = !networkStatus.current().online,
       )
     },
   )
@@ -75,11 +72,6 @@ internal class AuthViewModel(
     viewModelScope.launch {
       authRepository.state.collect { handleSessionTransition() }
     }
-    viewModelScope.launch {
-      networkStatus.connections.collect { connection ->
-        state.update { it.copy(offline = !connection.online) }
-      }
-    }
   }
 
   fun setLogin(login: String) {
@@ -89,7 +81,9 @@ internal class AuthViewModel(
   fun login(password: String) {
     val current = state.value
     val login = current.login.trim()
-    if (current.pendingLogin != null || login.isEmpty() || password.isEmpty()) return
+    if (current.pendingLogin != null || login.isEmpty() || password.isEmpty()) {
+      return
+    }
     submit {
       if (authRepository.login(login, password) == null) {
         publish {
@@ -103,7 +97,9 @@ internal class AuthViewModel(
     val current = state.value
     val login = current.pendingLogin ?: return
     val trimmed = code.trim()
-    if (trimmed.isEmpty() || current.codeExpired) return
+    if (trimmed.isEmpty() || current.codeExpired) {
+      return
+    }
     submit(codeStep = true) {
       try {
         authRepository.confirm(login, trimmed)
@@ -111,14 +107,18 @@ internal class AuthViewModel(
         resetChallengeUi()
         throw error
       } catch (error: EiosAuthFailure) {
-        if (error.problem == EiosAuthProblem.CHALLENGE_MISSING) resetChallengeUi()
+        if (error.problem == EiosAuthProblem.CHALLENGE_MISSING) {
+          resetChallengeUi()
+        }
         throw error
       }
     }
   }
 
   fun resendCode() {
-    if (authRepository.authorization.value.resendSecondsRemaining > 0L) return
+    if (authRepository.authorization.value.resendSecondsRemaining > 0L) {
+      return
+    }
     // A new email requires explicit password entry. Keep the entered login.
     cancelCode()
   }
@@ -131,7 +131,9 @@ internal class AuthViewModel(
     handleSessionTransition()
     val current = state.value
     val owner = current.account ?: return
-    if (current.recoveryDialogVisible || current.passwordDialogVisible || current.busy) return
+    if (current.recoveryDialogVisible || current.passwordDialogVisible || current.busy) {
+      return
+    }
     when (current.authorization.phase) {
       EiosAuthPhase.CODE_REQUIRED, EiosAuthPhase.PASSWORD_REQUIRED -> state.update { form ->
         val phase = form.authorization.phase
@@ -154,7 +156,9 @@ internal class AuthViewModel(
 
   fun confirmRecovery(code: String) {
     val trimmed = code.trim()
-    if (trimmed.isEmpty() || state.value.codeExpired) return
+    if (trimmed.isEmpty() || state.value.codeExpired) {
+      return
+    }
     val owner = recoveryCodeOwner() ?: return
     submit(owner, codeStep = true) {
       try {
@@ -171,7 +175,9 @@ internal class AuthViewModel(
 
   fun requestRecoveryCode() {
     val owner = recoveryCodeOwner() ?: return
-    if (authRepository.authorization.value.resendSecondsRemaining > 0L) return
+    if (authRepository.authorization.value.resendSecondsRemaining > 0L) {
+      return
+    }
     submit(owner, codeStep = true) {
       authRepository.cancelRecoveryChallenge()
       publish { it.withoutChallenge().copy(passwordDialogVisible = true) }
@@ -186,7 +192,7 @@ internal class AuthViewModel(
     }
   }
 
-  fun submitNewPassword(password: String) {
+  fun submitRecoveryPassword(password: String) {
     val current = state.value
     val owner = current.account ?: return
     if (password.isEmpty() || !current.passwordDialogVisible ||
@@ -195,12 +201,18 @@ internal class AuthViewModel(
       return
     }
     submit(owner, notifyRecovery = true) {
-      showRecoveryResult(needsCode = authRepository.replacePassword(password) == null)
+      showRecoveryResult(needsCode = authRepository.reauthenticateWithPassword(password) == null)
     }
   }
 
   fun closeRecoveryDialog() {
-    state.update { if (it.busy) it else it.copy(recoveryDialogVisible = false) }
+    state.update {
+      if (it.busy) {
+        it
+      } else {
+        it.copy(recoveryDialogVisible = false)
+      }
+    }
   }
 
   /** Explicitly cancels an active recovery 2FA challenge rather than merely hiding the dialog. */
@@ -213,7 +225,13 @@ internal class AuthViewModel(
   }
 
   fun closePasswordDialog() {
-    state.update { if (it.busy) it else it.copy(passwordDialogVisible = false, message = null) }
+    state.update {
+      if (it.busy) {
+        it
+      } else {
+        it.copy(passwordDialogVisible = false, message = null)
+      }
+    }
   }
 
   override fun onCleared() {
@@ -241,7 +259,11 @@ internal class AuthViewModel(
       val previous = state.value.account
       val changed = previous != session.account &&
         previous?.matchesScheduleAccount(session.account) != true
-      val job = if (changed && previous != null) detachOperation() else null
+      val job = if (changed && previous != null) {
+        detachOperation()
+      } else {
+        null
+      }
       state.update { current ->
         val synced = current.copy(account = session.account, authorization = session.authorization)
         val phase = session.authorization.phase
@@ -270,7 +292,9 @@ internal class AuthViewModel(
 
   private inline fun ActiveOperation.publish(change: (AuthUiState) -> AuthUiState) {
     synchronized(operationLock) {
-      if (current()) state.update(change)
+      if (current()) {
+        state.update(change)
+      }
     }
   }
 
@@ -284,11 +308,19 @@ internal class AuthViewModel(
     val operation = ActiveOperation(owner)
     var previous: Job? = null
     val job = synchronized(operationLock) {
-      if (owner == null && !cancelLogin && codeStep != (state.value.pendingLogin != null)) return
-      if (!operation.matches(authRepository.currentAccount())) return
+      if (owner == null && !cancelLogin && codeStep != (state.value.pendingLogin != null)) {
+        return
+      }
+      if (!operation.matches(authRepository.currentAccount())) {
+        return
+      }
       if (cancelLogin) {
-        if (activeOperation?.owner != null) return
-        if (activeOperation == null && state.value.pendingLogin == null) return
+        if (activeOperation?.owner != null) {
+          return
+        }
+        if (activeOperation == null && state.value.pendingLogin == null) {
+          return
+        }
         previous = activeOperation?.job
       } else if (activeOperation != null) {
         return
@@ -302,14 +334,20 @@ internal class AuthViewModel(
       operation.job = submission
       activeOperation = operation
       state.update { current ->
-        val form = if (cancelLogin) current.withoutChallenge() else current
+        val form = if (cancelLogin) {
+          current.withoutChallenge()
+        } else {
+          current
+        }
         form.copy(busy = true, message = null, codeError = form.codeError.takeUnless { codeStep })
       }
       submission
     }
     previous?.cancel()
     job.invokeOnCompletion { cause ->
-      if (cause != null) finish(operation, null, false)
+      if (cause != null) {
+        finish(operation, null, false)
+      }
     }
     job.start()
   }
@@ -323,7 +361,9 @@ internal class AuthViewModel(
     try {
       awaitScheduleResult(AUTH_TIMEOUT_MS) {
         authSubmissions.withLock {
-          if (synchronized(operationLock) { current() }) action()
+          if (synchronized(operationLock) { current() }) {
+            action()
+          }
         }
       }
     } catch (cancelled: CancellationException) {
@@ -336,7 +376,9 @@ internal class AuthViewModel(
         is AuthStorageUnavailable -> error.message
         else -> "Не удалось прочитать или сохранить данные."
       }
-      if (!codeStep || !publishCodeError(error, notice)) message = notice
+      if (!codeStep || !publishCodeError(error, notice)) {
+        message = notice
+      }
     } finally {
       handleSessionTransition()
       finish(this, message, notifyRecovery)
@@ -350,7 +392,9 @@ internal class AuthViewModel(
   }
 
   private fun ActiveOperation.publishCodeError(error: Exception, notice: String?): Boolean {
-    if (error !is EiosError && error !is AuthStorageUnavailable) return false
+    if (error !is EiosError && error !is AuthStorageUnavailable) {
+      return false
+    }
     if (error is EiosAuthFailure && error.problem == EiosAuthProblem.CHALLENGE_MISSING) {
       return false
     }
@@ -365,11 +409,15 @@ internal class AuthViewModel(
 
   private fun finish(operation: ActiveOperation, message: String?, notifyRecovery: Boolean) {
     synchronized(operationLock) {
-      if (activeOperation !== operation) return
+      if (activeOperation !== operation) {
+        return
+      }
       val error = message?.takeIf { operation.current() }
       activeOperation = null
       state.update { current -> current.copy(busy = false, message = error ?: current.message) }
-      if (notifyRecovery && error != null) recoveryNoticeChannel.trySend(error)
+      if (notifyRecovery && error != null) {
+        recoveryNoticeChannel.trySend(error)
+      }
     }
   }
 

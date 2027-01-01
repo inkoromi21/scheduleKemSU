@@ -41,7 +41,7 @@ internal class SessionAuthorizedClient(private val sessionManager: EiosSessionMa
     sessionManager.isSameScheduleAccount(expected)
 
   override suspend fun ensureSessionReady() {
-    sessionManager.restoreSession()
+    sessionManager.ensureSessionReady()
   }
 
   override suspend fun read(path: String, query: Map<String, Int>): JsonObject =

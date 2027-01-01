@@ -13,9 +13,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
@@ -26,7 +23,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.DeadlineDispatcher
@@ -41,7 +37,9 @@ import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleRoute
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.network.NetworkStatusProvider
+import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleViewModel
 import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
@@ -178,6 +176,8 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         ]
         val saved = viewModel.saveFilters()
         assertEquals(listOf("пи 251", "GROUPS"), saved)
+        recreated.restoreFilters(listOf("Пирогова", "ALL"))
+        assertEquals(listOf("Пирогова", "TEACHERS"), recreated.saveFilters())
         recreated.restoreFilters(saved)
         recreated.awaitState { state ->
           state.query == "пи 251" && state.category == ScheduleSearchCategory.GROUPS
@@ -308,9 +308,10 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
   @Test
   fun errorsAndRetryRecoverDirectoryAndOfflineServesCache() = runBlocking<Unit> {
     val teacherCalls = AtomicInteger()
+    val firstFacultyEntered = CompletableDeferred<Unit>()
     val thirdTeacherEntered = CompletableDeferred<Unit>()
     val thirdTeacherRelease = CompletableDeferred<Unit>()
-    val networkStatus = MutableNetworkStatusProvider(online = true)
+    val networkStatus = StaticNetworkStatusProvider()
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
     val network = testCoordinator(clock)
     val api = testApi(coordinator = network) { request ->
@@ -318,7 +319,10 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         "/api/schedule/integration/teacherList" -> {
           val callNumber = teacherCalls.incrementAndGet()
           when (callNumber) {
-            1 -> request.reply(500, "{}")
+            1 -> {
+              firstFacultyEntered.await()
+              request.reply(500, "{}")
+            }
 
             3 -> {
               thirdTeacherEntered.complete(Unit)
@@ -336,7 +340,10 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
           }
         }
 
-        "/api/schedule/integration/facultyList" -> request.reply(200, """{"result":[]}""")
+        "/api/schedule/integration/facultyList" -> {
+          firstFacultyEntered.complete(Unit)
+          request.reply(200, """{"result":[]}""")
+        }
 
         else -> request.reply(404, "{}")
       }
@@ -371,7 +378,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
 
       // Go offline and recreate SearchViewModel: cached directory is served without network.
       store.clear()
-      networkStatus.online = false
+      networkStatus.update(ScheduleConnection(online = false))
       val freshStore = ViewModelStore()
       try {
         val offlineVm = ViewModelProvider(freshStore, container.searchViewModelFactory)[
@@ -389,7 +396,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         // Coordinate request execution and job completion explicitly instead of polling
         // teacherCalls inside StateFlow.first, which conflates structurally identical UI states.
         clock.advanceBy(25.hours)
-        networkStatus.online = true
+        networkStatus.update(ScheduleConnection(online = true))
         withTimeout(5_000L) { thirdTeacherEntered.await() }
         val reconnectJobs = offlineVm.requests.activeRequests()
         assertTrue(reconnectJobs.isNotEmpty())
@@ -423,6 +430,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
         freshStore.clear()
       }
     } finally {
+      firstFacultyEntered.complete(Unit)
       thirdTeacherRelease.complete(Unit)
       store.clear()
       container.close()
@@ -777,7 +785,7 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
     api: EiosApi,
     clock: FakeNetworkClock,
     network: NetworkCoordinator,
-    networkStatus: NetworkStatusProvider = MutableNetworkStatusProvider(online = true),
+    networkStatus: NetworkStatusProvider = StaticNetworkStatusProvider(),
     policy: NetworkPolicy = NetworkPolicy(maxConcurrentRequests = 4),
   ): AppContainer = AppContainer(
     policy = policy,
@@ -789,18 +797,6 @@ internal class SearchViewModelTest : EiosApiTestSupport() {
     containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     viewModelScopeFactory = { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
   )
-
-  private class MutableNetworkStatusProvider(online: Boolean) : NetworkStatusProvider {
-    private val state = MutableStateFlow(ScheduleConnection(online = online))
-    override val connections: StateFlow<ScheduleConnection> = state.asStateFlow()
-    var online: Boolean
-      get() = state.value.online
-      set(value) {
-        state.value = ScheduleConnection(online = value)
-      }
-
-    override fun current(): ScheduleConnection = state.value
-  }
 
   private companion object {
     const val FIXED_NOW_MILLIS = 1_795_654_800_000L

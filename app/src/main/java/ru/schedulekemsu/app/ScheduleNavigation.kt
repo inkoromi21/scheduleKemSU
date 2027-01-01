@@ -46,14 +46,15 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import okio.ByteString.Companion.encodeUtf8
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.presentation.profile.ProfileUiState
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.profile.SubgroupUiState
 import ru.schedulekemsu.app.presentation.profile.SubgroupViewModel
-import ru.schedulekemsu.app.presentation.schedule.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleUiState
 import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleViewModel
+import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 import ru.schedulekemsu.app.presentation.settings.SettingsViewModel
@@ -194,7 +195,11 @@ private fun RestoreSearchFilters(model: SearchViewModel) {
 
 @Composable
 internal fun rememberScheduleNavController(active: Boolean): NavHostController? = key(active) {
-  if (active) rememberNavController() else null
+  if (active) {
+    rememberNavController()
+  } else {
+    null
+  }
 }
 
 internal fun navigateScheduleTab(
@@ -253,8 +258,8 @@ internal fun NavBackStackEntry.toScheduleTarget(): ScheduleNavigationTarget? = w
   else -> null
 }
 
-private inline fun <reified T : ScheduleRoute> NavBackStackEntry.decodeRoute(): T? = try {
-  toRoute<T>()
+private inline fun <reified Route : ScheduleRoute> NavBackStackEntry.decodeRoute(): Route? = try {
+  toRoute<Route>()
 } catch (_: SerializationException) {
   null
 } catch (_: IllegalArgumentException) {
@@ -288,7 +293,7 @@ private fun rememberExternalOwner(
   source: NavBackStackEntry?,
   account: AccountIdentity,
   ids: ScheduleVisitIds,
-  model: OwnScheduleViewModel,
+  ownScheduleModel: OwnScheduleViewModel,
   navController: NavHostController,
   externalFactory: (
     ScheduleNavigationTarget,
@@ -307,8 +312,8 @@ private fun rememberExternalOwner(
     ViewModelProvider(source, factory)[ExternalScheduleViewModel::class.java]
   }
   val external = owner.takeIf { entry == source }
-  DisposableEffect(navController, entry, owner, model) {
-    model.setExternalVisible(owner != null)
+  DisposableEffect(navController, entry, owner, ownScheduleModel) {
+    ownScheduleModel.setExternalVisible(owner != null)
     external?.activate()
     onDispose {
       val next = navController.currentBackStackEntry
@@ -318,12 +323,12 @@ private fun rememberExternalOwner(
     }
   }
   val notify by rememberUpdatedState(onNotice)
-  LaunchedEffect(model, external, notices) {
+  LaunchedEffect(ownScheduleModel, external, notices) {
     notices.collect { notice ->
-      if (model.uiState.value.schedule.section == ScheduleSection.OWN) {
+      if (ownScheduleModel.uiState.value.schedule.section == ScheduleSection.OWN) {
         notify(notice)
         if (external == null) {
-          model.showRecoveryNotice(notice)
+          ownScheduleModel.showRecoveryNotice(notice)
         } else {
           external.showRecoveryNotice(notice)
         }
@@ -350,7 +355,7 @@ private fun SubgroupBinding(
 
 @Composable
 internal fun ScheduleAppNavigation(
-  model: OwnScheduleViewModel,
+  ownScheduleModel: OwnScheduleViewModel,
   profileModel: ProfileViewModel,
   searchModel: SearchViewModel,
   settingsModel: SettingsViewModel,
@@ -366,7 +371,7 @@ internal fun ScheduleAppNavigation(
   onNotice: (String) -> Unit,
   onLogout: () -> Unit,
 ) {
-  val own by model.uiState.collectAsStateWithLifecycle()
+  val own by ownScheduleModel.uiState.collectAsStateWithLifecycle()
   val state = own.schedule
   if (state.account?.matchesScheduleAccount(account) != true) {
     return
@@ -379,16 +384,32 @@ internal fun ScheduleAppNavigation(
   val directory = key(searchSession) { rememberDirectoryState(search.query, search.category) }
   val entry by navController.currentBackStackEntryAsState()
   var returnTarget by remember { mutableStateOf<NavBackStackEntry?>(null) }
-  val todayTrigger = if (returnTarget == entry) returnToTodayTrigger else 0
+  val todayTrigger = if (returnTarget == entry) {
+    returnToTodayTrigger
+  } else {
+    0
+  }
   val isSettings = entry?.destination?.hasRoute<SettingsRoute>() == true
   val profileVisible = entry?.destination?.hasRoute<ProfileRoute>() == true
   val isProfile = profileVisible || isSettings
   val isSearch = entry?.destination?.hasRoute<SearchDestination>() == true
   val isOpenedSchedule = entry?.isScheduleDestination() == true
   val ids = rememberSaveable(saver = visitSaver) { ScheduleVisitIds() }
-  val source = if (isSearch) navController.previousBackStackEntry else entry
+  val source = if (isSearch) {
+    navController.previousBackStackEntry
+  } else {
+    entry
+  }
   val owner = rememberExternalOwner(
-    entry, source, account, ids, model, navController, externalFactory, notices, onNotice,
+    entry,
+    source,
+    account,
+    ids,
+    ownScheduleModel,
+    navController,
+    externalFactory,
+    notices,
+    onNotice,
   )
   val external = owner.takeIf { isOpenedSchedule }
   val visit = key(external) { external?.uiState?.collectAsStateWithLifecycle()?.value }
@@ -406,7 +427,7 @@ internal fun ScheduleAppNavigation(
     external = external,
     ids = ids,
     navigationEnabled = navigationEnabled,
-    model = model,
+    ownScheduleModel = ownScheduleModel,
     profileModel = profileModel,
     searchModel = searchModel,
     navController = navController,
@@ -421,8 +442,12 @@ internal fun ScheduleAppNavigation(
       returnToOwnDestination(navController)
     }
   }
-  val scheduleActions = remember(model, onReturnToOwn) {
-    model.dayActions.bind(model::selectDay, model::retryInitialSchedule, onReturnToOwn)
+  val scheduleActions = remember(ownScheduleModel, onReturnToOwn) {
+    ownScheduleModel.dayActions.bind(
+      ownScheduleModel::selectDay,
+      ownScheduleModel::retryInitialSchedule,
+      onReturnToOwn
+    )
   }
 
   Scaffold(
@@ -560,7 +585,9 @@ private fun ExternalScheduleDestination(
   todayTrigger: Int,
   modifier: Modifier = Modifier,
 ) {
-  if (external == null || visit?.active != true) return
+  if (external == null || visit?.active != true) {
+    return
+  }
   ScheduleDestinationScreen(
     state = visit.schedule,
     isActive = true,
@@ -578,7 +605,7 @@ private fun ScheduleNavigationEffects(
   ids: ScheduleVisitIds,
   entry: NavBackStackEntry?,
   navigationEnabled: Boolean,
-  model: OwnScheduleViewModel,
+  ownScheduleModel: OwnScheduleViewModel,
   profileModel: ProfileViewModel,
   searchModel: SearchViewModel,
   navController: NavHostController,
@@ -587,14 +614,16 @@ private fun ScheduleNavigationEffects(
   isSearch: Boolean,
   isOpenedSchedule: Boolean,
 ) {
-  LaunchedEffect(entry, external, model, navController, ids) {
+  LaunchedEffect(entry, external, ownScheduleModel, navController, ids) {
     if (entry == null ||
       (external == null && !entry.destination.hasRoute<OwnRoute>())
     ) {
       return@LaunchedEffect
     }
-    (external?.navigationRequests ?: model.navigationRequests).collect { request ->
-      if (navController.currentBackStackEntry != entry) return@collect
+    (external?.navigationRequests ?: ownScheduleModel.navigationRequests).collect { request ->
+      if (navController.currentBackStackEntry != entry) {
+        return@collect
+      }
       when (request) {
         is ScheduleNavigationRequest.OpenSchedule -> openScheduleDestination(
           navController = navController,
@@ -605,21 +634,37 @@ private fun ScheduleNavigationEffects(
       }
     }
   }
-  LaunchedEffect(entry, external, model, navigationEnabled, navController) {
+  LaunchedEffect(entry, external, ownScheduleModel, navigationEnabled, navController) {
     if (!navigationEnabled) {
       return@LaunchedEffect
     }
-    if (entry == null) return@LaunchedEffect
-    if (isSearch) model.cancelPendingRefresh()
-    if (isOpenedSchedule && external == null) returnToOwnDestination(navController)
-    model.syncSectionFromNavigation(if (isProfile) ScheduleSection.PROFILE else ScheduleSection.OWN)
+    if (entry == null) {
+      return@LaunchedEffect
+    }
+    if (isSearch) {
+      ownScheduleModel.cancelPendingRefresh()
+    }
+    if (isOpenedSchedule && external == null) {
+      returnToOwnDestination(navController)
+    }
+    ownScheduleModel.syncSectionFromNavigation(
+      if (isProfile) {
+        ScheduleSection.PROFILE
+      } else {
+        ScheduleSection.OWN
+      }
+    )
   }
   if (entry != null) {
     LaunchedEffect(profileModel, profileVisible) {
       profileModel.onProfileScreenVisible(profileVisible)
     }
     LaunchedEffect(searchModel, isSearch) {
-      if (isSearch) searchModel.openSearch() else searchModel.closeSearch()
+      if (isSearch) {
+        searchModel.openSearch()
+      } else {
+        searchModel.closeSearch()
+      }
     }
   }
 }

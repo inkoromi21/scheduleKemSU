@@ -1,0 +1,426 @@
+{
+  "schema_version": 1,
+  "base_package": "ru.schedulekemsu.app",
+  "description": "Declarative architectural boundaries and narrow documented exceptions for Kemsu Schedule (I.3a.26 contract, automated in I.3a.27).",
+  "entry_and_binding_files": {
+    "application": "ru/schedulekemsu/app/KemsuApplication.kt",
+    "activity": "ru/schedulekemsu/app/MainActivity.kt",
+    "navigation": "ru/schedulekemsu/app/ScheduleNavigation.kt",
+    "di": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ]
+  },
+  "single_owner_creation_points": {
+    "ru.schedulekemsu.app.di.AppContainer": [
+      "ru/schedulekemsu/app/KemsuApplication.kt",
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.auth.AuthRepository": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.directory.DirectoryRepository": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.profile.ProfileRepository": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.settings.SettingsRepository": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.study.StudyRepository": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.presentation.schedule.operation.ScheduleOperations": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.presentation.schedule.operation.OwnedJobRegistry": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.session.LocalSessionRestorer": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.session.StoredSessionReader": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.EiosSessionManager": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.network.SessionAuthorizedClient": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.network.ScheduleRequestGate": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.NetworkCoordinator": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.EiosApi": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.LocalData": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.network.AndroidNetworkStatusProvider": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.PreferencesLimitStore": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.data.settings.AppearanceSettings": [
+      "ru/schedulekemsu/app/di/AppContainer.kt"
+    ],
+    "ru.schedulekemsu.app.room.UniversityRoomDatabase": [
+      "ru/schedulekemsu/app/LocalData.kt",
+      "ru/schedulekemsu/app/room/UniversityRoomDatabase.kt"
+    ]
+  },
+  "removed_legacy_symbols": {
+    "fqns": [
+      "ru.schedulekemsu.app.ScheduleRepository",
+      "ru.schedulekemsu.app.data.schedule.ScheduleRepository",
+      "ru.schedulekemsu.app.ScheduleViewModel",
+      "ru.schedulekemsu.app.presentation.schedule.ScheduleViewModel",
+      "ru.schedulekemsu.app.presentation.schedule.ScheduleUiState",
+      "ru.schedulekemsu.app.presentation.schedule.ScheduleNetworkTriggers",
+      "ru.schedulekemsu.app.ui.state.ScreenState",
+      "ru.schedulekemsu.app.ui.state.ScreenUiState",
+      "ru.schedulekemsu.app.ui.state.ScheduleLoadingState",
+      "ru.schedulekemsu.app.ui.design.AppThemeMode",
+      "ru.schedulekemsu.app.ScheduleRuntime",
+      "ru.schedulekemsu.app.ProfileController",
+      "ru.schedulekemsu.app.ScheduleSearchController",
+      "ru.schedulekemsu.app.ScheduleRepositoryTestFactory",
+      "ru.schedulekemsu.app.scheduleRepository",
+      "ru.schedulekemsu.app.legacyRepository",
+      "ru.schedulekemsu.app.di.AppContainer.legacyRepository",
+      "ru.schedulekemsu.app.di.AppContainer.scheduleViewModelFactory"
+    ],
+    "member_names": [
+      "legacyRepository",
+      "scheduleViewModelFactory"
+    ],
+    "forbidden_two_arg_calls": [
+      "ru.schedulekemsu.app.presentation.schedule.withScheduleRefreshFinished"
+    ]
+  },
+  "kmp_platform_adapters": {
+    "data_adapters": [
+      {
+        "file": "ru/schedulekemsu/app/data/local/AndroidPhotoCodec.kt",
+        "allowed_prefixes": [
+          "android.graphics.Bitmap",
+          "android.graphics.BitmapFactory",
+          "android.util.Base64"
+        ],
+        "category": "intended_contract",
+        "reason": "Designated Android PhotoCodec adapter selected by AppContainer (I.2.4, I.3a.26, I.4.6 PROF-10)."
+      },
+      {
+        "file": "ru/schedulekemsu/app/data/network/AndroidNetworkStatusProvider.kt",
+        "allowed_prefixes": [
+          "android.content.Context",
+          "android.net.ConnectivityManager"
+        ],
+        "category": "intended_contract",
+        "reason": "Designated Android NetworkStatusProvider adapter (I.2.8, I.3a.26)."
+      },
+      {
+        "file": "ru/schedulekemsu/app/data/settings/AppearanceSettings.kt",
+        "allowed_prefixes": [
+          "android.content.Context"
+        ],
+        "category": "intended_contract",
+        "reason": "Designated Android AppearanceStore adapter backed by SharedPreferences (I.2.7, I.3a.26)."
+      }
+    ],
+    "root_platform_files": [
+      "ru/schedulekemsu/app/KemsuApplication.kt",
+      "ru/schedulekemsu/app/MainActivity.kt",
+      "ru/schedulekemsu/app/ScheduleNavigation.kt",
+      "ru/schedulekemsu/app/LocalData.kt",
+      "ru/schedulekemsu/app/PreferencesLimitStore.kt",
+      "ru/schedulekemsu/app/ScheduleConnection.kt",
+      "ru/schedulekemsu/app/EiosClientIdentity.kt",
+      "ru/schedulekemsu/app/EiosApi.kt",
+      "ru/schedulekemsu/app/EiosOkHttp.kt",
+      "ru/schedulekemsu/app/EiosLoginDiagnostics.kt",
+      "ru/schedulekemsu/app/ProfileDiagnostics.kt"
+    ]
+  },
+  "exceptions": [
+    {
+      "id": "EXC-CREATE-01",
+      "rule": "SINGLE_PRODUCTION_CREATION_POINTS",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/EiosApi.kt",
+      "target": "ru.schedulekemsu.app.NetworkCoordinator",
+      "reason": "Default constructor parameter in EiosApi for isolated tests; AppContainer always passes the shared NetworkCoordinator explicitly (I.3a.26)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-01",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/KemsuApplication.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.di",
+      "symbols": [
+        "ru.schedulekemsu.app.di.AppContainer"
+      ],
+      "reason": "Application entry point creates the single AppContainer; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-02",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/MainActivity.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.auth",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.auth.AuthViewModel"
+      ],
+      "reason": "Activity entry point binds Activity-scoped AuthViewModel; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-03",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/MainActivity.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.profile",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.profile.ProfileViewModel",
+        "ru.schedulekemsu.app.presentation.profile.SubgroupViewModel"
+      ],
+      "reason": "Activity entry point binds Activity-scoped ProfileViewModel and lazy SubgroupViewModel; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-04",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/MainActivity.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.schedule.own",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel"
+      ],
+      "reason": "Activity entry point binds Activity-scoped OwnScheduleViewModel; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-05",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/MainActivity.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.search",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.search.SearchViewModel"
+      ],
+      "reason": "Activity entry point binds Activity-scoped SearchViewModel; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-06",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/MainActivity.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.session",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.session.AppSessionViewModel",
+        "ru.schedulekemsu.app.presentation.session.AppUiState"
+      ],
+      "reason": "Activity entry point binds Activity-scoped AppSessionViewModel and AppUiState; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-07",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/MainActivity.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.settings",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.settings.SettingsViewModel"
+      ],
+      "reason": "Activity entry point binds Activity-scoped SettingsViewModel; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-08",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/MainActivity.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.ui.auth",
+      "symbols": [
+        "ru.schedulekemsu.app.ui.auth.LoginCodeForm",
+        "ru.schedulekemsu.app.ui.auth.LoginPasswordDialog",
+        "ru.schedulekemsu.app.ui.auth.LoginScreen"
+      ],
+      "reason": "Activity entry point hosts AuthRoute composables; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-09",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/MainActivity.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.ui.design",
+      "symbols": [
+        "ru.schedulekemsu.app.ui.design.ScheduleAppTheme"
+      ],
+      "reason": "Activity entry point applies root theme; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-11",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/ScheduleNavigation.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.profile",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.profile.ProfileUiState",
+        "ru.schedulekemsu.app.presentation.profile.ProfileViewModel",
+        "ru.schedulekemsu.app.presentation.profile.SubgroupUiState",
+        "ru.schedulekemsu.app.presentation.profile.SubgroupViewModel"
+      ],
+      "reason": "Navigation binding layer connects Profile and Subgroup destinations to ViewModels; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-12",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/ScheduleNavigation.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.schedule",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.schedule.ScheduleSection"
+      ],
+      "reason": "Navigation binding reads the active ScheduleSection; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-12A",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/ScheduleNavigation.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.schedule.loading",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.schedule.loading.ScheduleDayActions"
+      ],
+      "reason": "Only ScheduleNavigation binds ScheduleDayActions after its relocation to loading (I.6.5 PKG-02, PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-13",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/ScheduleNavigation.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.schedule.external",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleUiState",
+        "ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleViewModel"
+      ],
+      "reason": "Navigation binding layer creates NavBackStackEntry-scoped ExternalScheduleViewModel; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-14",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/ScheduleNavigation.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.schedule.own",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel"
+      ],
+      "reason": "Navigation binding layer connects OwnRoute to Activity-scoped OwnScheduleViewModel; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-15",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/ScheduleNavigation.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.search",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.search.SearchViewModel"
+      ],
+      "reason": "Navigation binding layer connects SearchDestination to SearchViewModel; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-16",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/ScheduleNavigation.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.presentation.settings",
+      "symbols": [
+        "ru.schedulekemsu.app.presentation.settings.SettingsViewModel"
+      ],
+      "reason": "Navigation binding layer connects SettingsRoute to SettingsViewModel; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-17",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/ScheduleNavigation.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.ui.profile",
+      "symbols": [
+        "ru.schedulekemsu.app.ui.profile.ProfileContent",
+        "ru.schedulekemsu.app.ui.profile.ProfilePage",
+        "ru.schedulekemsu.app.ui.profile.ProfileSettingsContent",
+        "ru.schedulekemsu.app.ui.profile.ProfileSubgroupSettings"
+      ],
+      "reason": "Navigation binding layer renders profile and settings screens; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-PKG-ROOT-18",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "intended_contract",
+      "file": "ru/schedulekemsu/app/ScheduleNavigation.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.ui.schedule",
+      "symbols": [
+        "ru.schedulekemsu.app.ui.schedule.DirectoryState",
+        "ru.schedulekemsu.app.ui.schedule.ScheduleDestinationScreen",
+        "ru.schedulekemsu.app.ui.schedule.ScheduleDirectory",
+        "ru.schedulekemsu.app.ui.schedule.ScheduleScreenActions",
+        "ru.schedulekemsu.app.ui.schedule.ScheduleScreenTopBar",
+        "ru.schedulekemsu.app.ui.schedule.ScheduleTabs",
+        "ru.schedulekemsu.app.ui.schedule.rememberDirectoryState"
+      ],
+      "reason": "Navigation binding layer renders schedule and directory screens; root placement retained by I.6.5 (PKG-07)."
+    },
+    {
+      "id": "EXC-ARCH08-01",
+      "rule": "PACKAGE_DIRECTION_AND_CYCLES",
+      "category": "temporary_exception",
+      "issue": "ARCH-08",
+      "roadmap_task": "II.1.5",
+      "file": "ru/schedulekemsu/app/LocalData.kt",
+      "from_package": "ru.schedulekemsu.app",
+      "to_package": "ru.schedulekemsu.app.room",
+      "symbols": [
+        "ru.schedulekemsu.app.room.RoomUniversityStorage",
+        "ru.schedulekemsu.app.room.UniversityRoomDatabase"
+      ],
+      "reason": "Confirmed ARCH-08 residual root-package cycle retained by I.6.5 (PKG-06): LocalData remains in root package while opening RoomUniversityStorage and UniversityRoomDatabase; revisit during Stage II platform storage separation."
+    }
+  ]
+}

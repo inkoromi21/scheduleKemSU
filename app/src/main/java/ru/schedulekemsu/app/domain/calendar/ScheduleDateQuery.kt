@@ -9,16 +9,11 @@ import ru.schedulekemsu.app.ScheduleSnapshot
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.WeekRange
-import ru.schedulekemsu.app.academicWeekForDay
-import ru.schedulekemsu.app.calendarAnchor
-import ru.schedulekemsu.app.compatibleWith
 import ru.schedulekemsu.app.explicitLastLessonWeek
 import ru.schedulekemsu.app.hasBrowserDay
 import ru.schedulekemsu.app.hasConflictingObservations
 import ru.schedulekemsu.app.isSavedBrowserMatrix
 import ru.schedulekemsu.app.mondayOf
-import ru.schedulekemsu.app.resolveDayInPeriod
-import ru.schedulekemsu.app.tableOn
 import ru.schedulekemsu.app.validObservationsFor
 import ru.schedulekemsu.app.validParity
 import ru.schedulekemsu.app.weekParity
@@ -138,16 +133,8 @@ internal object ScheduleDateQuery {
     toDay: Int,
     calendar: LocalAcademicCalendar,
   ): ScheduleRangeResult {
-    if (fromDay > toDay) {
-      return ScheduleRangeResult(
-        fromDay = fromDay,
-        toDay = toDay,
-        days = emptyList(),
-        isValidRange = false,
-      )
-    }
     val spanDays = toDay.toLong() - fromDay.toLong() + 1L
-    if (spanDays > MAX_RANGE_DAYS.toLong()) {
+    if (spanDays !in 1L..MAX_RANGE_DAYS.toLong()) {
       return ScheduleRangeResult(
         fromDay = fromDay,
         toDay = toDay,
@@ -270,7 +257,11 @@ internal object ScheduleDateQuery {
     }
     return when (val weeks = lesson.weeks) {
       WeekRange.AllWeeks ->
-        if (weekNumber == null || weekNumber > 0) LessonMatch.MATCHED else LessonMatch.EXCLUDED
+        if (weekNumber == null || weekNumber > 0) {
+          LessonMatch.MATCHED
+        } else {
+          LessonMatch.EXCLUDED
+        }
 
       is WeekRange.Bounded -> when {
         weekNumber == null -> LessonMatch.INDETERMINATE
@@ -357,8 +348,11 @@ internal object ScheduleDateQuery {
   private fun pickMoreSpecificReason(
     current: ScheduleUncoveredReason,
     candidate: ScheduleUncoveredReason,
-  ): ScheduleUncoveredReason =
-    if (candidate.specificityRank() > current.specificityRank()) candidate else current
+  ): ScheduleUncoveredReason = if (candidate.specificityRank() > current.specificityRank()) {
+    candidate
+  } else {
+    current
+  }
 
   private fun ScheduleUncoveredReason.specificityRank(): Int = when (this) {
     ScheduleUncoveredReason.NO_SCHEDULE -> 0

@@ -28,7 +28,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
@@ -55,6 +54,7 @@ import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.reply
 
 internal class ProfileRepositoryTest : EiosApiTestSupport() {
@@ -168,7 +168,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     val mobileApi = testApi { request ->
       mobilePaths += request.url.encodedPath
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(
           200,
           """{"accessToken":"mobile-access","refreshToken":"mobile-refresh"}""",
         )
@@ -209,7 +209,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     val identityCalls = AtomicInteger()
     val studentApi = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(
           200,
           """{"accessToken":"mobile-access","refreshToken":"mobile-refresh"}""",
         )
@@ -536,7 +536,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
 
   @Test
   fun browserModeDownloadsValidatesAndEncodesPhotoAndHandlesMissingPhoto() = runBlocking {
-    val photoBytes = VALID_PNG_BYTES
+    val photoBytes = validPngBytes
     val photoResponseMode = AtomicInteger(0)
     val api = testApi(browser = true) { request ->
       when (request.url.encodedPath) {
@@ -864,8 +864,8 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     assertEquals(77_003L, signedIn.userId)
     assertEquals(1, profileCalls.get())
 
-    bundle.authRepository.restoreSession()
-    bundle.authRepository.restoreSession()
+    bundle.authRepository.ensureSessionReady()
+    bundle.authRepository.ensureSessionReady()
     assertEquals(1, profileCalls.get())
 
     val loaded = bundle.profileRepository.profile(
@@ -1154,8 +1154,8 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
       val mode = AtomicInteger(0)
       val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
       val coordinator = NetworkCoordinator(NetworkPolicy(), clock, jitter = { 0 })
-      val jpegA = VALID_JPEG_BYTES + byteArrayOf(0x01, 0x02)
-      val jpegB = VALID_JPEG_BYTES + byteArrayOf(0x03, 0x04)
+      val jpegA = validJpegBytes + byteArrayOf(0x01, 0x02)
+      val jpegB = validJpegBytes + byteArrayOf(0x03, 0x04)
       val metadataReplies = listOf(
         200 to """{"success":true,"photoPath":"private/user-photos/a.jpg"}""",
         200 to """{"success":true}""",
@@ -1188,14 +1188,14 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
             200,
             "",
             contentType = "image/jpeg",
-            channel = ByteReadChannel(VALID_PNG_BYTES),
+            channel = ByteReadChannel(validPngBytes),
           )
 
           "/api/storage/private/user-photos/bad.png" -> Response(
             200,
             "",
             contentType = "image/png",
-            channel = ByteReadChannel(VALID_PNG_BYTES + byteArrayOf(0x00, 0x01)),
+            channel = ByteReadChannel(validPngBytes + byteArrayOf(0x00, 0x01)),
           )
 
           "/api/storage/private/user-photos/b.jpg" ->
@@ -1206,7 +1206,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
       }
       val rejectingCorruptCodec = object : PhotoCodec {
         override suspend fun validateAndEncode(bytes: ByteArray): String {
-          if (bytes.contentEquals(VALID_PNG_BYTES + byteArrayOf(0x00, 0x01))) {
+          if (bytes.contentEquals(validPngBytes + byteArrayOf(0x00, 0x01))) {
             throw IOException("Corrupt PNG body")
           }
           return Base64.getEncoder().encodeToString(bytes)
@@ -1265,7 +1265,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     val photoStarted = CompletableDeferred<Unit>()
     val releasePhoto = CompletableDeferred<Unit>()
     val fileCalls = AtomicInteger()
-    val jpegBytes = VALID_JPEG_BYTES + byteArrayOf(0x05, 0x06)
+    val jpegBytes = validJpegBytes + byteArrayOf(0x05, 0x06)
     val api = testApi(browser = true) { request ->
       when (request.url.encodedPath) {
         EiosApi.WEB_PROFILE -> request.reply(200, BROWSER_AREA_CONFIRMED_NO_USERTYPE)
@@ -1441,8 +1441,8 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
 
   private fun strictPngPhotoCodec(): PhotoCodec = object : PhotoCodec {
     override suspend fun validateAndEncode(bytes: ByteArray): String {
-      if (bytes.size < VALID_PNG_BYTES.size ||
-        !bytes.copyOf(VALID_PNG_BYTES.size).contentEquals(VALID_PNG_BYTES)
+      if (bytes.size < validPngBytes.size ||
+        !bytes.copyOf(validPngBytes.size).contentEquals(validPngBytes)
       ) {
         throw IOException("Invalid PNG header")
       }
@@ -1476,7 +1476,11 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
     refresh = "refresh-$access",
     teacherName = teacherName,
     accountType = role,
-    cookies = if (browser) browserCookies(access, "refresh-$access") else emptyList(),
+    cookies = if (browser) {
+      browserCookies(access, "refresh-$access")
+    } else {
+      emptyList()
+    },
   )
 
   @Test
@@ -1507,7 +1511,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
               200,
               "",
               contentType = "image/jpeg",
-              channel = ByteReadChannel(VALID_JPEG_BYTES),
+              channel = ByteReadChannel(validJpegBytes),
             )
           }
 
@@ -1521,7 +1525,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
         onPartFinished = {},
         onPart = {},
       )
-      assertEquals(Base64.getEncoder().encodeToString(VALID_JPEG_BYTES), result.photo)
+      assertEquals(Base64.getEncoder().encodeToString(validJpegBytes), result.photo)
       assertEquals("refreshed-access", bundle.authRepository.session?.access)
       assertEquals(1, paths.count { it == "/api/security/auth/refresh-token" })
       assertEquals(1, paths.count { it == "/api/storage/private/user-photos/avatar.jpg" })
@@ -1582,7 +1586,7 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
               200,
               "",
               contentType = "image/jpeg",
-              channel = ByteReadChannel(VALID_JPEG_BYTES),
+              channel = ByteReadChannel(validJpegBytes),
             )
           }
 
@@ -1623,8 +1627,8 @@ internal class ProfileRepositoryTest : EiosApiTestSupport() {
 
   private companion object {
     const val FIXED_NOW_MILLIS = 1_796_363_400_000L
-    val VALID_PNG_BYTES = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
-    val VALID_JPEG_BYTES = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+    val validPngBytes = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+    val validJpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
     const val STUDENT_IDENTITY_FULL =
       """{"userType":"обучающийся","lastName":"Петров",""" +
         """"firstName":"Пётр","middleName":"Петрович"}"""

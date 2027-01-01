@@ -200,7 +200,11 @@ internal class SettingsRepository(
     } else {
       emptyMap()
     }
-    val updated = if (subgroupId == null) current - groupId else current + (groupId to subgroupId)
+    val updated = if (subgroupId == null) {
+      current - groupId
+    } else {
+      current + (groupId to subgroupId)
+    }
     subgroupsOwner = authorizedClient.currentAccount() ?: guard.account
     subgroupsState.value = updated
     updated

@@ -38,6 +38,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
 import ru.schedulekemsu.app.presentation.search.SearchViewModel

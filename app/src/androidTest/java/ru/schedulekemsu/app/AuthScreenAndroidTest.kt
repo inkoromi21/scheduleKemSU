@@ -1,5 +1,6 @@
 package ru.schedulekemsu.app
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -33,7 +34,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.domain.model.AppThemeMode
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
+import ru.schedulekemsu.app.presentation.auth.AuthUiState
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.ui.auth.LoginCodeForm
 import ru.schedulekemsu.app.ui.auth.LoginPasswordDialog
@@ -49,7 +53,7 @@ internal class AuthScreenAndroidTest {
   fun loginScreenDrivesTwoFactorLoginThroughAuthViewModel() {
     val container = createMockContainer { path ->
       when (path) {
-        EiosApi.loginPath -> 200 to CODE_REQUIRED
+        EiosApi.MOBILE_LOGIN_PATH -> 200 to CODE_REQUIRED
         "/api/auth-by-code" -> 200 to STUDENT_TOKENS
         EiosSessionManager.PROFILE -> 200 to STUDENT_PROFILE
         else -> 404 to """{"message":"unexpected:$path"}"""
@@ -60,19 +64,7 @@ internal class AuthScreenAndroidTest {
       AuthViewModel::class.java,
     ]
     try {
-      compose.setContent {
-        val state by viewModel.uiState.collectAsStateWithLifecycle()
-        ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
-          LoginScreen(
-            state = state,
-            onLoginChange = viewModel::setLogin,
-            onLogin = viewModel::login,
-            onConfirmCode = viewModel::confirm,
-            onResendCode = viewModel::resendCode,
-            onCancelCode = viewModel::cancelCode,
-          )
-        }
-      }
+      mountLogin(viewModel)
 
       compose.onNodeWithText("Вход").assertIsDisplayed()
       compose.onNodeWithContentDescription("Логин").performTextInput("student-ui")
@@ -103,7 +95,7 @@ internal class AuthScreenAndroidTest {
   fun loginScreenCancelButtonReturnsFromTwoFactorToLoginForm() {
     val container = createMockContainer { path ->
       when (path) {
-        EiosApi.loginPath -> 200 to CODE_REQUIRED
+        EiosApi.MOBILE_LOGIN_PATH -> 200 to CODE_REQUIRED
         else -> 404 to """{"message":"unexpected:$path"}"""
       }
     }
@@ -112,19 +104,7 @@ internal class AuthScreenAndroidTest {
       AuthViewModel::class.java,
     ]
     try {
-      compose.setContent {
-        val state by viewModel.uiState.collectAsStateWithLifecycle()
-        ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
-          LoginScreen(
-            state = state,
-            onLoginChange = viewModel::setLogin,
-            onLogin = viewModel::login,
-            onConfirmCode = viewModel::confirm,
-            onResendCode = viewModel::resendCode,
-            onCancelCode = viewModel::cancelCode,
-          )
-        }
-      }
+      mountLogin(viewModel)
 
       compose.onNodeWithContentDescription("Логин").performTextInput("student-cancel")
       compose.onNodeWithContentDescription("Пароль").performTextInput("secret-pass")
@@ -150,7 +130,7 @@ internal class AuthScreenAndroidTest {
   fun passwordDialogLaterButtonPreservesOfflineSessionAndAllowsReauthentication() {
     val container = createMockContainer { path ->
       when (path) {
-        EiosApi.loginPath -> 200 to REFRESHED_TOKENS
+        EiosApi.MOBILE_LOGIN_PATH -> 200 to REFRESHED_TOKENS
         EiosSessionManager.PROFILE -> 200 to STUDENT_PROFILE
         else -> 404 to """{"message":"unexpected:$path"}"""
       }
@@ -171,15 +151,7 @@ internal class AuthScreenAndroidTest {
       compose.setContent {
         val state by viewModel.uiState.collectAsStateWithLifecycle()
         ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
-          if (state.authorization.phase == EiosAuthPhase.PASSWORD_REQUIRED &&
-            state.passwordDialogVisible
-          ) {
-            LoginPasswordDialog(
-              state = state,
-              submit = viewModel::submitNewPassword,
-              close = viewModel::closePasswordDialog,
-            )
-          }
+          RecoveryPasswordDialog(state, viewModel)
           if (state.authorization.phase == EiosAuthPhase.CODE_REQUIRED &&
             state.recoveryDialogVisible
           ) {
@@ -222,7 +194,7 @@ internal class AuthScreenAndroidTest {
   fun authViewModelLifecycleRecreationPreservesGlobalSessionInAppContainer() = runBlocking {
     val container = createMockContainer { path ->
       when (path) {
-        EiosApi.loginPath -> 200 to STUDENT_TOKENS
+        EiosApi.MOBILE_LOGIN_PATH -> 200 to STUDENT_TOKENS
         EiosSessionManager.PROFILE -> 200 to STUDENT_PROFILE
         else -> 404 to """{"message":"unexpected:$path"}"""
       }
@@ -293,15 +265,7 @@ internal class AuthScreenAndroidTest {
       compose.setContent {
         val state by viewModel.uiState.collectAsStateWithLifecycle()
         ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
-          if (state.authorization.phase == EiosAuthPhase.PASSWORD_REQUIRED &&
-            state.passwordDialogVisible
-          ) {
-            LoginPasswordDialog(
-              state = state,
-              submit = viewModel::submitNewPassword,
-              close = viewModel::closePasswordDialog,
-            )
-          }
+          RecoveryPasswordDialog(state, viewModel)
         }
       }
 
@@ -333,6 +297,35 @@ internal class AuthScreenAndroidTest {
     } finally {
       store.clear()
       runBlocking { container.close() }
+    }
+  }
+
+  private fun mountLogin(viewModel: AuthViewModel) {
+    compose.setContent {
+      val state by viewModel.uiState.collectAsStateWithLifecycle()
+      ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
+        LoginScreen(
+          state = state,
+          onLoginChange = viewModel::setLogin,
+          onLogin = viewModel::login,
+          onConfirmCode = viewModel::confirm,
+          onResendCode = viewModel::resendCode,
+          onCancelCode = viewModel::cancelCode,
+        )
+      }
+    }
+  }
+
+  @Composable
+  private fun RecoveryPasswordDialog(state: AuthUiState, viewModel: AuthViewModel) {
+    if (state.authorization.phase == EiosAuthPhase.PASSWORD_REQUIRED &&
+      state.passwordDialogVisible
+    ) {
+      LoginPasswordDialog(
+        state = state,
+        submit = viewModel::submitRecoveryPassword,
+        close = viewModel::closePasswordDialog,
+      )
     }
   }
 

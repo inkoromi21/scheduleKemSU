@@ -7,9 +7,6 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -21,9 +18,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheUsage
-import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.Lesson
@@ -31,7 +26,6 @@ import ru.schedulekemsu.app.LessonAudience
 import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkPolicy
-import ru.schedulekemsu.app.ScheduleConnection
 import ru.schedulekemsu.app.ScheduleDay
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.ScheduleNavigationTarget
@@ -39,14 +33,13 @@ import ru.schedulekemsu.app.ScheduleSnapshot
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.Week
-import ru.schedulekemsu.app.data.network.NetworkStatusProvider
-import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.data.settings.SettingsStorage
-import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.schedule.external.ExternalScheduleViewModel
 import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
+import ru.schedulekemsu.app.presentation.schedule.own.ScheduleFixtures.createContainer
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
 
@@ -152,7 +145,9 @@ internal class SubgroupViewModelTest : EiosApiTestSupport() {
     val release = CompletableDeferred<Unit>()
     val calls = AtomicInteger()
     val storage = InMemorySettingsStorage {
-      if (calls.incrementAndGet() > 1) throw IOException("write failed")
+      if (calls.incrementAndGet() > 1) {
+        throw IOException("write failed")
+      }
       entered.complete(Unit)
       release.await()
     }
@@ -335,31 +330,6 @@ internal class SubgroupViewModelTest : EiosApiTestSupport() {
     )
   }
 
-  private fun createContainer(
-    api: EiosApi,
-    clock: FakeNetworkClock = FakeNetworkClock(FIXED_NOW_MILLIS),
-    networkStatus: NetworkStatusProvider = StaticNetworkStatusProvider(
-      ScheduleConnection(online = true),
-    ),
-    settingsStorage: SettingsStorage? = null,
-    readStoredSession: suspend () -> Session? = { null },
-  ): AppContainer {
-    val policy = NetworkPolicy()
-    val network = NetworkCoordinator(policy = policy, clock = clock, jitter = { 0 })
-    return AppContainer(
-      policy = policy,
-      clock = clock,
-      network = network,
-      networkStatus = networkStatus,
-      api = api,
-      localData = null,
-      settingsStorage = settingsStorage,
-      readStoredSession = readStoredSession,
-      containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-      viewModelScopeFactory = { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
-    )
-  }
-
   private companion object {
     const val GROUP_ID = 42
     const val FIXED_NOW_MILLIS = 1_796_363_400_000L
@@ -384,7 +354,11 @@ internal class InMemorySettingsStorage(private val beforeWrite: suspend () -> Un
   ): Map<Int, Int> {
     beforeWrite()
     val updated = byLogin[login].orEmpty().let { existing ->
-      if (subgroupId == null) existing - groupId else existing + (groupId to subgroupId)
+      if (subgroupId == null) {
+        existing - groupId
+      } else {
+        existing + (groupId to subgroupId)
+      }
     }
     byLogin[login] = updated
     return updated

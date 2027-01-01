@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.FailedOperation
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkFailureKind
@@ -39,6 +38,7 @@ import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.failureFor
 
 /**
@@ -153,13 +153,17 @@ internal class ProfileViewModel(
 
   fun refreshProfile(immediate: Boolean = false, userRequested: Boolean = false) {
     val account = authRepository.currentAccount() ?: return
-    if (localState.value.account?.matchesScheduleAccount(account) != true) return
+    if (localState.value.account?.matchesScheduleAccount(account) != true) {
+      return
+    }
     if (promoteExistingRequest(immediate, userRequested)) {
       return
     }
     if (authRepository.authorization.value.phase.waitsForUser) {
       localState.update { current ->
-        if (current.account != account) return@update current
+        if (current.account != account) {
+          return@update current
+        }
         current.copy(
           profileMessage = AUTH_REQUIRED_MESSAGE,
           profileRetryable = false,
@@ -202,7 +206,11 @@ internal class ProfileViewModel(
             }
           } else {
             cancelProfileRequest()
-            val cached = if (account != null) profileRepository.cachedProfile() else null
+            val cached = if (account != null) {
+              profileRepository.cachedProfile()
+            } else {
+              null
+            }
             localState.update { current ->
               if (current.account == account) {
                 current
@@ -239,7 +247,13 @@ internal class ProfileViewModel(
         }
         if (clearedExternally) {
           cancelProfileRequest()
-          localState.update { if (it.account == account) ProfileUiState(account = account) else it }
+          localState.update {
+            if (it.account == account) {
+              ProfileUiState(account = account)
+            } else {
+              it
+            }
+          }
           return@collect
         }
         val matchingProfile = snapshot.profile?.takeIf { cached ->
@@ -363,7 +377,11 @@ internal class ProfileViewModel(
     immediate: Boolean,
     userRequested: Boolean,
   ) {
-    val priority = if (userRequested) NetworkPriority.INTERACTIVE else NetworkPriority.SYNC
+    val priority = if (userRequested) {
+      NetworkPriority.INTERACTIVE
+    } else {
+      NetworkPriority.SYNC
+    }
     val work = NetworkWork(priority)
     lateinit var job: Job
     job = viewModelScope.launch(
@@ -436,7 +454,11 @@ internal class ProfileViewModel(
       }
     }
     try {
-      val timeout = if (immediate || userRequested) FOREGROUND_TIMEOUT_MS else BACKGROUND_TIMEOUT_MS
+      val timeout = if (immediate || userRequested) {
+        FOREGROUND_TIMEOUT_MS
+      } else {
+        BACKGROUND_TIMEOUT_MS
+      }
       awaitScheduleResult(timeout) {
         val localProfile = profileRepository.profileCache(stillCurrent)
         if (!stillCurrent()) {
@@ -466,7 +488,9 @@ internal class ProfileViewModel(
         )
         if (stillCurrent()) {
           localState.update { current ->
-            if (!stillCurrent()) return@update current
+            if (!stillCurrent()) {
+              return@update current
+            }
             current.copy(profileMessage = null, profileRetryable = false)
           }
         }
@@ -479,7 +503,9 @@ internal class ProfileViewModel(
     } finally {
       if (stillCurrent()) {
         localState.update { current ->
-          if (!stillCurrent()) return@update current
+          if (!stillCurrent()) {
+            return@update current
+          }
           current.copy(
             profileLoading = false,
             profileCacheReading = false,
@@ -500,10 +526,14 @@ internal class ProfileViewModel(
     val offline = !connections.value.online
     val waiting = authRepository.authorization.value.phase.waitsForUser
     val fresh = !userRequested && cachedProfile != null && localProfile?.isFresh == true
-    if (!offline && !waiting && !fresh) return false
+    if (!offline && !waiting && !fresh) {
+      return false
+    }
     val hasLocalProfile = cachedProfile != null || localProfile?.hasLocalData == true
     localState.update { current ->
-      if (!stillCurrent()) return@update current
+      if (!stillCurrent()) {
+        return@update current
+      }
       val message = when {
         offline && hasLocalProfile -> "Нет интернета. Показаны сохранённые данные."
         offline -> "Профиль ещё не загружен. Подключитесь к интернету."
@@ -515,7 +545,11 @@ internal class ProfileViewModel(
         profileLoading = false,
         profileCacheReading = false,
         profileMessage = message,
-        profileRetryable = if (offline) !hasLocalProfile else !waiting && current.profileRetryable,
+        profileRetryable = if (offline) {
+          !hasLocalProfile
+        } else {
+          !waiting && current.profileRetryable
+        },
       )
     }
     return true
@@ -542,7 +576,9 @@ internal class ProfileViewModel(
       }
     }
     localState.update { current ->
-      if (!stillCurrent()) return@update current
+      if (!stillCurrent()) {
+        return@update current
+      }
       current.copy(
         profile = cachedProfile,
         profileLoading = true,
@@ -556,7 +592,9 @@ internal class ProfileViewModel(
       onPartFinished = { part ->
         if (stillCurrent()) {
           localState.update { current ->
-            if (!stillCurrent()) return@update current
+            if (!stillCurrent()) {
+              return@update current
+            }
             current.copy(pendingProfileParts = current.pendingProfileParts - part)
           }
         }

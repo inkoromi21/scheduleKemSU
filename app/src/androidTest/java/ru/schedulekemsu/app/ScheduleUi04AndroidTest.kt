@@ -40,7 +40,11 @@ internal class ScheduleUi04AndroidTest {
   @Test
   fun pullToRefreshPreservesDateAndScrollWhileReselectingScheduleTabReturnsToToday() {
     val today = kemerovoDay()
-    val targetDay = if (today == mondayOf(today)) today + 2 else mondayOf(today)
+    val targetDay = if (today == mondayOf(today)) {
+      today + 2
+    } else {
+      mondayOf(today)
+    }
     val refreshedDays = mutableListOf<Int>()
     lateinit var stateHolder: () -> ScheduleDisplay
     lateinit var capturedDaysState: LazyListState

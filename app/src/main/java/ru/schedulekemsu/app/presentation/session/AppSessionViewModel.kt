@@ -66,7 +66,9 @@ internal class AppSessionViewModel(
         shell.map { it.logoutPending }.distinctUntilChanged(),
         ::Triple,
       ).collectLatest { (account, clear, signingOut) ->
-        if (!signingOut) operations.withLock { prepare(account, clear) }
+        if (!signingOut) {
+          operations.withLock { prepare(account, clear) }
+        }
       }
     }
     viewModelScope.launch {
@@ -113,7 +115,9 @@ internal class AppSessionViewModel(
     try {
       val restored = localSessionRestorer.restoreLocalData()
       currentCoroutineContext().ensureActive()
-      if (shell.value.logoutPending) return
+      if (shell.value.logoutPending) {
+        return
+      }
       val account = authRepository.currentAccount()
       when {
         account == null -> resetShellUnlessSigningOut(AppUiState(ready = true))
@@ -169,22 +173,36 @@ internal class AppSessionViewModel(
     val continuing = state.account?.matchesScheduleAccount(account) == true
     if (!continuing) {
       scheduleOperations.revokeAll()
-      if (!resetShellUnlessSigningOut(AppUiState())) return
+      if (!resetShellUnlessSigningOut(AppUiState())) {
+        return
+      }
       try {
         settingsRepository.selectedSubgroups()
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (error: Exception) {
-        if (account.matchesCurrent()) restoreFailure(error)
+        if (account.matchesCurrent()) {
+          restoreFailure(error)
+        }
         return
       }
       currentCoroutineContext().ensureActive()
       val latest = authRepository.currentAccount() ?: return
-      if (account.matchesScheduleAccount(latest)) publish(latest, true)
+      if (account.matchesScheduleAccount(latest)) {
+        publish(latest, true)
+      }
       return
     }
-    shell.update { if (it.logoutPending) it else it.copy(account = account) }
-    if (shell.value.logoutPending) return
+    shell.update {
+      if (it.logoutPending) {
+        it
+      } else {
+        it.copy(account = account)
+      }
+    }
+    if (shell.value.logoutPending) {
+      return
+    }
     val admitted = scheduleOperations.admission.value as? ScheduleAdmission.Prepared
     if (clear.clearing) {
       scheduleOperations.revokeAll(ScheduleAdmission.Clearing)
@@ -195,12 +213,20 @@ internal class AppSessionViewModel(
   }
 
   private fun resetShellUnlessSigningOut(next: AppUiState): Boolean {
-    shell.update { if (it.logoutPending) it else next }
+    shell.update {
+      if (it.logoutPending) {
+        it
+      } else {
+        next
+      }
+    }
     return !shell.value.logoutPending
   }
 
   private fun publish(account: AccountIdentity, login: Boolean) {
-    if (!account.matchesCurrent() || shell.value.logoutPending) return
+    if (!account.matchesCurrent() || shell.value.logoutPending) {
+      return
+    }
     val cache = cacheStore.localCache.value
     val settled = scheduleOperations.settledPersonalSchedule.value == account.sessionGeneration &&
       !authRepository.authorization.value.phase.waitsForUser
@@ -216,7 +242,9 @@ internal class AppSessionViewModel(
         )
       }
     }
-    if (!shell.value.logoutPending) scheduleOperations.admit(account, synchronize = login)
+    if (!shell.value.logoutPending) {
+      scheduleOperations.admit(account, synchronize = login)
+    }
   }
 
   fun retrySessionRestore() {
@@ -252,7 +280,11 @@ internal class AppSessionViewModel(
 
   fun showRecoveryNotice(warning: String) {
     shell.update {
-      if (it.hasSession && it.account.matchesCurrent()) it.copy(sessionMessage = warning) else it
+      if (it.hasSession && it.account.matchesCurrent()) {
+        it.copy(sessionMessage = warning)
+      } else {
+        it
+      }
     }
   }
 
@@ -260,7 +292,9 @@ internal class AppSessionViewModel(
   fun logout() {
     val hidden = AppUiState(ready = true, logoutPending = true, sessionBusy = true)
     shell.update { current ->
-      if (current.logoutPending && current.sessionBusy) return
+      if (current.logoutPending && current.sessionBusy) {
+        return
+      }
       if (!current.logoutPending && current.ready && !current.hasSession &&
         authRepository.currentAccount() == null && !current.sessionBusy
       ) {

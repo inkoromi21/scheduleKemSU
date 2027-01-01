@@ -6,6 +6,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.schedulekemsu.app.domain.calendar.academicWeekForDay
+import ru.schedulekemsu.app.domain.model.AccountType
 
 internal class BrowserCalendarTest : EiosApiTestSupport() {
   private val schedule = "/api/schedule/integration/shedule"

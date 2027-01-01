@@ -1,15 +1,15 @@
 package ru.schedulekemsu.app.presentation.schedule
 
 import ru.schedulekemsu.app.AcademicPeriod
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Choice
-import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.ObservedAcademicWeek
 import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
+import ru.schedulekemsu.app.domain.model.EiosAuthState
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.matchesTeacher
 import ru.schedulekemsu.app.mondayOf
@@ -143,11 +143,19 @@ internal data class ScheduleDisplay(
   }
 
   fun withNavigationSection(section: ScheduleSection): ScheduleDisplay =
-    if (this.section == section) this else copy(section = section)
+    if (this.section == section) {
+      this
+    } else {
+      copy(section = section)
+    }
 
   fun withSelectedDay(day: Int): ScheduleDisplay {
     val updatedVisit = scheduleVisit?.let { visit ->
-      if (visit.selectedDay == day) visit else visit.copy(selectedDay = day)
+      if (visit.selectedDay == day) {
+        visit
+      } else {
+        visit.copy(selectedDay = day)
+      }
     }
     return if (selectedDay == day && updatedVisit == scheduleVisit) {
       this

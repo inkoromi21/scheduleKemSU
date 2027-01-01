@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "app/src/androidTest/assets/storage"
-SOURCE = ROOT / "app/src/main/java/ru/schedulekemsu/app/UniversityScheduleDb.kt"
+SOURCE = ROOT / "app/src/androidTest/java/ru/schedulekemsu/app/UniversityScheduleDb.kt"
 SCHEMA = (ASSETS / "v7-schema.sql").read_text(encoding="utf-8")
 DATA = (ASSETS / "v7-data.sql").read_text(encoding="utf-8")
 COUNTS = dict(

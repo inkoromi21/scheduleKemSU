@@ -3,12 +3,12 @@ package ru.schedulekemsu.app.data.auth
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import ru.schedulekemsu.app.AccountType
-import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.domain.model.AuthSessionState
+import ru.schedulekemsu.app.domain.model.EiosAuthState
 import ru.schedulekemsu.app.matchesScheduleAccount
 
 /**
@@ -95,7 +95,8 @@ internal class AuthRepository(
     sessionManager.cancelRecoveryChallenge()
   }
 
-  suspend fun replacePassword(password: String): Session? = sessionManager.replacePassword(password)
+  suspend fun reauthenticateWithPassword(password: String): Session? =
+    sessionManager.reauthenticateWithPassword(password)
 
   suspend fun cancelLogin() {
     sessionManager.cancelLogin()
@@ -121,8 +122,8 @@ internal class AuthRepository(
     }
   }
 
-  suspend fun restoreSession() {
-    sessionManager.restoreSession()
+  suspend fun ensureSessionReady() {
+    sessionManager.ensureSessionReady()
   }
 
   suspend fun restoreStoredSession(): AccountIdentity? = restoreLock.withLock {

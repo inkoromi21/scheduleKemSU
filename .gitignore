@@ -5,9 +5,15 @@ build/
 
 # Local configuration file (sdk path, etc)
 local.properties
+/.token-optimizer
 
 # Log/OS Files
 *.log
+.DS_Store
+
+# Python bytecode
+__pycache__/
+*.pyc
 
 # Android Studio generated files and folders
 captures/

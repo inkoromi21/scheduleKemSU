@@ -36,6 +36,7 @@ import org.junit.runner.RunWith
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.profile.ProfileUiState
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
@@ -73,29 +74,7 @@ internal class ProfileScreenAndroidTest {
         listOf(personalGroupWithSubgroups(anchorMonday)),
         LocalAcademicCalendar(null, emptyMap()),
       )
-      val viewModel = ViewModelProvider(store, container.profileViewModelFactory)[
-        ProfileViewModel::class.java,
-      ]
-      val choices = ViewModelProvider(store, container.subgroupViewModelFactory)[
-        SubgroupViewModel::class.java,
-      ]
-      viewModel.onProfileScreenVisible(true)
-
-      compose.setContent {
-        val state by viewModel.uiState.collectAsStateWithLifecycle()
-        ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
-          ProfileContent(
-            state = state,
-            onRetry = viewModel::retryProfile,
-            subgroups = {
-              val selection by choices.uiState.collectAsStateWithLifecycle()
-              ProfileSubgroupSettings(selection, false, false) { group, id ->
-                choices.selectSubgroup(checkNotNull(selection.account), group, id)
-              }
-            },
-          )
-        }
-      }
+      val (viewModel, choices) = mountProfile(store, container)
 
       compose.waitUntil(timeoutMillis = 5_000L) {
         viewModel.uiState.value.profile?.name == "Петров Пётр Петрович"
@@ -148,29 +127,7 @@ internal class ProfileScreenAndroidTest {
         teacherName = null,
         accountType = AccountType.STUDENT,
       )
-      val viewModel = ViewModelProvider(store, container.profileViewModelFactory)[
-        ProfileViewModel::class.java,
-      ]
-      val choices = ViewModelProvider(store, container.subgroupViewModelFactory)[
-        SubgroupViewModel::class.java,
-      ]
-      viewModel.onProfileScreenVisible(true)
-
-      compose.setContent {
-        val state by viewModel.uiState.collectAsStateWithLifecycle()
-        ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
-          ProfileContent(
-            state = state,
-            onRetry = viewModel::retryProfile,
-            subgroups = {
-              val selection by choices.uiState.collectAsStateWithLifecycle()
-              ProfileSubgroupSettings(selection, false, false) { group, id ->
-                choices.selectSubgroup(checkNotNull(selection.account), group, id)
-              }
-            },
-          )
-        }
-      }
+      val (viewModel, _) = mountProfile(store, container)
 
       compose.waitUntil(timeoutMillis = 5_000L) {
         viewModel.uiState.value.profileRetryable && !viewModel.uiState.value.profileLoading
@@ -214,29 +171,7 @@ internal class ProfileScreenAndroidTest {
         ),
         userId = 99_001L,
       )
-      val viewModel = ViewModelProvider(store, container.profileViewModelFactory)[
-        ProfileViewModel::class.java,
-      ]
-      val choices = ViewModelProvider(store, container.subgroupViewModelFactory)[
-        SubgroupViewModel::class.java,
-      ]
-      viewModel.onProfileScreenVisible(true)
-
-      compose.setContent {
-        val state by viewModel.uiState.collectAsStateWithLifecycle()
-        ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
-          ProfileContent(
-            state = state,
-            onRetry = viewModel::retryProfile,
-            subgroups = {
-              val selection by choices.uiState.collectAsStateWithLifecycle()
-              ProfileSubgroupSettings(selection, false, false) { group, id ->
-                choices.selectSubgroup(checkNotNull(selection.account), group, id)
-              }
-            },
-          )
-        }
-      }
+      val (viewModel, _) = mountProfile(store, container)
 
       compose.waitUntil(timeoutMillis = 5_000L) {
         !viewModel.uiState.value.profileLoading &&
@@ -372,6 +307,36 @@ internal class ProfileScreenAndroidTest {
 
     compose.onNodeWithText("Иванов Сергей Петрович").assertIsDisplayed()
     compose.onNodeWithText("Студент").assertIsDisplayed()
+  }
+
+  private fun mountProfile(
+    store: ViewModelStore,
+    container: AppContainer,
+  ): Pair<ProfileViewModel, SubgroupViewModel> {
+    val viewModel = ViewModelProvider(store, container.profileViewModelFactory)[
+      ProfileViewModel::class.java,
+    ]
+    val choices = ViewModelProvider(store, container.subgroupViewModelFactory)[
+      SubgroupViewModel::class.java,
+    ]
+    viewModel.onProfileScreenVisible(true)
+
+    compose.setContent {
+      val state by viewModel.uiState.collectAsStateWithLifecycle()
+      ScheduleAppTheme(AppThemeMode.LIGHT, hasHeader = false) {
+        ProfileContent(
+          state = state,
+          onRetry = viewModel::retryProfile,
+          subgroups = {
+            val selection by choices.uiState.collectAsStateWithLifecycle()
+            ProfileSubgroupSettings(selection, false, false) { group, id ->
+              choices.selectSubgroup(checkNotNull(selection.account), group, id)
+            }
+          },
+        )
+      }
+    }
+    return viewModel to choices
   }
 
   private fun personalGroupWithSubgroups(anchorMonday: Int): TimeTable {

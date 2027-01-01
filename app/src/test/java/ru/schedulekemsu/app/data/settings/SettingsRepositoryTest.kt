@@ -16,7 +16,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.EiosApi
@@ -37,6 +36,7 @@ import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.study.StudyRepository
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.reply
 
@@ -447,7 +447,11 @@ internal class SettingsRepositoryTest : EiosApiTestSupport() {
     ): Map<Int, Int> {
       onSubgroupWrite()
       val current = subgroupsByLogin[login].orEmpty()
-      val updated = if (subgroupId == null) current - groupId else current + (groupId to subgroupId)
+      val updated = if (subgroupId == null) {
+        current - groupId
+      } else {
+        current + (groupId to subgroupId)
+      }
       subgroupsByLogin[login] = updated
       return updated
     }

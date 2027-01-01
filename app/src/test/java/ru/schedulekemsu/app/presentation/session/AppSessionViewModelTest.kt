@@ -26,7 +26,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.AuthStorageUnavailable
 import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.EiosApiTestSupport
@@ -42,6 +41,7 @@ import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.data.settings.SettingsStorage
 import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.operation.ManualScheduleAction
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleAdmission
@@ -61,16 +61,21 @@ internal class AppSessionViewModelTest : EiosApiTestSupport() {
     val policy = NetworkPolicy()
     val clock = FakeNetworkClock(1_000_000L)
     val container = AppContainer(
-      policy, clock, NetworkCoordinator(policy, clock, jitter = { 0 }),
+      policy,
+      clock,
+      NetworkCoordinator(policy, clock, jitter = { 0 }),
       StaticNetworkStatusProvider(ScheduleConnection(online = false)),
       testApi { error("Offline session startup must not request the network") },
       readStoredSession = read,
       clearAccountStorage = clear,
       settingsStorage = object : SettingsStorage {
         override suspend fun selectedSubgroups(login: String) = subgroups(login)
+
         override suspend fun setSelectedSubgroup(login: String, groupId: Int, subgroupId: Int?) =
           error("Unexpected write")
+
         override suspend fun cacheUsage(login: String): CacheUsage = error("Unexpected measurement")
+
         override suspend fun clearCachedData(login: String) = Unit
       },
       viewModelScopeFactory = { CoroutineScope(SupervisorJob() + Dispatchers.Unconfined) },
@@ -115,7 +120,9 @@ internal class AppSessionViewModelTest : EiosApiTestSupport() {
   fun unavailableSessionReadRetriesOnlyOnRequest() {
     var reads = 0
     scenario(read = {
-      if (++reads == 1) throw AuthStorageUnavailable()
+      if (++reads == 1) {
+        throw AuthStorageUnavailable()
+      }
       student()
     }) { graph, _, shell ->
       assertTrue(shell.appState.first { it.ready }.authStorageUnavailable)
@@ -130,13 +137,18 @@ internal class AppSessionViewModelTest : EiosApiTestSupport() {
   fun failedLocalPreparationRetriesWithoutRereadingCredentials() {
     var reads = 0
     var selections = 0
-    scenario(read = {
-      reads++
-      student()
-    }, subgroups = {
-      if (++selections == 1) throw AuthStorageUnavailable()
-      mapOf(42 to 101)
-    }) { graph, store, shell ->
+    scenario(
+      read = {
+        reads++
+        student()
+      },
+      subgroups = {
+        if (++selections == 1) {
+          throw AuthStorageUnavailable()
+        }
+        mapOf(42 to 101)
+      }
+    ) { graph, store, shell ->
       val schedule = ViewModelProvider(
         store,
         graph.ownScheduleViewModelFactory
@@ -200,10 +212,13 @@ internal class AppSessionViewModelTest : EiosApiTestSupport() {
   @Test
   fun studentRefinementKeepsAdmissionAndDoesNotRereadSubgroups() {
     var selections = 0
-    scenario(read = { Session("A", "a", "r", null) }, subgroups = {
-      selections++
-      mapOf(42 to 101)
-    }) { graph, _, shell ->
+    scenario(
+      read = { Session("A", "a", "r", null) },
+      subgroups = {
+        selections++
+        mapOf(42 to 101)
+      }
+    ) { graph, _, shell ->
       val before = checkNotNull(shell.appState.first { it.hasSession }.account)
       val access = graph.scheduleOperations.admission.value
       graph.sessionManager.recognizeStudent(before)
@@ -248,14 +263,17 @@ internal class AppSessionViewModelTest : EiosApiTestSupport() {
   fun logoutCancelsReadBeforeStorageCleanup() {
     val entered = CompletableDeferred<Unit>()
     val stopped = CompletableDeferred<Unit>()
-    scenario(read = {
-      entered.complete(Unit)
-      try {
-        awaitCancellation()
-      } finally {
-        stopped.complete(Unit)
-      }
-    }, clear = { assertTrue(stopped.isCompleted) }) { graph, _, shell ->
+    scenario(
+      read = {
+        entered.complete(Unit)
+        try {
+          awaitCancellation()
+        } finally {
+          stopped.complete(Unit)
+        }
+      },
+      clear = { assertTrue(stopped.isCompleted) }
+    ) { graph, _, shell ->
       entered.await()
       shell.logout()
       shell.appState.first { it.ready && !it.logoutPending }

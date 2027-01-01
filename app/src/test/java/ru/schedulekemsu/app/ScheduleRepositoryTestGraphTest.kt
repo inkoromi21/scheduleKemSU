@@ -8,6 +8,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.schedulekemsu.app.data.auth.AuthRepository
+import ru.schedulekemsu.app.domain.model.AccountType
 
 internal class ScheduleRepositoryTestGraphTest : EiosApiTestSupport() {
   @Test

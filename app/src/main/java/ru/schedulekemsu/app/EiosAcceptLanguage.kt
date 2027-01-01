@@ -48,18 +48,32 @@ internal object EiosAcceptLanguage {
     maxLanguages: Int = MAX_LANGUAGES,
     maxHeaderLength: Int = MAX_HEADER_LENGTH,
   ): String? {
-    if (maxLanguages <= 0 || maxHeaderLength <= 0) return null
+    if (maxLanguages <= 0 || maxHeaderLength <= 0) {
+      return null
+    }
     val seen = HashSet<String>()
     val builder = StringBuilder()
     var count = 0
     for (raw in rawTags) {
-      if (count >= maxLanguages) break
+      if (count >= maxLanguages) {
+        break
+      }
       val tag = normalizeTag(raw) ?: continue
-      if (!seen.add(tag.lowercase())) continue
+      if (!seen.add(tag.lowercase())) {
+        continue
+      }
       val entry = formatWeightedEntry(tag, count)
-      val separatorLength = if (builder.isEmpty()) 0 else 1
-      if (builder.length + separatorLength + entry.length > maxHeaderLength) break
-      if (separatorLength > 0) builder.append(',')
+      val separatorLength = if (builder.isEmpty()) {
+        0
+      } else {
+        1
+      }
+      if (builder.length + separatorLength + entry.length > maxHeaderLength) {
+        break
+      }
+      if (separatorLength > 0) {
+        builder.append(',')
+      }
       builder.append(entry)
       count++
     }
@@ -88,13 +102,21 @@ internal object EiosAcceptLanguage {
   }
 
   internal fun normalizeTag(raw: String?): String? {
-    if (raw == null || raw.any(::isControlChar)) return null
+    if (raw == null || raw.any(::isControlChar)) {
+      return null
+    }
     val tag = raw.trim()
-    if (tag.isEmpty() || tag.length > MAX_TAG_LENGTH) return null
+    if (tag.isEmpty() || tag.length > MAX_TAG_LENGTH) {
+      return null
+    }
     val parts = tag.split('-')
     val valid = isValidPrimarySubtag(parts[0]) &&
       (parts.size == 1 || areValidTrailingSubtags(parts))
-    return if (valid) tag else null
+    return if (valid) {
+      tag
+    } else {
+      null
+    }
   }
 
   internal fun isValidFormattedHeader(header: String): Boolean {
@@ -102,7 +124,9 @@ internal object EiosAcceptLanguage {
       return false
     }
     val segments = header.split(',')
-    if (segments.size > MAX_LANGUAGES) return false
+    if (segments.size > MAX_LANGUAGES) {
+      return false
+    }
     return segments.withIndex().all { (index, segment) -> isValidSegment(segment, index) }
   }
 
@@ -111,7 +135,9 @@ internal object EiosAcceptLanguage {
       return normalizeTag(segment) == segment
     }
     val separator = segment.indexOf(Q_PREFIX)
-    if (separator <= 0) return false
+    if (separator <= 0) {
+      return false
+    }
     val tagPart = segment.substring(0, separator)
     val weightPart = segment.substring(separator + Q_PREFIX.length)
     val validWeight = weightPart.length == 1 && weightPart[0] in '1'..'9'
@@ -119,7 +145,9 @@ internal object EiosAcceptLanguage {
   }
 
   private fun formatWeightedEntry(tag: String, index: Int): String {
-    if (index == 0) return tag
+    if (index == 0) {
+      return tag
+    }
     val tenths = (MAX_Q_TENTHS - index).coerceAtLeast(MIN_Q_TENTHS)
     return "$tag$Q_PREFIX$tenths"
   }
@@ -140,7 +168,9 @@ internal object EiosAcceptLanguage {
       !subtag.equals(UNDETERMINED_TAG, ignoreCase = true)
 
   private fun areValidTrailingSubtags(parts: List<String>): Boolean {
-    if (parts.last().length <= 1) return false
+    if (parts.last().length <= 1) {
+      return false
+    }
     return parts.drop(1).all { subtag ->
       subtag.length in 1..MAX_SUBTAG_LENGTH && subtag.all(::isAsciiAlphanumeric)
     }

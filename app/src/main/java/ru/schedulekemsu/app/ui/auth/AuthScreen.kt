@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -104,7 +104,11 @@ private fun resolveLoginPresentation(
   }
   val sessionControlled = mode == LoginScreenMode.LOGOUT_PENDING ||
     mode == LoginScreenMode.STORAGE_UNAVAILABLE
-  val effectiveBusy = if (sessionControlled) sessionBusy else state.busy
+  val effectiveBusy = if (sessionControlled) {
+    sessionBusy
+  } else {
+    state.busy
+  }
   val activeMessage = if (sessionControlled) {
     sessionMessage
   } else {
@@ -221,288 +225,421 @@ internal fun LoginScreen(
 }
 
 @Composable
-private fun LoginForm(login: String, enabled: Boolean, setLogin: (String) -> Unit, submit: (String) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    var password by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-    val focus = LocalFocusManager.current
-    val canSubmit = enabled && login.isNotBlank() && password.isNotEmpty()
-    val loginAction = {
-        if (canSubmit) {
-            focus.clearFocus()
-            val submitted = password
-            password = ""
-            passwordVisible = false
-            submit(submitted)
+private fun LoginForm(
+  login: String,
+  enabled: Boolean,
+  setLogin: (String) -> Unit,
+  submit: (String) -> Unit
+) {
+  val colors = MaterialTheme.colorScheme
+  var password by remember { mutableStateOf("") }
+  var passwordVisible by remember { mutableStateOf(false) }
+  val focus = LocalFocusManager.current
+  val canSubmit = enabled && login.isNotBlank() && password.isNotEmpty()
+  val loginAction = {
+    if (canSubmit) {
+      focus.clearFocus()
+      val submitted = password
+      password = ""
+      passwordVisible = false
+      submit(submitted)
+    }
+  }
+  Column {
+    AuthField(
+      label = "Логин",
+      placeholder = "Введите логин",
+      value = login,
+      onValueChange = setLogin,
+      enabled = enabled,
+      keyboardOptions = KeyboardOptions(
+        autoCorrectEnabled = false,
+        imeAction = ImeAction.Next
+      ),
+      icon = KemsuIcon.PROFILE
+    )
+    Spacer(Modifier.height(KemsuDimensions.AuthFieldGap))
+    AuthField(
+      label = "Пароль",
+      placeholder = "Введите пароль",
+      value = password,
+      onValueChange = {
+        password =
+          it
+      },
+      enabled = enabled,
+      visualTransformation = if (passwordVisible) {
+        VisualTransformation.None
+      } else {
+        PasswordVisualTransformation()
+      },
+      keyboardOptions = KeyboardOptions(
+        keyboardType = KeyboardType.Password,
+        imeAction = ImeAction.Done
+      ),
+      keyboardActions = KeyboardActions(onDone = { loginAction() }),
+      icon = KemsuIcon.LOCK,
+      action = {
+        val description = if (passwordVisible) {
+          "Скрыть пароль"
+        } else {
+          "Показать пароль"
         }
-    }
-    Column {
-        AuthField(
-            label = "Логин", placeholder = "Введите логин", value = login, onValueChange = setLogin, enabled = enabled,
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
-            icon = KemsuIcon.Profile
-        )
-        Spacer(Modifier.height(KemsuDimensions.AuthFieldGap))
-        AuthField(
-            label = "Пароль", placeholder = "Введите пароль", value = password, onValueChange = { password = it },
-            enabled = enabled,
-            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { loginAction() }),
-            icon = KemsuIcon.Lock,
-            action = {
-                val description = if (passwordVisible) "Скрыть пароль" else "Показать пароль"
-                IconButton(
-                    onClick = { passwordVisible = !passwordVisible },
-                    modifier = Modifier.size(
-                        width = KemsuDimensions.TouchTarget,
-                        height = KemsuDimensions.AuthFieldHeight
-                    ).semantics { contentDescription = description },
-                    enabled = enabled
-                ) {
-                    KemsuLineIcon(
-                        if (passwordVisible) KemsuIcon.EyeOff else KemsuIcon.Eye,
-                        Modifier.padding(
-                            start = KemsuDimensions.TouchTarget - KemsuDimensions.Icon - KemsuDimensions.FieldInset * 2
-                        ),
-                        tint = if (enabled) colors.onSurfaceVariant
-                            else colors.onSurfaceVariant.copy(alpha = LocalKemsuColors.current.disabledIconAlpha)
-                    )
-                }
+        IconButton(
+          onClick = { passwordVisible = !passwordVisible },
+          modifier = Modifier.size(
+            width = KemsuDimensions.TouchTarget,
+            height = KemsuDimensions.AuthFieldHeight
+          ).semantics { contentDescription = description },
+          enabled = enabled
+        ) {
+          KemsuLineIcon(
+            if (passwordVisible) {
+              KemsuIcon.EYE_OFF
+            } else {
+              KemsuIcon.EYE
+            },
+            Modifier.padding(
+              start =
+                KemsuDimensions.TouchTarget - KemsuDimensions.Icon -
+                  KemsuDimensions.FieldInset * 2
+            ),
+            tint = if (enabled) {
+              colors.onSurfaceVariant
+            } else {
+              colors.onSurfaceVariant.copy(alpha = LocalKemsuColors.current.disabledIconAlpha)
             }
-        )
-        Spacer(Modifier.height(KemsuDimensions.AuthActionGap))
-        KemsuButton("Войти", loginAction, Modifier.fillMaxWidth(), enabled = canSubmit, loading = !enabled)
-    }
+          )
+        }
+      }
+    )
+    Spacer(Modifier.height(KemsuDimensions.AuthActionGap))
+    KemsuButton(
+      "Войти",
+      loginAction,
+      Modifier.fillMaxWidth(),
+      enabled = canSubmit,
+      loading = !enabled
+    )
+  }
 }
 
 @Composable
 private fun AuthField(
-    label: String,
-    placeholder: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    enabled: Boolean,
-    keyboardOptions: KeyboardOptions,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
-    hasError: Boolean = false,
-    icon: KemsuIcon? = null,
-    action: (@Composable () -> Unit)? = null,
-    showLabel: Boolean = true
+  label: String,
+  placeholder: String,
+  value: String,
+  onValueChange: (String) -> Unit,
+  enabled: Boolean,
+  keyboardOptions: KeyboardOptions,
+  keyboardActions: KeyboardActions = KeyboardActions.Default,
+  visualTransformation: VisualTransformation = VisualTransformation.None,
+  hasError: Boolean = false,
+  icon: KemsuIcon? = null,
+  action: (@Composable () -> Unit)? = null,
+  showLabel: Boolean = true
 ) {
-    KemsuTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
-        enabled = enabled,
-        label = if (!showLabel) null else {
-            {
-                Text(
-                    label, Modifier.clearAndSetSemantics {},
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
+  KemsuTextField(
+    value = value,
+    onValueChange = onValueChange,
+    modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+    enabled = enabled,
+    label = if (!showLabel) {
+      null
+    } else {
+      {
+        Text(
+          label,
+          Modifier.clearAndSetSemantics {},
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          style = MaterialTheme.typography.bodySmall
+        )
+      }
+    },
+    placeholder = {
+      Text(
+        placeholder,
+        Modifier.clearAndSetSemantics {
         },
-        placeholder = { Text(placeholder, Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.bodyMedium) },
-        leadingIcon = if (icon == null) null else { { KemsuLineIcon(icon) } },
-        trailingIcon = action,
-        isError = hasError,
-        visualTransformation = visualTransformation,
-        keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
-        singleLine = true,
-        minHeight = KemsuDimensions.AuthFieldHeight
-    )
+        style = MaterialTheme.typography.bodyMedium
+      )
+    },
+    leadingIcon = if (icon == null) {
+      null
+    } else {
+      { KemsuLineIcon(icon) }
+    },
+    trailingIcon = action,
+    isError = hasError,
+    visualTransformation = visualTransformation,
+    keyboardOptions = keyboardOptions,
+    keyboardActions = keyboardActions,
+    singleLine = true,
+    minHeight = KemsuDimensions.AuthFieldHeight
+  )
 }
 
 @Composable
 private fun AuthNotice(message: String) {
-    val colors = MaterialTheme.colorScheme
-    KemsuCard(
-        Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-        containerColor = colors.errorContainer
-    ) {
-        Text(message, color = colors.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
-    }
+  val colors = MaterialTheme.colorScheme
+  KemsuCard(
+    Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    containerColor = colors.errorContainer
+  ) {
+    Text(message, color = colors.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
+  }
 }
 
 @Composable
 internal fun LoginPasswordDialog(state: AuthUiState, submit: (String) -> Unit, close: () -> Unit) {
-    var password by remember { mutableStateOf("") }
-    val focus = LocalFocusManager.current
-    val canSubmit = !state.busy && password.isNotEmpty()
-    val submitPassword = {
-        if (canSubmit) {
-            focus.clearFocus()
-            val entered = password
-            password = ""
-            submit(entered)
-        }
+  var password by remember { mutableStateOf("") }
+  val focus = LocalFocusManager.current
+  val canSubmit = !state.busy && password.isNotEmpty()
+  val submitPassword = {
+    if (canSubmit) {
+      focus.clearFocus()
+      val entered = password
+      password = ""
+      submit(entered)
     }
-    val error = if (!state.busy) state.message ?: state.authorizationNotice else null
-    RecoveryDialog(
-        title = "Введите актуальный пароль ЭИОС",
-        onDismissRequest = close
-    ) {
-        AuthField(
-            label = "Пароль", placeholder = "Введите пароль", value = password, onValueChange = { password = it },
-            enabled = !state.busy, visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { submitPassword() }), hasError = error != null,
-            icon = KemsuIcon.Lock
-        )
-        if (error != null || state.busy) Spacer(Modifier.height(KemsuDimensions.RowGap))
-        error?.let { AuthNotice(it) }
-        if (state.busy) KemsuLoadingSkeleton()
-        Spacer(Modifier.height(KemsuDimensions.AuthActionGap))
-        KemsuButton("Войти", submitPassword, Modifier.fillMaxWidth(), enabled = canSubmit, loading = state.busy)
-        Spacer(Modifier.height(KemsuDimensions.AuthButtonGap))
-        KemsuButton("Позже", close, Modifier.fillMaxWidth(), enabled = !state.busy, secondary = true)
+  }
+  val error = if (!state.busy) {
+    state.message ?: state.authorizationNotice
+  } else {
+    null
+  }
+  RecoveryDialog(
+    title = "Введите актуальный пароль ЭИОС",
+    onDismissRequest = close
+  ) {
+    AuthField(
+      label = "Пароль",
+      placeholder = "Введите пароль",
+      value = password,
+      onValueChange = {
+        password =
+          it
+      },
+      enabled = !state.busy,
+      visualTransformation = PasswordVisualTransformation(),
+      keyboardOptions = KeyboardOptions(
+        keyboardType = KeyboardType.Password,
+        imeAction = ImeAction.Done
+      ),
+      keyboardActions = KeyboardActions(onDone = { submitPassword() }),
+      hasError =
+        error != null,
+      icon = KemsuIcon.LOCK
+    )
+    if (error != null || state.busy) {
+      Spacer(Modifier.height(KemsuDimensions.RowGap))
     }
+    error?.let { AuthNotice(it) }
+    if (state.busy) {
+      KemsuLoadingSkeleton()
+    }
+    Spacer(Modifier.height(KemsuDimensions.AuthActionGap))
+    KemsuButton(
+      "Войти",
+      submitPassword,
+      Modifier.fillMaxWidth(),
+      enabled = canSubmit,
+      loading = state.busy
+    )
+    Spacer(Modifier.height(KemsuDimensions.AuthButtonGap))
+    KemsuButton(
+      "Позже",
+      close,
+      Modifier.fillMaxWidth(),
+      enabled = !state.busy,
+      secondary = true
+    )
+  }
 }
 
 @Composable
 private fun RecoveryDialog(
-    title: String,
-    onDismissRequest: () -> Unit,
-    closeEnabled: Boolean? = null,
-    content: @Composable () -> Unit
+  title: String,
+  onDismissRequest: () -> Unit,
+  closeEnabled: Boolean? = null,
+  content: @Composable () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false)
+  Dialog(
+    onDismissRequest = onDismissRequest,
+    properties = DialogProperties(
+      securePolicy = SecureFlagPolicy.SecureOn,
+      usePlatformDefaultWidth = false
+    )
+  ) {
+    Surface(
+      modifier = Modifier.imePadding().windowInsetsPadding(WindowInsets.safeDrawing)
+        .padding(
+          horizontal = KemsuDimensions.ScreenInset,
+          vertical = KemsuDimensions.SectionGap
+        )
+        .widthIn(max = KemsuDimensions.RecoveryWidth).fillMaxWidth(),
+      shape = KemsuShape.Dialog,
+      color = MaterialTheme.colorScheme.surface
     ) {
-        Surface(
-            modifier = Modifier.imePadding().windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = KemsuDimensions.ScreenInset, vertical = KemsuDimensions.SectionGap)
-                .widthIn(max = KemsuDimensions.RecoveryWidth).fillMaxWidth(),
-            shape = KemsuShape.Dialog,
-            color = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                Modifier.verticalScroll(rememberScrollState())
-                    .padding(horizontal = KemsuDimensions.FormInset, vertical = KemsuDimensions.ScreenInset)
+      Column(
+        Modifier.verticalScroll(rememberScrollState())
+          .padding(
+            horizontal = KemsuDimensions.FormInset,
+            vertical = KemsuDimensions.ScreenInset
+          )
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            title,
+            Modifier.weight(1f).semantics { heading() },
+            style = MaterialTheme.typography.headlineSmall
+          )
+          if (closeEnabled != null) {
+            IconButton(
+              onClick = onDismissRequest,
+              modifier = Modifier.semantics { contentDescription = "Закрыть" },
+              enabled = closeEnabled
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        title, Modifier.weight(1f).semantics { heading() },
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                    if (closeEnabled != null) {
-                        IconButton(
-                            onClick = onDismissRequest,
-                            modifier = Modifier.semantics { contentDescription = "Закрыть" },
-                            enabled = closeEnabled
-                        ) {
-                            KemsuLineIcon(KemsuIcon.Close)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(KemsuDimensions.SectionGap))
-                content()
+              KemsuLineIcon(KemsuIcon.CLOSE)
             }
+          }
         }
+        Spacer(Modifier.height(KemsuDimensions.SectionGap))
+        content()
+      }
     }
+  }
 }
 
 @Composable
 internal fun LoginCodeForm(
-    state: AuthUiState,
-    submit: (String) -> Unit,
-    resend: () -> Unit,
-    cancel: () -> Unit,
-    dialog: Boolean = false
+  state: AuthUiState,
+  submit: (String) -> Unit,
+  resend: () -> Unit,
+  cancel: () -> Unit,
+  dialog: Boolean = false
 ) {
-    var code by remember { mutableStateOf("") }
-    val focus = LocalFocusManager.current
-    val enabled = !state.busy
-    val canSubmit = enabled && !state.codeExpired && code.isNotBlank()
-    val confirm = {
-        if (canSubmit) {
-            focus.clearFocus()
-            val submitted = code
-            code = ""
-            submit(submitted)
-        }
+  var code by remember { mutableStateOf("") }
+  val focus = LocalFocusManager.current
+  val enabled = !state.busy
+  val canSubmit = enabled && !state.codeExpired && code.isNotBlank()
+  val confirm = {
+    if (canSubmit) {
+      focus.clearFocus()
+      val submitted = code
+      code = ""
+      submit(submitted)
     }
-    val requestNewCode = {
-        code = ""
-        resend()
+  }
+  val requestNewCode = {
+    code = ""
+    resend()
+  }
+  val error = if (!state.busy) {
+    state.codeError ?: state.authorizationNotice
+  } else {
+    null
+  }
+  val authorization = state.authorization
+  val deadline = authorization.resendAvailableAt
+  var seconds by remember(deadline) { mutableLongStateOf(authorization.resendSecondsRemaining) }
+  LaunchedEffect(deadline) {
+    while (seconds > 0) {
+      delay(250)
+      seconds = authorization.resendSecondsRemaining
     }
-    val error = if (!state.busy) state.codeError ?: state.authorizationNotice else null
-    val authorization = state.authorization
-    val deadline = authorization.resendAvailableAt
-    var seconds by remember(deadline) { mutableLongStateOf(authorization.resendSecondsRemaining) }
-    LaunchedEffect(deadline) {
-        while (seconds > 0) {
-            delay(250)
-            seconds = authorization.resendSecondsRemaining
-        }
+  }
+  val time = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+  val fields: @Composable () -> Unit = {
+    if (!dialog && !state.codeExpired) {
+      Text(
+        "Код отправлен на почту ЭИОС",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall
+      )
+      Spacer(Modifier.height(KemsuDimensions.AuthHintGap))
     }
-    val time = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
-    val fields: @Composable () -> Unit = {
-        if (!dialog && !state.codeExpired) {
-            Text(
-                "Код отправлен на почту ЭИОС",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
-            )
-            Spacer(Modifier.height(KemsuDimensions.AuthHintGap))
+    AuthField(
+      label = "Код подтверждения",
+      placeholder = if (dialog) {
+        "Введите код из письма"
+      } else {
+        "Введите код"
+      },
+      value = code,
+      onValueChange = { code = it },
+      enabled = enabled && !state.codeExpired,
+      visualTransformation = PasswordVisualTransformation(),
+      keyboardOptions = KeyboardOptions(
+        keyboardType = KeyboardType.Password,
+        imeAction = ImeAction.Done
+      ),
+      keyboardActions = KeyboardActions(onDone = {
+        confirm()
+      }),
+      hasError = error != null,
+      showLabel = !dialog,
+      icon = KemsuIcon.MAIL
+    )
+    if (error != null) {
+      Spacer(Modifier.height(KemsuDimensions.RowGap))
+      AuthNotice(error)
+    }
+    Spacer(Modifier.height(KemsuDimensions.AuthActionGap))
+    KemsuButton("Подтвердить", confirm, Modifier.fillMaxWidth(), enabled = canSubmit)
+  }
+  if (dialog) {
+    RecoveryDialog("Подтвердите вход", onDismissRequest = cancel, closeEnabled = enabled) {
+      fields()
+      Spacer(Modifier.height(KemsuDimensions.AuthButtonGap))
+      if (seconds > 0) {
+        Row(
+          Modifier.fillMaxWidth().heightIn(min = KemsuDimensions.TouchTarget),
+          horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          KemsuLineIcon(
+            KemsuIcon.CLOCK,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          Text(
+            "Отправить код заново через $time",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium
+          )
         }
-        AuthField(
-            label = "Код подтверждения", placeholder = if (dialog) "Введите код из письма" else "Введите код",
-            value = code, onValueChange = { code = it },
-            enabled = enabled && !state.codeExpired, visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { confirm() }), hasError = error != null, showLabel = !dialog,
-            icon = KemsuIcon.Mail
+      } else {
+        KemsuButton(
+          "Запросить снова",
+          requestNewCode,
+          Modifier.fillMaxWidth(),
+          enabled,
+          secondary = true
         )
-        if (error != null) {
-            Spacer(Modifier.height(KemsuDimensions.RowGap))
-            AuthNotice(error)
-        }
-        Spacer(Modifier.height(KemsuDimensions.AuthActionGap))
-        KemsuButton("Подтвердить", confirm, Modifier.fillMaxWidth(), enabled = canSubmit)
+      }
+      state.message?.takeIf { it != error && !state.busy }?.let { AuthNotice(it) }
+      if (state.busy) {
+        KemsuLoadingSkeleton()
+      }
     }
-    if (dialog) {
-        RecoveryDialog("Подтвердите вход", onDismissRequest = cancel, closeEnabled = enabled) {
-            fields()
-            Spacer(Modifier.height(KemsuDimensions.AuthButtonGap))
-            if (seconds > 0) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = KemsuDimensions.TouchTarget),
-                    horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.RowGap),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    KemsuLineIcon(KemsuIcon.Clock, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        "Отправить код заново через $time",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-            } else {
-                KemsuButton("Запросить снова", requestNewCode, Modifier.fillMaxWidth(), enabled, secondary = true)
-            }
-            state.message?.takeIf { it != error && !state.busy }?.let { AuthNotice(it) }
-            if (state.busy) KemsuLoadingSkeleton()
-        }
-    } else {
-        Column(Modifier.fillMaxWidth()) {
-            fields()
-            Spacer(Modifier.height(KemsuDimensions.AuthButtonGap))
-            KemsuButton(
-                title = if (seconds > 0) "Запросить новый код через $time" else "Запросить новый код",
-                onClick = requestNewCode,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = enabled && seconds == 0L,
-                secondary = true,
-                emphasizeDisabled = seconds > 0
-            )
-            Spacer(Modifier.height(KemsuDimensions.AuthButtonGap))
-            KemsuButton("Назад", cancel, Modifier.fillMaxWidth(), enabled, secondary = true)
-        }
+  } else {
+    Column(Modifier.fillMaxWidth()) {
+      fields()
+      Spacer(Modifier.height(KemsuDimensions.AuthButtonGap))
+      KemsuButton(
+        title = if (seconds > 0) {
+          "Запросить новый код через $time"
+        } else {
+          "Запросить новый код"
+        },
+        onClick = requestNewCode,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled && seconds == 0L,
+        secondary = true,
+        emphasizeDisabled = seconds > 0
+      )
+      Spacer(Modifier.height(KemsuDimensions.AuthButtonGap))
+      KemsuButton("Назад", cancel, Modifier.fillMaxWidth(), enabled, secondary = true)
     }
+  }
 }

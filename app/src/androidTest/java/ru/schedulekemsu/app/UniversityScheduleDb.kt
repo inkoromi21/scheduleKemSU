@@ -11,8 +11,6 @@ import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.util.Locale
 
-internal const val UNIVERSITY_SCHEDULE_DB = "university-schedules.db"
-
 // Android's default corruption handler deletes the database, including offline history.
 private val preserveCorruptDatabase = DatabaseErrorHandler {
     Log.e("KemsuStorage", "university_database_corrupt")

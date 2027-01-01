@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import ru.schedulekemsu.app.domain.model.AccountType
 
 internal data class ProfileCache(
   val profile: UserProfile?,

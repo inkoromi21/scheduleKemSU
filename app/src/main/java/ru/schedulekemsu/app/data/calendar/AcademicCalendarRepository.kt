@@ -16,11 +16,11 @@ import ru.schedulekemsu.app.ScheduleKind
 import ru.schedulekemsu.app.SystemNetworkClock
 import ru.schedulekemsu.app.Week
 import ru.schedulekemsu.app.academicPeriod
-import ru.schedulekemsu.app.academicWeekForDay
 import ru.schedulekemsu.app.confirmedWeekForPanel
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
+import ru.schedulekemsu.app.domain.calendar.academicWeekForDay
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf

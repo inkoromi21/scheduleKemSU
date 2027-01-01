@@ -22,13 +22,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.AuthStorageUnavailable
 import ru.schedulekemsu.app.DeadlineDispatcher
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
-import ru.schedulekemsu.app.EiosAuthPhase
-import ru.schedulekemsu.app.EiosAuthProblem
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.NetworkCoordinator
@@ -38,6 +35,9 @@ import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.domain.model.AccountType
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
+import ru.schedulekemsu.app.domain.model.EiosAuthProblem
 import ru.schedulekemsu.app.presentation.schedule.own.OwnScheduleViewModel
 import ru.schedulekemsu.app.presentation.session.AppSessionViewModel
 import ru.schedulekemsu.app.reply
@@ -48,14 +48,14 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     val saved = CopyOnWriteArrayList<Session>()
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(200, STUDENT_TOKENS)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, STUDENT_TOKENS)
         EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
         else -> error("Unexpected route: ${request.url.encodedPath}")
       }
     }
     val authRepository = AuthRepository(EiosSessionManager(api) { saved += it })
     val scope = testScope()
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       viewModel.setLogin("  student-1  ")
       viewModel.login("super-secret-password")
@@ -84,13 +84,13 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
   fun loginFailureReportsAuthErrorAndClearsLoadingState() = runBlocking {
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(401, """{"message":"invalid credentials"}""")
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(401, """{"message":"invalid credentials"}""")
         else -> error("Unexpected route: ${request.url.encodedPath}")
       }
     }
     val authRepository = AuthRepository(EiosSessionManager(api) {})
     val scope = testScope()
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       viewModel.setLogin("student-1")
       viewModel.login("wrong-pass")
@@ -113,7 +113,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     val confirmCalls = AtomicInteger()
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> {
+        EiosApi.MOBILE_LOGIN_PATH -> {
           loginCalls.incrementAndGet()
           request.reply(200, CODE_REQUIRED)
         }
@@ -134,7 +134,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     val manager = EiosSessionManager(api = api, clock = timeSource) {}
     val authRepository = AuthRepository(manager)
     val scope = testScope()
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       viewModel.setLogin("student-2fa")
       viewModel.login("secret-pass")
@@ -189,7 +189,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
   fun confirmStorageFailureClearsPendingLoginAndSurfacesStorageError() = runBlocking {
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, CODE_REQUIRED)
         "/api/auth-by-code" -> request.reply(200, STUDENT_TOKENS)
         EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
         else -> error("Unexpected route: ${request.url.encodedPath}")
@@ -200,7 +200,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     }
     val authRepository = AuthRepository(manager)
     val scope = testScope()
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       viewModel.setLogin("student-2fa")
       viewModel.login("secret-pass")
@@ -224,7 +224,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     val loginCalls = AtomicInteger()
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> {
+        EiosApi.MOBILE_LOGIN_PATH -> {
           if (loginCalls.incrementAndGet() == 1) {
             request.reply(200, CODE_REQUIRED)
           } else {
@@ -241,7 +241,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     }
     val authRepository = AuthRepository(EiosSessionManager(api) {})
     val scope = testScope()
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       // Case 1: cancel after 2FA step opens.
       viewModel.setLogin("student-cancel")
@@ -280,7 +280,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     runBlocking {
       val api = testApi { request ->
         when (request.url.encodedPath) {
-          EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+          EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, CODE_REQUIRED)
           "/api/auth-by-code" -> request.reply(200, REFRESHED_TOKENS)
           EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
           else -> error("Unexpected route: ${request.url.encodedPath}")
@@ -296,7 +296,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
         passwordRejected = true,
       )
       val scope = testScope()
-      val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+      val viewModel = AuthViewModel(authRepository, scope)
       try {
         viewModel.awaitState { state ->
           state.hasSession && state.authorization.phase == EiosAuthPhase.PASSWORD_REQUIRED
@@ -315,7 +315,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
         // Re-open dialog and replace password -> transitions to 2FA recovery dialog -> READY.
         viewModel.startRecovery()
         viewModel.awaitState { state -> state.passwordDialogVisible }
-        viewModel.submitNewPassword("new-password")
+        viewModel.submitRecoveryPassword("new-password")
 
         val codeDialog = viewModel.awaitState { state ->
           !state.busy && state.recoveryDialogVisible
@@ -354,7 +354,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       when (request.url.encodedPath) {
         "/api/refresh-token" -> request.reply(403, "{}")
 
-        EiosApi.loginPath -> {
+        EiosApi.MOBILE_LOGIN_PATH -> {
           when (loginAttempt.incrementAndGet()) {
             1 -> request.reply(503, """{"message":"unavailable"}""")
 
@@ -381,17 +381,17 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       teacherName = null,
       accountType = AccountType.STUDENT,
     )
-    runCatching { authRepository.restoreSession() }
+    runCatching { authRepository.ensureSessionReady() }
     assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, authRepository.authorization.value.phase)
 
     val scope = testScope()
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       // First explicit submission fails transiently.
       val noticeDeferred = async { viewModel.recoveryNotices.first() }
       viewModel.startRecovery()
       viewModel.awaitState { it.passwordDialogVisible }
-      viewModel.submitNewPassword("retry")
+      viewModel.submitRecoveryPassword("retry")
       val notice = withTimeout(5_000L) { noticeDeferred.await() }
       val afterError = viewModel.awaitState { state -> !state.busy && state.message != null }
       assertEquals(notice, afterError.message)
@@ -402,14 +402,14 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       clock.advanceBy(2.minutes)
 
       // An explicitly entered credential is rejected.
-      viewModel.submitNewPassword("incorrect")
+      viewModel.submitRecoveryPassword("incorrect")
       val passwordDialog = viewModel.awaitState { state ->
         !state.busy && state.passwordDialogVisible
       }
       assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, passwordDialog.authorization.phase)
 
       // 3rd attempt: user enters valid new password -> recovers without 2FA.
-      viewModel.submitNewPassword("fresh-password")
+      viewModel.submitRecoveryPassword("fresh-password")
       val ready = viewModel.awaitState { state ->
         !state.busy && state.authorization.phase == EiosAuthPhase.READY
       }
@@ -426,7 +426,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     val api = testApi { request ->
       when (request.url.encodedPath) {
         "/api/refresh-token" -> request.reply(403, "{}")
-        EiosApi.loginPath -> request.reply(200, REFRESHED_TOKENS)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, REFRESHED_TOKENS)
         EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
         else -> error("Unexpected route: ${request.url.encodedPath}")
       }
@@ -439,15 +439,15 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       teacherName = null,
       accountType = AccountType.STUDENT,
     )
-    runCatching { authRepository.restoreSession() }
+    runCatching { authRepository.ensureSessionReady() }
     assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, authRepository.authorization.value.phase)
 
     val scope = testScope()
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       viewModel.startRecovery()
       viewModel.awaitState { it.passwordDialogVisible }
-      viewModel.submitNewPassword("retry")
+      viewModel.submitRecoveryPassword("retry")
       val ready = viewModel.awaitState { state ->
         !state.busy && state.authorization.phase == EiosAuthPhase.READY
       }
@@ -467,7 +467,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     val loginCalls = AtomicInteger()
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> {
+        EiosApi.MOBILE_LOGIN_PATH -> {
           loginCalls.incrementAndGet()
           loginStarted.complete(Unit)
           releaseLogin.await()
@@ -481,7 +481,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     }
     val authRepository = AuthRepository(EiosSessionManager(api) {})
     val scope = testScope()
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       viewModel.setLogin("student-dup")
       viewModel.login("secret-pass")
@@ -508,7 +508,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       val releaseLogin = CompletableDeferred<Unit>()
       val api = testApi { request ->
         when (request.url.encodedPath) {
-          EiosApi.loginPath -> {
+          EiosApi.MOBILE_LOGIN_PATH -> {
             loginStarted.complete(Unit)
             releaseLogin.await()
             request.reply(200, STUDENT_TOKENS)
@@ -565,7 +565,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     val release = CompletableDeferred<Unit>()
     val calls = AtomicInteger()
     val api = testApi { request ->
-      check(request.url.encodedPath == EiosApi.loginPath)
+      check(request.url.encodedPath == EiosApi.MOBILE_LOGIN_PATH)
       if (calls.incrementAndGet() == 1) {
         first.complete(Unit)
         release.await()
@@ -586,11 +586,11 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     )
     repository.session = rejected()
     val scope = testScope()
-    val model = AuthViewModel(repository, StaticNetworkStatusProvider(), scope)
+    val model = AuthViewModel(repository, scope)
     try {
       val original = checkNotNull(repository.currentAccount())
       model.startRecovery()
-      model.submitNewPassword("first")
+      model.submitRecoveryPassword("first")
       withTimeout(5_000L) { first.await() }
       model.closePasswordDialog()
       assertTrue(model.uiState.value.passwordDialogVisible)
@@ -601,8 +601,8 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       assertFalse(reset.passwordDialogVisible)
       assertNull(reset.message)
       model.startRecovery()
-      model.submitNewPassword("second")
-      model.submitNewPassword("duplicate")
+      model.submitRecoveryPassword("second")
+      model.submitRecoveryPassword("duplicate")
       withTimeout(5_000L) { second.await() }
       assertTrue(model.uiState.value.busy)
       assertNull(model.uiState.value.message)
@@ -623,7 +623,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     val releaseReplace = CompletableDeferred<Unit>()
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> {
+        EiosApi.MOBILE_LOGIN_PATH -> {
           replaceStarted.complete(Unit)
           releaseReplace.await()
           request.reply(401, """{"message":"stale failure"}""")
@@ -642,7 +642,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       passwordRejected = true,
     )
     val scope = testScope()
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       viewModel.awaitState { state ->
         state.account?.login == "account-a" &&
@@ -650,7 +650,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       }
       viewModel.startRecovery()
       viewModel.awaitState { state -> state.passwordDialogVisible }
-      viewModel.submitNewPassword("new-pass-for-a")
+      viewModel.submitRecoveryPassword("new-pass-for-a")
       withTimeout(5_000L) { replaceStarted.await() }
       assertTrue(viewModel.uiState.value.busy)
 
@@ -686,7 +686,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     val confirmCalls = AtomicInteger()
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, CODE_REQUIRED)
 
         "/api/auth-by-code" -> {
           confirmCalls.incrementAndGet()
@@ -702,7 +702,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     }
     val authRepository = AuthRepository(EiosSessionManager(api) {})
     val scope = testScope()
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       viewModel.setLogin("student-2fa-lost")
       viewModel.login("secret-pass")
@@ -740,7 +740,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       calls.incrementAndGet()
       when (request.url.encodedPath) {
         "/api/refresh-token" -> request.reply(403, "{}")
-        EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, CODE_REQUIRED)
         else -> error("Unexpected route: ${request.url.encodedPath}")
       }
     }
@@ -752,13 +752,13 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
       teacherName = null,
       accountType = AccountType.STUDENT,
     )
-    runCatching { authRepository.restoreSession() }
+    runCatching { authRepository.ensureSessionReady() }
     val scope = testScope()
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       viewModel.startRecovery()
       viewModel.awaitState { it.passwordDialogVisible }
-      viewModel.submitNewPassword("retry")
+      viewModel.submitRecoveryPassword("retry")
       viewModel.awaitState { !it.busy && it.recoveryDialogVisible }
       val callsAfterChallenge = calls.get()
 
@@ -787,7 +787,7 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     runBlocking {
       val api = testApi { request ->
         when (request.url.encodedPath) {
-          EiosApi.loginPath -> request.reply(200, STUDENT_TOKENS)
+          EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, STUDENT_TOKENS)
           EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
           else -> request.reply(503, """{"message":"offline-mock"}""")
         }
@@ -839,14 +839,14 @@ internal class AuthViewModelTest : EiosApiTestSupport() {
     val scope = CoroutineScope(SupervisorJob() + timer)
     val loginEntered = CompletableDeferred<Unit>()
     val api = testApi { request ->
-      if (request.url.encodedPath == EiosApi.loginPath) {
+      if (request.url.encodedPath == EiosApi.MOBILE_LOGIN_PATH) {
         loginEntered.complete(Unit)
         awaitCancellation()
       }
       request.reply(200, "{}")
     }
     val authRepository = AuthRepository(EiosSessionManager(api) {})
-    val viewModel = AuthViewModel(authRepository, StaticNetworkStatusProvider(), scope)
+    val viewModel = AuthViewModel(authRepository, scope)
     try {
       viewModel.setLogin("student-timeout")
       viewModel.login("secret-pass")

@@ -4,7 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheFreshness
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.Choice
@@ -30,6 +29,7 @@ import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.findTeacher
 
 /** Coordinates personal targets and progress. The shared store owns all snapshots and keys. */

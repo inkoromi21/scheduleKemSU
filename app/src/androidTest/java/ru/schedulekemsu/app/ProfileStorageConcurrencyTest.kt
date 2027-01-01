@@ -30,6 +30,7 @@ import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
 import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.study.StudyRepository
+import ru.schedulekemsu.app.domain.model.AccountType
 
 @RunWith(AndroidJUnit4::class)
 internal class ProfileStorageConcurrencyTest : EiosApiTestSupport() {

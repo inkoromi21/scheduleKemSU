@@ -20,8 +20,6 @@ import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.CatalogEntry
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosAuthFailure
-import ru.schedulekemsu.app.EiosAuthProblem
-import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.EiosConnectionSecurityFailure
 import ru.schedulekemsu.app.EiosError
 import ru.schedulekemsu.app.EiosInvalidResponse
@@ -44,6 +42,8 @@ import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.EiosAuthProblem
+import ru.schedulekemsu.app.domain.model.EiosAuthState
 import ru.schedulekemsu.app.number
 import ru.schedulekemsu.app.objects
 import ru.schedulekemsu.app.participantMatches
@@ -166,16 +166,32 @@ internal class DirectoryRepository(
       val requestCacheEpoch = cacheEpoch
       val requestStorageContext = local?.accountContext
       val requestAccount = authorizedClient.currentAccount()
-      val query = if (faculty == null) emptyMap() else mapOf("facultyId" to faculty)
-      val method = if (browser && catalog == Catalog.TEACHERS) "teacherList2" else catalog.method
+      val query = if (faculty == null) {
+        emptyMap()
+      } else {
+        mapOf("facultyId" to faculty)
+      }
+      val method = if (browser && catalog == Catalog.TEACHERS) {
+        "teacherList2"
+      } else {
+        catalog.method
+      }
       val items = requestGate.read(method, query).objects(catalog.list)
       if (browser) {
         diagnosticLog("CATALOG $method count=${items.size}")
       }
       val entries = items.map { item ->
         val label = item.requiredText(catalog.label)
-        val building = if (catalog == Catalog.ROOMS) item.text("auditoryBuild") else null
-        val name = if (building.isNullOrBlank()) label else "$label · $building"
+        val building = if (catalog == Catalog.ROOMS) {
+          item.text("auditoryBuild")
+        } else {
+          null
+        }
+        val name = if (building.isNullOrBlank()) {
+          label
+        } else {
+          "$label · $building"
+        }
         CatalogEntry(
           Choice(item.number(catalog.id), name, catalog.kind),
           item.text("specName"),
@@ -204,7 +220,11 @@ internal class DirectoryRepository(
     online: () -> Boolean,
   ): Boolean {
     checkOwner(guard)
-    val savedAt = if (local == null) memoryUpdatedAt[catalog] else local.directoryUpdatedAt(catalog)
+    val savedAt = if (local == null) {
+      memoryUpdatedAt[catalog]
+    } else {
+      local.directoryUpdatedAt(catalog)
+    }
     val incomplete = catalog == Catalog.GROUPS && synchronized(directoryCache) {
       ensureOwnerLocked(guard)
       pendingGroups.isNotEmpty()
@@ -233,21 +253,19 @@ internal class DirectoryRepository(
     val completedAt = clock.epochMillis()
     if (local != null) {
       checkOwner(guard)
-      val captured = guard.storageContext
-      if (captured != null) {
-        local.withCapturedGeneration(captured) {
-          local.completeDirectory(
-            catalog,
-            entries.mapTo(mutableSetOf()) { entry -> entry.choice.id },
-            completedAt,
-          )
-        }
-      } else {
+      suspend fun complete() {
         local.completeDirectory(
           catalog,
           entries.mapTo(mutableSetOf()) { entry -> entry.choice.id },
           completedAt,
         )
+      }
+
+      val captured = guard.storageContext
+      if (captured != null) {
+        local.withCapturedGeneration(captured) { complete() }
+      } else {
+        complete()
       }
       if (catalog == Catalog.GROUPS) {
         synchronized(directoryCache) {
@@ -429,7 +447,11 @@ internal class DirectoryRepository(
   }
 
   private fun logDirectoryTimeout(catalog: Catalog, timeoutMillis: Long) {
-    val partial = if (catalog == Catalog.GROUPS) partialGroups().size else 0
+    val partial = if (catalog == Catalog.GROUPS) {
+      partialGroups().size
+    } else {
+      0
+    }
     diagnosticLog("CATALOG_TIMEOUT $catalog timeoutMs=$timeoutMillis partial=$partial")
   }
 

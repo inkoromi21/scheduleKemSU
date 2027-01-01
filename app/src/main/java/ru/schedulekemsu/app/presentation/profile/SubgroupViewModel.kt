@@ -18,11 +18,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
 
 internal data class SubgroupChoice(val id: Int, val name: String, val names: Map<Int, String?>) {
   val options = listOf<Int?>(null) + names.keys.sorted()
@@ -55,14 +55,22 @@ internal class SubgroupViewModel(
   init {
     viewModelScope.launch {
       authRepository.state.map { it.account }.distinctUntilChanged().collect { account ->
-        writes.update { if (it.owner == account) it else Writes(account) }
+        writes.update {
+          if (it.owner == account) {
+            it
+          } else {
+            Writes(account)
+          }
+        }
       }
     }
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)
   val uiState = writes.map { it.owner }.distinctUntilChanged().flatMapLatest { account ->
-    if (account?.role != AccountType.STUDENT) return@flatMapLatest flowOf(SubgroupUiState())
+    if (account?.role != AccountType.STUDENT) {
+      return@flatMapLatest flowOf(SubgroupUiState())
+    }
     val choices = ownScheduleRepository.personalGroups(account).map { tables ->
       tables.map { table ->
         SubgroupChoice(table.choice.id, table.choice.name, table.subgroupNamesById)
@@ -92,7 +100,9 @@ internal class SubgroupViewModel(
     }
     do {
       val status = writes.value
-      if (status.owner != account || groupId in status.groups) return
+      if (status.owner != account || groupId in status.groups) {
+        return
+      }
       val pending = status.copy(groups = status.groups + groupId, message = null)
     } while (!writes.compareAndSet(status, pending))
 

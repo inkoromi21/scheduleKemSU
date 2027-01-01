@@ -15,7 +15,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheUsage
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.EiosApi
@@ -31,6 +30,7 @@ import ru.schedulekemsu.app.data.directory.DirectoryRepository
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.data.settings.InMemoryAppearanceStore
 import ru.schedulekemsu.app.data.settings.SettingsStorage
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.domain.model.AppThemeMode
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
@@ -376,7 +376,11 @@ internal class AppContainerTest : EiosApiTestSupport() {
       subgroupId: Int?,
     ): Map<Int, Int> {
       val current = subgroups[login].orEmpty()
-      val updated = if (subgroupId == null) current - groupId else current + (groupId to subgroupId)
+      val updated = if (subgroupId == null) {
+        current - groupId
+      } else {
+        current + (groupId to subgroupId)
+      }
       subgroups[login] = updated
       return updated
     }

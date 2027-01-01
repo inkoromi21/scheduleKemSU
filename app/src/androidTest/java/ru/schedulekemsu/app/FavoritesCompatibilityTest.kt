@@ -32,6 +32,7 @@ import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
+import ru.schedulekemsu.app.domain.model.AccountType
 
 @RunWith(AndroidJUnit4::class)
 internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
@@ -222,7 +223,11 @@ internal class FavoritesCompatibilityTest : EiosApiTestSupport() {
     id = 42,
     name = "ПИ-251",
     kind = ScheduleKind.GROUP,
-    week = if (week % 2 == 1) Week.ODD else Week.EVEN,
+    week = if (week % 2 == 1) {
+      Week.ODD
+    } else {
+      Week.EVEN
+    },
     body = Json.decodeFromString<JsonObject>(GROUP_JSON),
     savedAt = "2027-07-05T10:00:00.000",
     personal = true,

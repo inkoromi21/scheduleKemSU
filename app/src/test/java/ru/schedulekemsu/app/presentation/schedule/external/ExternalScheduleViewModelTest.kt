@@ -20,7 +20,6 @@ import org.junit.Test
 import ru.schedulekemsu.app.AcademicPeriod
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
-import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.LocalAcademicCalendar
@@ -36,6 +35,7 @@ import ru.schedulekemsu.app.data.network.NetworkStatusProvider
 import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
@@ -263,7 +263,7 @@ internal class ExternalScheduleViewModelTest : EiosApiTestSupport() {
     val clock = FakeNetworkClock(FIXED_NOW_MILLIS)
     val api = testApi(coordinator = testCoordinator(clock)) { req ->
       when (req.url.encodedPath) {
-        EiosApi.loginPath -> req.reply(200, STUDENT_TOKENS)
+        EiosApi.MOBILE_LOGIN_PATH -> req.reply(200, STUDENT_TOKENS)
 
         EiosSessionManager.PROFILE -> req.reply(200, STUDENT_PROFILE)
 
@@ -313,7 +313,7 @@ internal class ExternalScheduleViewModelTest : EiosApiTestSupport() {
       first.retry()
       withTimeout(5_000L) { shell.recoveryRequests.first() }
       assertEquals(0, refreshCalls.get())
-      container.authRepository.replacePassword("updated-password")
+      container.authRepository.reauthenticateWithPassword("updated-password")
       assertEquals(account, container.authRepository.currentAccount())
       second.activate()
       first.awaitVisit { it.authorization.phase == EiosAuthPhase.READY }
@@ -413,11 +413,12 @@ internal class ExternalScheduleViewModelTest : EiosApiTestSupport() {
     val networkStatus = object : NetworkStatusProvider {
       val state = MutableStateFlow(ScheduleConnection(online = false))
       override val connections = state
+
       override fun current(): ScheduleConnection = state.value
     }
     val api = testApi(coordinator = testCoordinator(clock)) { req ->
       when (req.url.encodedPath) {
-        EiosApi.loginPath -> req.reply(200, STUDENT_TOKENS)
+        EiosApi.MOBILE_LOGIN_PATH -> req.reply(200, STUDENT_TOKENS)
 
         EiosSessionManager.PROFILE -> req.reply(200, STUDENT_PROFILE)
 
@@ -502,7 +503,7 @@ internal class ExternalScheduleViewModelTest : EiosApiTestSupport() {
 
         networkStatus.state.value = ScheduleConnection(online = false)
         deferredVisit.awaitVisit { it.offline }
-        container.authRepository.replacePassword("updated-password")
+        container.authRepository.reauthenticateWithPassword("updated-password")
         deferredVisit.awaitVisit { it.authorization.phase == EiosAuthPhase.READY }
         assertEquals(beforeRecovery, refreshCalls.get())
 

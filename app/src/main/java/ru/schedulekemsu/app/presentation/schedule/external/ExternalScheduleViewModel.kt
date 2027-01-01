@@ -19,7 +19,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import ru.schedulekemsu.app.Choice
-import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.EiosRecoveryCodeRequired
 import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
@@ -36,11 +35,12 @@ import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
 import ru.schedulekemsu.app.kemerovoDay
-import ru.schedulekemsu.app.presentation.schedule.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
 import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
 import ru.schedulekemsu.app.presentation.schedule.ScheduleVisit
+import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleDayActions
 import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
 import ru.schedulekemsu.app.presentation.schedule.loading.readOpeningCache
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleAdmission
@@ -106,7 +106,11 @@ internal class ExternalScheduleViewModel(
     ExternalScheduleUiState(
       current.copy(
         authorization = authorization,
-        savedSubgroups = if (current.hasSession) subgroups else emptyMap()
+        savedSubgroups = if (current.hasSession) {
+          subgroups
+        } else {
+          emptyMap()
+        }
       ),
       visible && current.hasSession,
     )
@@ -231,8 +235,12 @@ internal class ExternalScheduleViewModel(
       needsOpen = false
       readOpenedSchedule(target.choice)
     }
-    if (authRepository.authorization.value.phase != EiosAuthPhase.READY) return
-    if (!dayActions.canRefreshSchedule(screen.value)) return
+    if (authRepository.authorization.value.phase != EiosAuthPhase.READY) {
+      return
+    }
+    if (!dayActions.canRefreshSchedule(screen.value)) {
+      return
+    }
     val destination = loads.destination() ?: return
     val action = scheduleOperations.take(destination) ?: return
     dayActions.refreshVisibleSchedule(action.requestedDay, action.slot == ScheduleRefreshSlot.DAY)
@@ -244,11 +252,17 @@ internal class ExternalScheduleViewModel(
     while (navigationRequestChannel.tryReceive().isSuccess) {
       /* Drop events from the hidden source. */
     }
-    if (search) scheduleOperations.discard(loads.owner) else cancelVisible()
+    if (search) {
+      scheduleOperations.discard(loads.owner)
+    } else {
+      cancelVisible()
+    }
   }
 
   private fun cancelVisible() {
-    if (screen.value.openingSchedules.isNotEmpty()) needsOpen = true
+    if (screen.value.openingSchedules.isNotEmpty()) {
+      needsOpen = true
+    }
     if (scheduleOperations.active(loads.owner).any { it.task == ScheduleTask.WARM }) {
       warmedVisitId = null
     }
@@ -263,15 +277,21 @@ internal class ExternalScheduleViewModel(
   }
 
   fun selectDay(day: Int) {
-    if (!active.value || !screen.value.hasSession || screen.value.selectedDay == day) return
+    if (!active.value || !screen.value.hasSession || screen.value.selectedDay == day) {
+      return
+    }
     cancelVisible()
     savedState[EXTERNAL_DAY] = day
     screen.update { it.withScheduleVisitDay(target.visitId, day) }
-    if (needsOpen) activate()
+    if (needsOpen) {
+      activate()
+    }
   }
 
   fun showRecoveryNotice(message: String) {
-    if (!active.value) return
+    if (!active.value) {
+      return
+    }
     screen.update { state ->
       if (active.value && state.hasSession && !state.logoutPending) {
         state.copy(message = message)

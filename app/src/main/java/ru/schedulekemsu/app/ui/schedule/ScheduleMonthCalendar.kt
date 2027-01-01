@@ -34,7 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import ru.schedulekemsu.app.LocalAcademicCalendar
 import ru.schedulekemsu.app.TimeTable
-import ru.schedulekemsu.app.dayDataOn
+import ru.schedulekemsu.app.domain.calendar.dayDataOn
 import ru.schedulekemsu.app.formatScheduleDay
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
@@ -51,98 +51,134 @@ private fun monthStart(day: Int): Int = day - formatScheduleDay(day, "d").toInt(
 
 @Composable
 internal fun ScheduleMonthCalendar(
-    modifier: Modifier,
-    schedule: TimeTable?,
-    calendar: LocalAcademicCalendar,
-    selectedDay: Int,
-    selectDay: (Int) -> Unit
+  modifier: Modifier,
+  schedule: TimeTable?,
+  calendar: LocalAcademicCalendar,
+  selectedDay: Int,
+  selectDay: (Int) -> Unit
 ) {
-    var firstOfMonth by rememberSaveable { mutableIntStateOf(monthStart(selectedDay)) }
-    val nextMonth = monthStart(firstOfMonth + 32)
-    val from = mondayOf(firstOfMonth)
-    val to = mondayOf(nextMonth - 1) + 6
-    val daysWithLessons = remember(schedule, calendar, from, to) {
-        (from..to).filter { !schedule?.dayDataOn(it, calendar)?.lessons.isNullOrEmpty() }.toSet()
-    }
-    val today = kemerovoDay()
-    val palette = MaterialTheme.colorScheme
-    Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(horizontal = KemsuDimensions.ScreenInset, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        KemsuCard(Modifier.fillMaxWidth(), shape = KemsuShape.Panel) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    formatScheduleDay(firstOfMonth, "LLLL yyyy").replaceFirstChar { it.uppercase() },
-                    Modifier.weight(1f).semantics { heading() },
-                    style = KemsuText.CalendarTitle
-                )
-                KemsuIconButton(
-                    KemsuIcon.Previous, "Предыдущий месяц",
-                    { firstOfMonth = monthStart(firstOfMonth - 1) }, compact = true
-                )
-                KemsuIconButton(
-                    KemsuIcon.Next, "Следующий месяц",
-                    { firstOfMonth = nextMonth }, compact = true
-                )
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (label in scheduleWeekdays) {
-                    Text(
-                        label, Modifier.weight(1f).padding(vertical = 4.dp),
-                        color = palette.onSurfaceVariant, style = KemsuText.Room, textAlign = TextAlign.Center
-                    )
-                }
-            }
-            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (startOfWeek in from..to step 7) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (day in startOfWeek..startOfWeek + 6) {
-                            MonthDate(
-                                day, day in firstOfMonth until nextMonth, day == today,
-                                day == selectedDay, day in daysWithLessons,
-                                onClick = { selectDay(day) }, modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
+  var firstOfMonth by rememberSaveable { mutableIntStateOf(monthStart(selectedDay)) }
+  val nextMonth = monthStart(firstOfMonth + 32)
+  val from = mondayOf(firstOfMonth)
+  val to = mondayOf(nextMonth - 1) + 6
+  val daysWithLessons = remember(schedule, calendar, from, to) {
+    (from..to).filter { !schedule?.dayDataOn(it, calendar)?.lessons.isNullOrEmpty() }.toSet()
+  }
+  val today = kemerovoDay()
+  val palette = MaterialTheme.colorScheme
+  Column(
+    modifier.fillMaxSize().verticalScroll(rememberScrollState())
+      .padding(horizontal = KemsuDimensions.ScreenInset, vertical = 18.dp),
+    verticalArrangement = Arrangement.spacedBy(16.dp)
+  ) {
+    KemsuCard(Modifier.fillMaxWidth(), shape = KemsuShape.Panel) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          formatScheduleDay(firstOfMonth, "LLLL yyyy").replaceFirstChar {
+            it.uppercase()
+          },
+          Modifier.weight(1f).semantics { heading() },
+          style = KemsuText.CalendarTitle
+        )
+        KemsuIconButton(
+          KemsuIcon.PREVIOUS,
+          "Предыдущий месяц",
+          { firstOfMonth = monthStart(firstOfMonth - 1) },
+          compact = true
+        )
+        KemsuIconButton(
+          KemsuIcon.NEXT,
+          "Следующий месяц",
+          { firstOfMonth = nextMonth },
+          compact = true
+        )
+      }
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (label in scheduleWeekdays) {
+          Text(
+            label,
+            Modifier.weight(1f).padding(vertical = 4.dp),
+            color = palette.onSurfaceVariant,
+            style = KemsuText.Room,
+            textAlign = TextAlign.Center
+          )
         }
-        KemsuButton("Сегодня, ${formatScheduleDay(today, "d MMMM")}", { selectDay(today) }, Modifier.fillMaxWidth())
+      }
+      Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (startOfWeek in from..to step 7) {
+          Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+          ) {
+            for (day in startOfWeek..startOfWeek + 6) {
+              MonthDate(
+                day,
+                day in firstOfMonth until nextMonth,
+                day == today,
+                day == selectedDay,
+                day in daysWithLessons,
+                onClick = { selectDay(day) },
+                modifier = Modifier.weight(1f)
+              )
+            }
+          }
+        }
+      }
     }
+    KemsuButton(
+      "Сегодня, ${formatScheduleDay(today, "d MMMM")}",
+      {
+        selectDay(today)
+      },
+      Modifier.fillMaxWidth()
+    )
+  }
 }
 
 @Composable
 private fun MonthDate(
-    day: Int, inMonth: Boolean, today: Boolean, selected: Boolean, hasLessons: Boolean,
-    onClick: () -> Unit, modifier: Modifier
+  day: Int,
+  inMonth: Boolean,
+  today: Boolean,
+  selected: Boolean,
+  hasLessons: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier
 ) {
-    val palette = MaterialTheme.colorScheme
-    val colors = LocalKemsuColors.current
-    val container = when {
-        selected -> colors.selectedDate
-        today -> colors.todayContainer
-        hasLessons && inMonth -> palette.primaryContainer
-        else -> Color.Transparent
-    }
-    val tint = when {
-        selected -> palette.onSecondaryContainer
-        today -> colors.todayContent
-        !inMonth -> palette.onSurfaceVariant
-        else -> palette.onSurface
-    }
-    val selectedOutline = if (selected && today) Modifier.border(2.dp, tint, KemsuShape.Date) else Modifier
-    Box(
-        modifier.heightIn(min = 44.dp).clip(KemsuShape.Date)
-            .background(container).then(selectedOutline).selectable(selected, role = Role.Button, onClick = onClick)
-            .semantics {
-                contentDescription = if (today) "Сегодня, ${formatScheduleDay(day, "d MMMM yyyy")}"
-                    else formatScheduleDay(day, "d MMMM yyyy")
-            }
-            .padding(vertical = 4.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(formatScheduleDay(day, "d"), color = tint, style = MaterialTheme.typography.bodyMedium)
-    }
+  val palette = MaterialTheme.colorScheme
+  val colors = LocalKemsuColors.current
+  val container = when {
+    selected -> colors.selectedDate
+    today -> colors.todayContainer
+    hasLessons && inMonth -> palette.primaryContainer
+    else -> Color.Transparent
+  }
+  val tint = when {
+    selected -> palette.onSecondaryContainer
+    today -> colors.todayContent
+    !inMonth -> palette.onSurfaceVariant
+    else -> palette.onSurface
+  }
+  val selectedOutline = if (selected && today) {
+    Modifier.border(2.dp, tint, KemsuShape.Date)
+  } else {
+    Modifier
+  }
+  Box(
+    modifier.heightIn(min = 44.dp).clip(KemsuShape.Date)
+      .background(
+        container
+      ).then(selectedOutline).selectable(selected, role = Role.Button, onClick = onClick)
+      .semantics {
+        contentDescription = if (today) {
+          "Сегодня, ${formatScheduleDay(day, "d MMMM yyyy")}"
+        } else {
+          formatScheduleDay(day, "d MMMM yyyy")
+        }
+      }
+      .padding(vertical = 4.dp),
+    contentAlignment = Alignment.Center
+  ) {
+    Text(formatScheduleDay(day, "d"), color = tint, style = MaterialTheme.typography.bodyMedium)
+  }
 }

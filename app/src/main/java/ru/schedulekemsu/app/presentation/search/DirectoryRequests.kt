@@ -80,7 +80,9 @@ internal class DirectoryRequests(
   /** Reset the UI and detach its owners atomically. Cancellation runs outside the monitor. */
   fun cancelIf(reset: () -> Boolean) {
     val jobs = synchronized(requestLock) {
-      if (!reset()) return
+      if (!reset()) {
+        return
+      }
       val detached = requests.values.flatMap { listOfNotNull(it.job, it.waiter) }
       requests.keys.forEach { loading(it, false) }
       failures.keys.forEach { errorMessage(it, null) }
@@ -100,7 +102,9 @@ internal class DirectoryRequests(
     val kind = catalog.kind ?: return null
     val account = authRepository.currentAccount() ?: return null
     val cache = cacheClearState.value
-    if (cache.clearing) return null
+    if (cache.clearing) {
+      return null
+    }
     var replaced: Request? = null
     var promote: NetworkWork? = null
     val job = synchronized(requestLock) {
@@ -112,7 +116,9 @@ internal class DirectoryRequests(
       val existing = requests[catalog]
       if (existing != null && existing.owns(account, cache)) {
         promote = existing.work
-        if (force) existing.forceRequested = true
+        if (force) {
+          existing.forceRequested = true
+        }
         if ((restored || force) && existing.recovering) {
           existing.refreshPending = true
           existing.pendingForce = existing.pendingForce || force
@@ -138,7 +144,9 @@ internal class DirectoryRequests(
 
   private inline fun Request.publish(change: () -> Unit) {
     synchronized(requestLock) {
-      if (job.isActive && current()) change()
+      if (job.isActive && current()) {
+        change()
+      }
     }
   }
 
@@ -189,7 +197,9 @@ internal class DirectoryRequests(
 
   private fun complete(request: Request, cause: Throwable?) {
     val retry = synchronized(requestLock) {
-      if (requests[request.catalog] !== request) return
+      if (requests[request.catalog] !== request) {
+        return
+      }
       val pending = cause == null && request.refreshPending && request.current() &&
         (visible() || request.pendingForce) &&
         connections.value.online && !authRepository.authorization.value.phase.waitsForUser &&
@@ -217,7 +227,11 @@ internal class DirectoryRequests(
 
   private suspend fun Request.execute(force: Boolean) {
     try {
-      val timeout = if (background) BACKGROUND_TIMEOUT_MS else FOREGROUND_TIMEOUT_MS
+      val timeout = if (background) {
+        BACKGROUND_TIMEOUT_MS
+      } else {
+        FOREGROUND_TIMEOUT_MS
+      }
       awaitScheduleResult(timeout) {
         try {
           load(force, timeout)
@@ -258,7 +272,11 @@ internal class DirectoryRequests(
     }
     val updated = directoryRepository.loadScheduleDirectory(
       catalog = catalog,
-      onFirstGroups = { if (local.isEmpty()) publishLocal() },
+      onFirstGroups = {
+        if (local.isEmpty()) {
+          publishLocal()
+        }
+      },
       force = force,
       online = { connections.value.online },
       timeoutMillis = timeoutMillis,
@@ -292,7 +310,9 @@ internal class DirectoryRequests(
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (readError: Exception) {
-      if (readError !== error) error.addSuppressed(readError)
+      if (readError !== error) {
+        error.addSuppressed(readError)
+      }
     }
   }
 
@@ -309,7 +329,9 @@ internal class DirectoryRequests(
       return emptyList()
     }
     val groups = directoryRepository.partialGroups()
-    if (groups.isEmpty()) return emptyList()
+    if (groups.isEmpty()) {
+      return emptyList()
+    }
     return (groups + rows(catalog))
       .distinctBy { it.choice.id }
       .sortedBy { it.choice.name }
@@ -318,7 +340,9 @@ internal class DirectoryRequests(
   private fun Request.handleWaiterFailure(error: Exception) {
     val partial = partialGroupsOnTimeout(error)
     publish {
-      if (partial.isNotEmpty()) entries(catalog, partial)
+      if (partial.isNotEmpty()) {
+        entries(catalog, partial)
+      }
       waiterTimedOut = true
       failures[catalog] = error
       errorMessage(catalog, failure(error).message)
@@ -328,7 +352,9 @@ internal class DirectoryRequests(
   private fun Request.handleFailure(error: Exception) {
     val partial = partialGroupsOnTimeout(error)
     publish {
-      if (partial.isNotEmpty()) entries(catalog, partial)
+      if (partial.isNotEmpty()) {
+        entries(catalog, partial)
+      }
       waiterTimedOut = false
       failures[catalog] = error
       val failure = failure(error)
@@ -337,7 +363,9 @@ internal class DirectoryRequests(
         pendingForce = false
         recovering = false
       }
-      if (error !is EiosRecoveryCodeRequired) errorMessage(catalog, failure.message)
+      if (error !is EiosRecoveryCodeRequired) {
+        errorMessage(catalog, failure.message)
+      }
     }
   }
 

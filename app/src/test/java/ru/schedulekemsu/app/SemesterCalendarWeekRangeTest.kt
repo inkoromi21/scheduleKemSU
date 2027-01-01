@@ -9,6 +9,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.schedulekemsu.app.domain.calendar.academicWeekForDay
+import ru.schedulekemsu.app.domain.calendar.dayDataOn
+import ru.schedulekemsu.app.domain.calendar.lessonsOn
+import ru.schedulekemsu.app.domain.calendar.localDayDataOn
+import ru.schedulekemsu.app.domain.calendar.localLessonsOn
 
 internal class SemesterCalendarWeekRangeTest {
   private fun json(source: String): JsonObject = Json.decodeFromString(source)
@@ -77,7 +82,11 @@ internal class SemesterCalendarWeekRangeTest {
     week: Week? = Week.ODD,
   ): ScheduleSnapshot = ScheduleSnapshot(
     id = 42,
-    name = if (kind == ScheduleKind.GROUP) "ПИ-251" else "Иванов И. И.",
+    name = if (kind == ScheduleKind.GROUP) {
+      "ПИ-251"
+    } else {
+      "Иванов И. И."
+    },
     kind = kind,
     week = week,
     body = body,

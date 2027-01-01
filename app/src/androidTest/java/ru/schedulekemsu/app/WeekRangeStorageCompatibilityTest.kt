@@ -7,6 +7,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.schedulekemsu.app.domain.calendar.lessonsOn
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.room.RoomUniversityStorage
 import ru.schedulekemsu.app.room.UniversityRoomDatabase
 

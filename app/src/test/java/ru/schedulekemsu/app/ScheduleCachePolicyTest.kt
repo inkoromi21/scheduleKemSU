@@ -1,25 +1,25 @@
 package ru.schedulekemsu.app
 
+import kotlin.time.Duration.Companion.hours
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.time.Duration.Companion.hours
 
 internal class ScheduleCachePolicyTest : EiosApiTestSupport() {
-    private fun table(kind: ScheduleKind, personal: Boolean, receivedAt: Long?) = TimeTable(
-        ScheduleSnapshot(
-            id = 1,
-            name = "Test",
-            kind = kind,
-            week = Week.ODD,
-            body = JsonObject(emptyMap()),
-            savedAt = "",
-            personal = personal,
-            receivedAt = receivedAt
-        ),
-        emptyList()
-    )
+  private fun table(kind: ScheduleKind, personal: Boolean, receivedAt: Long?) = TimeTable(
+    ScheduleSnapshot(
+      id = 1,
+      name = "Test",
+      kind = kind,
+      week = Week.ODD,
+      body = JsonObject(emptyMap()),
+      savedAt = "",
+      personal = personal,
+      receivedAt = receivedAt
+    ),
+    emptyList()
+  )
 
   @Test
   fun repositoryUsesInjectedClockAndPolicyForScheduleFreshness() {

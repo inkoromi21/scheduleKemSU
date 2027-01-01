@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import ru.schedulekemsu.app.domain.model.AccountType
 
 internal class Arch13FixtureTest {
   @Test

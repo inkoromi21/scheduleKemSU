@@ -48,9 +48,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ru.schedulekemsu.app.Choice
-import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.PersonalScheduleAvailability
 import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
 import ru.schedulekemsu.app.presentation.schedule.ScheduleDayUiState
@@ -94,11 +94,19 @@ internal fun ScheduleScreenTopBar(
 ) {
   if (isSettings || isSearch) {
     KemsuTopBar(
-      if (isSettings) "Настройки" else "Поиск расписания",
+      if (isSettings) {
+        "Настройки"
+      } else {
+        "Поиск расписания"
+      },
       leading = {
         KemsuIconButton(
-          KemsuIcon.Back,
-          if (isSettings) "К профилю" else "К расписанию",
+          KemsuIcon.BACK,
+          if (isSettings) {
+            "К профилю"
+          } else {
+            "К расписанию"
+          },
           onNavigateBack,
           onHeader = true,
         )
@@ -132,7 +140,11 @@ internal fun ScheduleDestinationScreen(
         returnToTodayTrigger == 0,
     )
   }
-  val selectedDay = if (isActive && !restoringDay) state.selectedDay else savedDay
+  val selectedDay = if (isActive && !restoringDay) {
+    state.selectedDay
+  } else {
+    savedDay
+  }
 
   LaunchedEffect(isActive, state.selectedDay, actions) {
     if (isActive && restoringDay && state.selectedDay != savedDay) {
@@ -187,7 +199,7 @@ private fun ScheduleTopBar(
   val back: (@Composable () -> Unit)? = if (showBack) {
     {
       KemsuIconButton(
-        KemsuIcon.Back,
+        KemsuIcon.BACK,
         "Назад",
         onClick = {
           focus.clearFocus()
@@ -200,20 +212,24 @@ private fun ScheduleTopBar(
     null
   }
   Column {
-    KemsuTopBar(title = state.section.title, leading = back, action = {
-      when (state.section) {
-        ScheduleSection.OWN ->
-          KemsuIconButton(KemsuIcon.Search, "Поиск расписания", onSearch, onHeader = true)
+    KemsuTopBar(
+      title = state.section.title,
+      leading = back,
+      action = {
+        when (state.section) {
+          ScheduleSection.OWN ->
+            KemsuIconButton(KemsuIcon.SEARCH, "Поиск расписания", onSearch, onHeader = true)
 
-        ScheduleSection.PROFILE ->
-          KemsuIconButton(
-            KemsuIcon.Settings,
-            "Настройки",
-            openProfileSettings,
-            onHeader = true
-          )
+          ScheduleSection.PROFILE ->
+            KemsuIconButton(
+              KemsuIcon.SETTINGS,
+              "Настройки",
+              openProfileSettings,
+              onHeader = true
+            )
+        }
       }
-    })
+    )
     if (notice != null &&
       (state.section == ScheduleSection.PROFILE || state.refreshableSchedule == null)
     ) {
@@ -251,12 +267,14 @@ private fun ScheduleTopBar(
 
 @Composable
 private fun ScheduleSource(choice: Choice?, reset: () -> Unit) {
-  if (choice == null) return
+  if (choice == null) {
+    return
+  }
   val (icon, label) = when (choice.kind) {
-    ScheduleKind.GROUP -> KemsuIcon.Groups to "Группа ${choice.name}"
-    ScheduleKind.TEACHER -> KemsuIcon.Profile to choice.name.withSpacedInitials()
-    ScheduleKind.ROOM -> KemsuIcon.Location to choice.title
-    null -> KemsuIcon.Institute to choice.title
+    ScheduleKind.GROUP -> KemsuIcon.GROUPS to "Группа ${choice.name}"
+    ScheduleKind.TEACHER -> KemsuIcon.PROFILE to choice.name.withSpacedInitials()
+    ScheduleKind.ROOM -> KemsuIcon.LOCATION to choice.title
+    null -> KemsuIcon.INSTITUTE to choice.title
   }
   // Keep the 44 dp card behind a separate 48 dp close target.
   Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -278,7 +296,7 @@ private fun ScheduleSource(choice: Choice?, reset: () -> Unit) {
         Text(label, Modifier.weight(1f), style = KemsuText.Body)
       }
     }
-    KemsuIconButton(KemsuIcon.Close, "Вернуться к своему расписанию", reset, compact = true)
+    KemsuIconButton(KemsuIcon.CLOSE, "Вернуться к своему расписанию", reset, compact = true)
   }
   Spacer(Modifier.height(KemsuDimensions.SourceGap))
 }
@@ -290,12 +308,16 @@ internal fun ScheduleTabs(
   onSelectSection: (ScheduleSection) -> Unit,
 ) {
   val focus = LocalFocusManager.current
-  val selected = if (isProfile) ScheduleSection.PROFILE else ScheduleSection.OWN
+  val selected = if (isProfile) {
+    ScheduleSection.PROFILE
+  } else {
+    ScheduleSection.OWN
+  }
   KemsuBottomBar {
     for (section in ScheduleSection.entries) {
       val icon = when (section) {
-        ScheduleSection.OWN -> KemsuIcon.Calendar
-        ScheduleSection.PROFILE -> KemsuIcon.Profile
+        ScheduleSection.OWN -> KemsuIcon.CALENDAR
+        ScheduleSection.PROFILE -> KemsuIcon.PROFILE
       }
       KemsuBottomTab(
         title = section.title,
@@ -339,7 +361,9 @@ private fun ScheduleContent(
     selectedDay,
     ensure,
   ) {
-    if (ensure) day.choice?.let { actions.onEnsureScheduleDay(it, selectedDay) }
+    if (ensure) {
+      day.choice?.let { actions.onEnsureScheduleDay(it, selectedDay) }
+    }
   }
   DisposableEffect(actions.onCancelParticipantLookup) {
     onDispose { actions.onCancelParticipantLookup() }
@@ -369,7 +393,11 @@ private fun ScheduleContent(
         start = KemsuDimensions.ScreenInset,
         end = KemsuDimensions.ScreenInset,
         top = topPadding,
-        bottom = if (hasTimetable) 0.dp else topPadding
+        bottom = if (hasTimetable) {
+          0.dp
+        } else {
+          topPadding
+        }
       ),
       verticalArrangement = Arrangement.spacedBy(KemsuDimensions.SourceGap)
     ) {
@@ -541,7 +569,9 @@ private fun ScheduleEmptyItem(
 internal fun ScheduleStatus(day: ScheduleDayUiState) {
   val problem = day.status
   val partialUpdate = day.partialUpdate
-  if (problem == null && !partialUpdate) return
+  if (problem == null && !partialUpdate) {
+    return
+  }
 
   val colors = LocalKemsuColors.current
   val statusColor = when {

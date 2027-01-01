@@ -16,13 +16,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.CacheFreshness
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosAuthFailure
-import ru.schedulekemsu.app.EiosAuthPhase
-import ru.schedulekemsu.app.EiosAuthProblem
-import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.EiosError
 import ru.schedulekemsu.app.EiosInvalidResponse
 import ru.schedulekemsu.app.EiosSessionUnavailable
@@ -38,6 +34,10 @@ import ru.schedulekemsu.app.data.auth.SessionChangeEvent
 import ru.schedulekemsu.app.data.network.EiosAuthorizedClient
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
+import ru.schedulekemsu.app.domain.model.EiosAuthProblem
+import ru.schedulekemsu.app.domain.model.EiosAuthState
 import ru.schedulekemsu.app.extractPositiveUserId
 import ru.schedulekemsu.app.flag
 import ru.schedulekemsu.app.hasProfileStudyFields
@@ -172,7 +172,11 @@ internal class ProfileRepository(
     if (!isOperationCurrent(account, stillCurrent)) {
       return null
     }
-    val updatedAt = if (stored != null) local?.readProfileUpdatedAt(account.login) else null
+    val updatedAt = if (stored != null) {
+      local?.readProfileUpdatedAt(account.login)
+    } else {
+      null
+    }
     if (!isOperationCurrent(account, stillCurrent)) {
       return null
     }
@@ -366,7 +370,11 @@ internal class ProfileRepository(
       stillCurrent = stillCurrent,
       onPart = onPart,
     )
-    val resultFromLocal = if (previous == null) profileCache(stillCurrent) else null
+    val resultFromLocal = if (previous == null) {
+      profileCache(stillCurrent)
+    } else {
+      null
+    }
     val initial = (previous ?: resultFromLocal?.profile)
       ?.takeIf { item -> item.matchesAccount(account.role, account.userId) }
       ?.let { item -> alignProfileWithAccount(item, account) }
@@ -529,12 +537,20 @@ internal class ProfileRepository(
     account: AccountIdentity,
     forceRefresh: Boolean,
   ): JsonObject {
-    val seed = if (!forceRefresh) authorizedClient.consumeInitialProfile(account) else null
+    val seed = if (!forceRefresh) {
+      authorizedClient.consumeInitialProfile(account)
+    } else {
+      null
+    }
     if (seed != null && isSufficientIdentitySeed(seed, account.role)) {
       ProfileDiagnostics.log("identity", "reused_initial_seed=true")
       return seed
     }
-    val identityPath = if (browser) EiosApi.WEB_PROFILE else ProfileRequest.IDENTITY.path
+    val identityPath = if (browser) {
+      EiosApi.WEB_PROFILE
+    } else {
+      ProfileRequest.IDENTITY.path
+    }
     return authorizedClient.read(identityPath)
   }
 
@@ -700,7 +716,11 @@ internal class ProfileRepository(
       if (clean.isEmpty()) {
         PhotoFieldInfo(field, validUrl = null, missingKind = MissingPhotoKind.EXPLICIT_EMPTY)
       } else {
-        val resolved = if (browser) validatedBrowserPhotoPath(clean) else clean
+        val resolved = if (browser) {
+          validatedBrowserPhotoPath(clean)
+        } else {
+          clean
+        }
         PhotoFieldInfo(field, validUrl = resolved, missingKind = null)
       }
     }

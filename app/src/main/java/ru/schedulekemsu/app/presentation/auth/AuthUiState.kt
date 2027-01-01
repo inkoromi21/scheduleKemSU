@@ -1,8 +1,8 @@
 package ru.schedulekemsu.app.presentation.auth
 
-import ru.schedulekemsu.app.EiosAuthProblem
-import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.EiosAuthProblem
+import ru.schedulekemsu.app.domain.model.EiosAuthState
 
 /**
  * Immutable UI state for the authentication screen and interactive re-authentication dialogs.
@@ -22,7 +22,6 @@ internal data class AuthUiState(
   val passwordDialogVisible: Boolean = false,
   val authorization: EiosAuthState = EiosAuthState(),
   val account: AccountIdentity? = null,
-  val offline: Boolean = false,
 ) {
   val hasSession: Boolean
     get() = account != null

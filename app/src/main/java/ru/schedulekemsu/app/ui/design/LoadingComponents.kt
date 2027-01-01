@@ -53,172 +53,238 @@ private val LocalShimmerProgress = staticCompositionLocalOf<State<Float>?> { nul
 
 @Composable
 internal fun KemsuShimmer(active: Boolean = true, content: @Composable () -> Unit) {
-    val progress = if (active) {
-        val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-        if (lifecycle.isAtLeast(Lifecycle.State.RESUMED) && rememberShimmerEnabled()) {
-            rememberInfiniteTransition(label = "Skeleton").animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(durationMillis = 1350, easing = LinearEasing)),
-                label = "Shimmer"
-            )
-        } else null
-    } else null
-    CompositionLocalProvider(LocalShimmerProgress provides progress, content = content)
+  val progress = if (active) {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    if (lifecycle.isAtLeast(Lifecycle.State.RESUMED) && rememberShimmerEnabled()) {
+      rememberInfiniteTransition(label = "Skeleton").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+          tween(durationMillis = 1350, easing = LinearEasing)
+        ),
+        label = "Shimmer"
+      )
+    } else {
+      null
+    }
+  } else {
+    null
+  }
+  CompositionLocalProvider(LocalShimmerProgress provides progress, content = content)
 }
 
 @Composable
 private fun rememberShimmerEnabled(): Boolean {
-    val resolver = LocalContext.current.contentResolver
-    val setting = Settings.Global.ANIMATOR_DURATION_SCALE
-    fun enabled() = Settings.Global.getFloat(resolver, setting, 1f) > 0f
+  val resolver = LocalContext.current.contentResolver
+  val setting = Settings.Global.ANIMATOR_DURATION_SCALE
+  fun enabled() = Settings.Global.getFloat(resolver, setting, 1f) > 0f
 
-    var allowed by remember(resolver) { mutableStateOf(enabled()) }
-    DisposableEffect(resolver) {
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) { allowed = enabled() }
-        }
-        resolver.registerContentObserver(Settings.Global.getUriFor(setting), false, observer)
+  var allowed by remember(resolver) { mutableStateOf(enabled()) }
+  DisposableEffect(resolver) {
+    val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+      override fun onChange(selfChange: Boolean) {
         allowed = enabled()
-        onDispose { resolver.unregisterContentObserver(observer) }
+      }
     }
-    return allowed
+    resolver.registerContentObserver(Settings.Global.getUriFor(setting), false, observer)
+    allowed = enabled()
+    onDispose { resolver.unregisterContentObserver(observer) }
+  }
+  return allowed
 }
 
 @Composable
 internal fun KemsuSkeleton(modifier: Modifier, shape: Shape = KemsuShape.SmallPlaceholder) {
-    val progress = LocalShimmerProgress.current
-    val palette = MaterialTheme.colorScheme
-    val base = palette.surfaceContainerHigh
-    val highlight = palette.surfaceContainerHighest
-    Box(
-        modifier.clip(shape).drawWithCache {
-            onDrawBehind {
-                val phase = progress?.value
-                if (phase == null || size.width == 0f) {
-                    drawRect(base)
-                } else {
-                    val band = size.width * 0.6f
-                    val offset = (size.width + 2 * band) * phase - band
-                    drawRect(
-                        Brush.linearGradient(
-                            colors = listOf(base, highlight, base),
-                            start = Offset(offset - band, 0f),
-                            end = Offset(offset + band, size.height * 0.25f)
-                        )
-                    )
-                }
-            }
-        }.clearAndSetSemantics {}
-    )
+  val progress = LocalShimmerProgress.current
+  val palette = MaterialTheme.colorScheme
+  val base = palette.surfaceContainerHigh
+  val highlight = palette.surfaceContainerHighest
+  Box(
+    modifier.clip(shape).drawWithCache {
+      onDrawBehind {
+        val phase = progress?.value
+        if (phase == null || size.width == 0f) {
+          drawRect(base)
+        } else {
+          val band = size.width * 0.6f
+          val offset = (size.width + 2 * band) * phase - band
+          drawRect(
+            Brush.linearGradient(
+              colors = listOf(base, highlight, base),
+              start = Offset(offset - band, 0f),
+              end = Offset(offset + band, size.height * 0.25f)
+            )
+          )
+        }
+      }
+    }.clearAndSetSemantics {}
+  )
 }
 
 @Composable
 internal fun rememberLoadingReveal(loading: Boolean): Modifier {
-    val alpha = animateFloatAsState(
-        targetValue = if (loading) 0f else 1f,
-        animationSpec = tween(160),
-        label = "Loaded content"
-    )
-    return Modifier.graphicsLayer { this.alpha = alpha.value }
+  val alpha = animateFloatAsState(
+    targetValue = if (loading) {
+      0f
+    } else {
+      1f
+    },
+    animationSpec = tween(160),
+    label = "Loaded content"
+  )
+  return Modifier.graphicsLayer { this.alpha = alpha.value }
 }
 
 internal fun Modifier.loadingSemantics(active: Boolean, description: String): Modifier =
-    if (!active) this else semantics {
-        stateDescription = description
-        progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+  if (!active) {
+    this
+  } else {
+    semantics {
+      stateDescription = description
+      progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
     }
+  }
 
 @Composable
 internal fun KemsuLoadingSkeleton(modifier: Modifier = Modifier) {
-    KemsuShimmer {
-        Column(
-            modifier.fillMaxWidth().loadingSemantics(true, "Загрузка"),
-            verticalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)
-        ) {
-            KemsuSkeleton(Modifier.fillMaxWidth(0.75f).height(KemsuDimensions.LoadingSkeletonPrimaryHeight))
-            KemsuSkeleton(Modifier.fillMaxWidth(0.5f).height(KemsuDimensions.LoadingSkeletonSecondaryHeight))
-        }
+  KemsuShimmer {
+    Column(
+      modifier.fillMaxWidth().loadingSemantics(true, "Загрузка"),
+      verticalArrangement = Arrangement.spacedBy(KemsuDimensions.Gap)
+    ) {
+      KemsuSkeleton(
+        Modifier.fillMaxWidth(0.75f).height(KemsuDimensions.LoadingSkeletonPrimaryHeight)
+      )
+      KemsuSkeleton(
+        Modifier.fillMaxWidth(0.5f).height(KemsuDimensions.LoadingSkeletonSecondaryHeight)
+      )
     }
+  }
 }
 
 @Composable
 internal fun ScheduleAgendaSkeleton(showGroup: Boolean = false) {
-    val density = LocalDensity.current
-    val badgeHeight = with(density) { KemsuText.AgendaBadge.lineHeight.toDp() } +
-        KemsuDimensions.AgendaBadgeVertical * 2
-    val titleHeight = with(density) { KemsuText.AgendaTitle.lineHeight.toDp() }
-    val metaHeight = with(density) { KemsuText.AgendaMeta.lineHeight.toDp() }
-    KemsuShimmer {
-        Column(Modifier.fillMaxWidth().loadingSemantics(true, "Загрузка расписания")) {
-            Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.AgendaCardGap)) {
-                repeat(3) { index ->
-                    KemsuLessonCard(
-                        type = null, progress = null, time = { SkeletonSlotTime() }, modifier = Modifier.fillMaxWidth()
-                    ) {
-                        AgendaBadgeRow(
-                            type = {
-                                KemsuSkeleton(
-                                    Modifier.width(KemsuDimensions.AgendaSkeletonTypeBadgeWidth).height(badgeHeight),
-                                    KemsuShape.Badge
-                                )
-                            },
-                            room = {
-                                KemsuSkeleton(
-                                    Modifier.width(KemsuDimensions.AgendaSkeletonRoomBadgeWidth).height(badgeHeight),
-                                    KemsuShape.Badge
-                                )
-                            }
-                        )
-                        Column(Modifier.padding(vertical = KemsuDimensions.AgendaTitleGap)) {
-                            val lines = if (index == 1) 2 else 1
-                            repeat(lines) { line ->
-                                KemsuSkeleton(
-                                    Modifier.fillMaxWidth(if (line == 0) 0.82f else 0.56f).height(titleHeight)
-                                )
-                            }
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            KemsuSkeleton(Modifier.size(KemsuDimensions.LessonIcon), CircleShape)
-                            KemsuSkeleton(Modifier.fillMaxWidth(0.52f).height(metaHeight))
-                        }
-                        if (showGroup) {
-                            KemsuSkeleton(
-                                Modifier.padding(top = KemsuDimensions.AgendaMetaGap)
-                                    .fillMaxWidth(0.36f).height(metaHeight)
-                            )
-                        }
+  val density = LocalDensity.current
+  val badgeHeight = with(density) { KemsuText.AgendaBadge.lineHeight.toDp() } +
+    KemsuDimensions.AgendaBadgeVertical * 2
+  val titleHeight = with(density) { KemsuText.AgendaTitle.lineHeight.toDp() }
+  val metaHeight = with(density) { KemsuText.AgendaMeta.lineHeight.toDp() }
+  KemsuShimmer {
+    Column(Modifier.fillMaxWidth().loadingSemantics(true, "Загрузка расписания")) {
+      Column(verticalArrangement = Arrangement.spacedBy(KemsuDimensions.AgendaCardGap)) {
+        repeat(3) { index ->
+          KemsuLessonCard(
+            type = null,
+            progress = null,
+            time = {
+              SkeletonSlotTime()
+            },
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            AgendaBadgeRow(
+              type = {
+                KemsuSkeleton(
+                  Modifier.width(
+                    KemsuDimensions.AgendaSkeletonTypeBadgeWidth
+                  ).height(badgeHeight),
+                  KemsuShape.Badge
+                )
+              },
+              room = {
+                KemsuSkeleton(
+                  Modifier.width(
+                    KemsuDimensions.AgendaSkeletonRoomBadgeWidth
+                  ).height(badgeHeight),
+                  KemsuShape.Badge
+                )
+              }
+            )
+            Column(Modifier.padding(vertical = KemsuDimensions.AgendaTitleGap)) {
+              val lines = if (index == 1) {
+                2
+              } else {
+                1
+              }
+              repeat(lines) { line ->
+                KemsuSkeleton(
+                  Modifier.fillMaxWidth(
+                    if (line == 0) {
+                      0.82f
+                    } else {
+                      0.56f
                     }
-                }
+                  ).height(titleHeight)
+                )
+              }
             }
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(KemsuDimensions.SmallGap),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              KemsuSkeleton(Modifier.size(KemsuDimensions.LessonIcon), CircleShape)
+              KemsuSkeleton(Modifier.fillMaxWidth(0.52f).height(metaHeight))
+            }
+            if (showGroup) {
+              KemsuSkeleton(
+                Modifier.padding(top = KemsuDimensions.AgendaMetaGap)
+                  .fillMaxWidth(0.36f).height(metaHeight)
+              )
+            }
+          }
         }
+      }
     }
+  }
 }
 
 @Composable
 private fun SkeletonSlotTime() {
-    val density = LocalDensity.current
-    Column(
-        Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(KemsuDimensions.AgendaTimeGap)
-    ) {
-        KemsuSkeleton(Modifier.fillMaxWidth(0.9f).height(with(density) { KemsuText.AgendaTime.lineHeight.toDp() }))
-        KemsuSkeleton(Modifier.fillMaxWidth(0.78f).height(with(density) { KemsuText.AgendaMeta.lineHeight.toDp() }))
-    }
+  val density = LocalDensity.current
+  Column(
+    Modifier.fillMaxWidth(),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(KemsuDimensions.AgendaTimeGap)
+  ) {
+    KemsuSkeleton(
+      Modifier.fillMaxWidth(0.9f).height(
+        with(density) {
+          KemsuText.AgendaTime.lineHeight.toDp()
+        }
+      )
+    )
+    KemsuSkeleton(
+      Modifier.fillMaxWidth(0.78f).height(
+        with(density) {
+          KemsuText.AgendaMeta.lineHeight.toDp()
+        }
+      )
+    )
+  }
 }
 
 @Composable
 internal fun DirectoryEntrySkeleton(institute: Boolean) {
-    val lineHeight = with(LocalDensity.current) { KemsuText.Body.lineHeight.toDp() }
-    DirectoryRow(institute = institute) {
-        KemsuSkeleton(Modifier.size(KemsuDimensions.Icon), if (institute) KemsuShape.SmallPlaceholder else CircleShape)
-        Column(Modifier.weight(1f)) {
-            KemsuSkeleton(Modifier.fillMaxWidth(if (institute) 0.9f else 0.7f).height(lineHeight))
-        }
-        KemsuSkeleton(Modifier.size(KemsuDimensions.ChevronIcon))
+  val lineHeight = with(LocalDensity.current) { KemsuText.Body.lineHeight.toDp() }
+  DirectoryRow(institute = institute) {
+    KemsuSkeleton(
+      Modifier.size(KemsuDimensions.Icon),
+      if (institute) {
+        KemsuShape.SmallPlaceholder
+      } else {
+        CircleShape
+      }
+    )
+    Column(Modifier.weight(1f)) {
+      KemsuSkeleton(
+        Modifier.fillMaxWidth(
+          if (institute) {
+            0.9f
+          } else {
+            0.7f
+          }
+        ).height(lineHeight)
+      )
     }
+    KemsuSkeleton(Modifier.size(KemsuDimensions.ChevronIcon))
+  }
 }

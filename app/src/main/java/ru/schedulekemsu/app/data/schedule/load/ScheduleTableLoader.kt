@@ -4,7 +4,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosError
 import ru.schedulekemsu.app.EiosInvalidResponse
@@ -23,6 +22,7 @@ import ru.schedulekemsu.app.data.network.ScheduleRequestGate
 import ru.schedulekemsu.app.data.network.ScheduleResponse
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.flag
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.mondayOf
@@ -314,7 +314,11 @@ internal class ScheduleTableLoader(
     val emptyMatrix = tableArray.isEmpty() ||
       (body["weekDayList"] as? JsonArray)?.isEmpty() == true ||
       (body["coupleList"] as? JsonArray)?.isEmpty() == true
-    return if (emptyMatrix) PersonalScheduleAvailability.EMPTY_SCHEDULE else null
+    return if (emptyMatrix) {
+      PersonalScheduleAvailability.EMPTY_SCHEDULE
+    } else {
+      null
+    }
   }
 
   private companion object {

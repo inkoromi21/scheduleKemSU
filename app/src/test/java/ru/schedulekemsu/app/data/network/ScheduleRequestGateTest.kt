@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -18,9 +19,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
+import ru.schedulekemsu.app.EiosError
 import ru.schedulekemsu.app.EiosHttpFailure
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.FakeNetworkClock
@@ -29,13 +30,131 @@ import ru.schedulekemsu.app.NetworkOperation
 import ru.schedulekemsu.app.NetworkPolicy
 import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
-import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.UnconfirmedSchedule
 import ru.schedulekemsu.app.data.auth.AuthRepository
 import ru.schedulekemsu.app.di.AppContainer
 import ru.schedulekemsu.app.reply
+import ru.schedulekemsu.app.studentTestSession
 
 internal class ScheduleRequestGateTest : EiosApiTestSupport() {
+  @Test
+  fun calendarCacheFollowsAccountAndClearEpochs() = runBlocking {
+    val hits = AtomicInteger()
+    val api = testApi { it.reply(200, """{"call":${hits.incrementAndGet()}}""") }
+    val (auth, _, gate) = createGate(api)
+    gate.withBatch {
+      suspend fun call() = gate.read("currentDayInfo")["call"].toString()
+      assertEquals("1", call())
+      auth.session = studentTestSession("student-1", "access-2")
+      assertEquals("2", call())
+      auth.session = studentTestSession("student-2", "access-3")
+      assertEquals("3", call())
+      gate.resetScope()
+      assertEquals("4", call())
+      auth.logout()
+      assertTrue(runCatching { call() }.exceptionOrNull() is EiosError)
+      assertEquals(4, hits.get())
+    }
+  }
+
+  @Test
+  fun warmCalendarStillChecksBrowserQuery() = runBlocking {
+    val hits = AtomicInteger()
+    val api = testApi(browser = true) {
+      hits.incrementAndGet()
+      it.reply(200, """{"success":true}""")
+    }
+    val (_, _, gate) = createGate(api, browser = true)
+    gate.withBatch {
+      gate.read("currentDayInfo")
+      val error = runCatching {
+        gate.read("currentDayInfo", mapOf("unexpected" to 1))
+      }.exceptionOrNull()
+      assertTrue(error is UnconfirmedSchedule)
+      assertEquals(1, hits.get())
+    }
+  }
+
+  @Test
+  fun lateCalendarOwnerCannotOverwriteNewEpochInSharedBatch() = runBlocking {
+    withTimeout(5_000L) {
+      val started = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val hits = AtomicInteger()
+      val api = testApi {
+        val call = hits.incrementAndGet()
+        if (call == 1) {
+          started.complete(Unit)
+          release.await()
+        }
+        it.reply(200, """{"call":$call}""")
+      }
+      val (_, _, gate) = createGate(api)
+      gate.withBatch {
+        coroutineScope {
+          val old = async { gate.read("weekList") }
+          started.await()
+          gate.resetScope()
+          try {
+            assertEquals("2", gate.read("weekList")["call"].toString())
+          } finally {
+            release.complete(Unit)
+          }
+          assertEquals("1", old.await()["call"].toString())
+          assertEquals("2", gate.read("weekList")["call"].toString())
+          assertEquals(2, hits.get())
+        }
+      }
+    }
+  }
+
+  @Test
+  fun childrenShareOnlyMatchingCalendarQueriesWithinOneBatch() = runBlocking {
+    val hits = AtomicInteger()
+    val api = testApi { it.reply(200, """{"call":${hits.incrementAndGet()}}""") }
+    val (_, _, gate) = createGate(api)
+    suspend fun read(id: Int) = gate.read("weekList", mapOf("id" to id))
+    gate.withBatch {
+      coroutineScope {
+        val first = async(Dispatchers.Default) { read(1) }
+        val second = async(Dispatchers.Default) { read(1) }
+        val other = async(Dispatchers.Default) { gate.read("currentDayInfo") }
+        assertEquals(first.await(), second.await())
+        other.await()
+        assertTrue(read(2) != first.await())
+      }
+    }
+    assertEquals(3, hits.get())
+    gate.withBatch { read(1) }
+    assertEquals(4, hits.get())
+  }
+
+  @Test
+  fun mutatingQueryMapAfterRequestOnceDoesNotCorruptBatchReuse() = runBlocking {
+    val hits = AtomicInteger()
+    val nanos = AtomicLong(1_000L)
+    val api = testApi { request ->
+      val attempt = hits.incrementAndGet()
+      request.reply(200, """{"success":true,"attempt":$attempt}""")
+    }
+    val (_, _, gate) = createGate(api, nanoClock = nanos::get)
+    val mutableQuery = mutableMapOf("prepId" to 7)
+
+    gate.withBatch {
+      val first = gate.requestOnce("prepSheduleTable", mutableQuery)
+      mutableQuery["prepId"] = 99
+      nanos.addAndGet(50L)
+
+      val reused = gate.requestOnce("prepSheduleTable", mapOf("prepId" to 7))
+      assertEquals(first, reused)
+      assertEquals(1, hits.get())
+
+      val distinct = gate.requestOnce("prepSheduleTable", mutableQuery)
+      assertEquals("2", distinct.body["attempt"].toString())
+      assertEquals(2, hits.get())
+    }
+  }
+
   @Test
   fun deduplicatesConcurrentRequestsForSameSchedule() = runBlocking {
     withTimeout(5_000L) {
@@ -235,7 +354,7 @@ internal class ScheduleRequestGateTest : EiosApiTestSupport() {
       assertEquals("1", first.body["call"].toString())
 
       // Immediate re-login under the SAME login replaces session and resets request scope.
-      authRepository.session = testSession("student-1", "access-2")
+      authRepository.session = studentTestSession("student-1", "access-2")
       val afterReplaceEpoch = gate.currentEpoch()
       assertNotSame(initialEpoch, afterReplaceEpoch)
 
@@ -326,7 +445,7 @@ internal class ScheduleRequestGateTest : EiosApiTestSupport() {
         containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
       )
       try {
-        container.authRepository.session = testSession("student-promote", "access-promote")
+        container.authRepository.session = studentTestSession("student-promote", "access-promote")
         val holder = async(
           NetworkWork(NetworkPriority.SYNC),
           start = CoroutineStart.UNDISPATCHED,
@@ -389,24 +508,7 @@ internal class ScheduleRequestGateTest : EiosApiTestSupport() {
       nanoClock = nanoClock,
     )
     authRepository.addSessionChangeListener(gate::onSessionChanged)
-    authRepository.session = testSession("student-1", "access-1", browser = browser)
+    authRepository.session = studentTestSession("student-1", "access-1", browser = browser)
     return Triple(authRepository, authorizedClient, gate)
   }
-
-  private fun testSession(login: String, access: String, browser: Boolean = false): Session =
-    Session(
-      login = login,
-      access = access,
-      refresh = "refresh-$access",
-      teacherName = null,
-      accountType = AccountType.STUDENT,
-      cookies = if (browser) {
-        listOf(
-          "accessToken=$access; Path=/; Secure; HttpOnly",
-          "refreshToken=refresh-$access; Path=/; Secure; HttpOnly",
-        )
-      } else {
-        emptyList()
-      },
-    )
 }

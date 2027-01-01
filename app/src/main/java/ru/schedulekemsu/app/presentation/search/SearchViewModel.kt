@@ -88,7 +88,13 @@ internal class SearchViewModel(
     loading = { catalog, active ->
       localState.update { state ->
         val loading = state.directoryLoading
-        state.copy(directoryLoading = if (active) loading + catalog else loading - catalog)
+        state.copy(
+          directoryLoading = if (active) {
+            loading + catalog
+          } else {
+            loading - catalog
+          }
+        )
       }
     },
     entries = { catalog, rows ->
@@ -97,7 +103,11 @@ internal class SearchViewModel(
     errorMessage = { catalog, message ->
       localState.update { state ->
         val errors = state.directoryErrors
-        val updated = if (message == null) errors - catalog else errors + (catalog to message)
+        val updated = if (message == null) {
+          errors - catalog
+        } else {
+          errors + (catalog to message)
+        }
         state.copy(directoryErrors = updated)
       }
     },
@@ -180,7 +190,13 @@ internal class SearchViewModel(
     if (saved.size != 2 || authRepository.currentAccount() == null) {
       return
     }
-    val category = ScheduleSearchCategory.entries.firstOrNull { it.name == saved[1] } ?: return
+    // The retired ALL filter used the teachers directory.
+    val name = if (saved[1] == "ALL") {
+      ScheduleSearchCategory.TEACHERS.name
+    } else {
+      saved[1]
+    }
+    val category = ScheduleSearchCategory.entries.firstOrNull { it.name == name } ?: return
     localState.update { current -> current.copy(query = saved.first(), category = category) }
   }
 
@@ -199,7 +215,9 @@ internal class SearchViewModel(
   }
 
   fun retry(category: ScheduleSearchCategory) {
-    if (localState.value.isCurrent()) requests.loadDirectory(category.catalog, force = true)
+    if (localState.value.isCurrent()) {
+      requests.loadDirectory(category.catalog, force = true)
+    }
   }
 
   fun chooseResult(choice: Choice): Boolean {
@@ -275,7 +293,9 @@ internal class SearchViewModel(
       authRepository.state.collect { session ->
         reconcileAccount()
         val waiting = session.authorization.phase.waitsForUser
-        if (wasWaiting && !waiting && connections.value.online) refreshVisibleDirectories()
+        if (wasWaiting && !waiting && connections.value.online) {
+          refreshVisibleDirectories()
+        }
         wasWaiting = waiting
       }
     }
@@ -309,7 +329,9 @@ internal class SearchViewModel(
       connections.collect { connection ->
         val reconnected = !wasOnline && connection.online
         wasOnline = connection.online
-        if (reconnected) refreshVisibleDirectories()
+        if (reconnected) {
+          refreshVisibleDirectories()
+        }
       }
     }
   }

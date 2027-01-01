@@ -154,7 +154,9 @@ internal class ScheduleOperations(
   }
 
   private fun canStart(work: ScheduleWork, active: Set<ScheduleWork>): Boolean {
-    if (!allowed(work.account)) return false
+    if (!allowed(work.account)) {
+      return false
+    }
     if (work.destination != null &&
       (work.destination.owner !== work.owner || work.destination.account != work.account)
     ) {
@@ -165,7 +167,9 @@ internal class ScheduleOperations(
     }
     if (work.task.refresh) {
       val destination = work.destination ?: return false
-      if (work.target == null || destination.key != work.target.key) return false
+      if (work.target == null || destination.key != work.target.key) {
+        return false
+      }
       return active.none {
         it.task.refresh && it.owner === work.owner && it.target == work.target &&
           it.destination?.matches(destination) == true && registry.job(it)?.isCancelled == false
@@ -219,7 +223,9 @@ internal class ScheduleOperations(
         pending = null
       }
       val jobs = registry.clear { revoke || (it.owner === owner && matches(it.task)) }
-      if (syncJob() == null) foreground.clear()
+      if (syncJob() == null) {
+        foreground.clear()
+      }
       reset()
       jobs
     }
@@ -234,7 +240,9 @@ internal class ScheduleOperations(
 
   fun defer(action: ManualScheduleAction): Boolean {
     synchronized(registry) {
-      if (!allowed(action.destination.account)) return false
+      if (!allowed(action.destination.account)) {
+        return false
+      }
       pending = action
     }
     requests.trySend(Unit)
@@ -244,7 +252,9 @@ internal class ScheduleOperations(
   fun discardPending() = synchronized(registry) { pending = null }
 
   fun discard(owner: Any) = synchronized(registry) {
-    if (pending?.destination?.owner === owner) pending = null
+    if (pending?.destination?.owner === owner) {
+      pending = null
+    }
   }
 
   fun awaits(current: ScheduleDestination): Boolean = synchronized(registry) {
@@ -254,7 +264,9 @@ internal class ScheduleOperations(
   /** A different owner cannot consume or erase the pending operation. */
   fun take(current: ScheduleDestination): ManualScheduleAction? = synchronized(registry) {
     val action = pending ?: return null
-    if (action.destination.owner !== current.owner) return null
+    if (action.destination.owner !== current.owner) {
+      return null
+    }
     pending = null
     action.takeIf { it.destination.matches(current) && allowed(current.account) }
   }

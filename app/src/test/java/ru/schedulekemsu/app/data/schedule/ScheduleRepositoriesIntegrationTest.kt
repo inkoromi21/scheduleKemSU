@@ -20,12 +20,10 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Choice
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.EiosError
-import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.FakeNetworkClock
 import ru.schedulekemsu.app.NetworkCoordinator
 import ru.schedulekemsu.app.NetworkOperation
@@ -34,27 +32,18 @@ import ru.schedulekemsu.app.NetworkPriority
 import ru.schedulekemsu.app.NetworkWork
 import ru.schedulekemsu.app.ScheduleCalendarData
 import ru.schedulekemsu.app.ScheduleKind
+import ru.schedulekemsu.app.ScheduleRepositoryTestGraph
 import ru.schedulekemsu.app.Session
 import ru.schedulekemsu.app.TimeTable
 import ru.schedulekemsu.app.UnconfirmedSchedule
 import ru.schedulekemsu.app.Week
-import ru.schedulekemsu.app.data.auth.AuthRepository
-import ru.schedulekemsu.app.data.calendar.AcademicCalendarRepository
-import ru.schedulekemsu.app.data.directory.DirectoryRepository
-import ru.schedulekemsu.app.data.local.AndroidPhotoCodec
-import ru.schedulekemsu.app.data.network.ScheduleRequestGate
-import ru.schedulekemsu.app.data.network.SessionAuthorizedClient
-import ru.schedulekemsu.app.data.profile.ProfileRepository
-import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
-import ru.schedulekemsu.app.data.schedule.external.ExternalScheduleRepository
-import ru.schedulekemsu.app.data.schedule.load.ScheduleTableLoader
-import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
-import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
-import ru.schedulekemsu.app.data.study.StudyRepository
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.kemerovoDay
 import ru.schedulekemsu.app.reply
+import ru.schedulekemsu.app.scheduleRepositoryTestGraph
+import ru.schedulekemsu.app.studentTestSession
 
-internal class ScheduleRepositoryTest : EiosApiTestSupport() {
+internal class ScheduleRepositoriesIntegrationTest : EiosApiTestSupport() {
   @Test
   fun personalScheduleReusesCalendarAndHonorsFreshnessInterval() = runBlocking {
     val paths = CopyOnWriteArrayList<String>()
@@ -235,7 +224,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
       assertTrue(inFlight.await().exceptionOrNull() is CancellationException)
 
       // Re-login after logout must re-fetch calendar instead of reusing previous session cache.
-      bundle.authRepository.session = testSession("student-1", "access-after-logout")
+      bundle.authRepository.session = studentTestSession("student-1", "access-after-logout")
       bundle.calendarRepository.universityCalendar()
       assertEquals(2, calendarHits.get())
     }
@@ -259,7 +248,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val firstIdentity = checkNotNull(bundle.authorizedClient.currentAccount())
 
     // Switch to another user and verify stale stillCurrent guard blocks saving.
-    bundle.authRepository.session = testSession("student-2", "access-b")
+    bundle.authRepository.session = studentTestSession("student-2", "access-b")
     val secondIdentity = checkNotNull(bundle.authorizedClient.currentAccount())
     assertNotEquals(firstIdentity.sessionGeneration, secondIdentity.sessionGeneration)
 
@@ -270,7 +259,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     assertTrue(blockedByAccount.isEmpty())
 
     // Immediate re-login under the SAME login advances sessionGeneration and still blocks old write.
-    bundle.authRepository.session = testSession("student-2", "access-b-relogin")
+    bundle.authRepository.session = studentTestSession("student-2", "access-b-relogin")
     val reloginIdentity = checkNotNull(bundle.authorizedClient.currentAccount())
     assertNotEquals(secondIdentity.sessionGeneration, reloginIdentity.sessionGeneration)
 
@@ -364,7 +353,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
         else -> error("Unexpected path: ${request.url.encodedPath}")
       }
     }
-    val bundle = createBundle(api, browser = true)
+    val bundle = createBundle(api)
     val temporary = Choice(-42, "ПИ-251", ScheduleKind.GROUP)
     val rejected = runCatching {
       bundle.externalScheduleRepository.loadRequestedSchedule(temporary, knownPersonal = false)
@@ -406,7 +395,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
         else -> error("Unexpected path: ${request.url.encodedPath}")
       }
     }
-    val bundle = createBundle(api, browser = true)
+    val bundle = createBundle(api)
     val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
 
     assertFalse(bundle.externalScheduleRepository.supportsPerWeekDownload)
@@ -433,7 +422,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
   }
 
   @Test
-  fun offlineReadsAndRoomScheduleStubPreserveExistingContracts() = runBlocking {
+  fun classroomScheduleUsesAuditoryIdAndOfflineMergeKeepsCachedTable() = runBlocking {
     val capturedQueries = CopyOnWriteArrayList<String>()
     val api = testApi { request ->
       capturedQueries += "${request.url.encodedPath}?${request.url.encodedQuery}"
@@ -542,22 +531,16 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     }
   }
 
-  private data class TestBundle(
-    val authRepository: AuthRepository,
-    val authorizedClient: SessionAuthorizedClient,
-    val requestGate: ScheduleRequestGate,
-    val ownScheduleRepository: OwnScheduleRepository,
-    val externalScheduleRepository: ExternalScheduleRepository,
-    val cacheStore: ScheduleCacheStore,
-    val calendarRepository: AcademicCalendarRepository,
-    val tableLoader: ScheduleTableLoader,
-    val semesterSynchronizer: SemesterSynchronizer,
-  )
-
   @Test
   fun semesterSkipsMissingPreferredWeekAndReportsOnlyFirstSuccess() = runBlocking {
     val requests = mutableListOf<Int>()
-    val bundle = semesterBundle(requests) { week -> if (week == 203) 404 else 200 }
+    val bundle = semesterBundle(requests) { week ->
+      if (week == 203) {
+        404
+      } else {
+        200
+      }
+    }
     val first = mutableListOf<Int?>()
     val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
     val today = kemerovoDay(FIXED_NOW_MILLIS)
@@ -589,7 +572,11 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
   fun semesterFailurePreservesProgressAndPropagatesTheError() = runBlocking {
     val requests = mutableListOf<Int>()
     val bundle = semesterBundle(requests) { week ->
-      if (week == 201) 400 else 200
+      if (week == 201) {
+        400
+      } else {
+        200
+      }
     }
     val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
     val failure = runCatching {
@@ -646,7 +633,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
     val bundle = semesterBundle(requests)
     val group = Choice(42, "ПИ-251", ScheduleKind.GROUP)
     val result = bundle.semesterSynchronizer.loadMissingSemester(group, null) {
-      bundle.authRepository.session = testSession("student-1", "access-2")
+      bundle.authRepository.session = studentTestSession("student-1", "access-2")
     }
     assertEquals(listOf(202), requests)
     assertFalse(result.complete)
@@ -772,7 +759,7 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
   private fun semesterBundle(
     requests: MutableList<Int>,
     status: suspend (Int) -> Int = { 200 },
-  ): TestBundle {
+  ): ScheduleRepositoryTestGraph {
     val api = testApi { request ->
       when (request.url.encodedPath) {
         "/api/schedule/integration/currentGroupList" -> request.reply(
@@ -793,7 +780,14 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
           val week = checkNotNull(request.url.parameters["semesterWeekId"]).toInt()
           requests += week
           val code = status(week)
-          request.reply(code, if (code == 200) GROUP_RESPONSE else "{}")
+          request.reply(
+            code,
+            if (code == 200) {
+              GROUP_RESPONSE
+            } else {
+              "{}"
+            }
+          )
         }
 
         else -> error("Unexpected path: ${request.url.encodedPath}")
@@ -804,120 +798,20 @@ internal class ScheduleRepositoryTest : EiosApiTestSupport() {
 
   private fun createBundle(
     api: EiosApi,
-    browser: Boolean = false,
     clock: FakeNetworkClock = FakeNetworkClock(FIXED_NOW_MILLIS),
     policy: NetworkPolicy = NetworkPolicy(
       scheduleSyncInterval = 1.hours,
       relatedScheduleSyncInterval = 24.hours,
     ),
-  ): TestBundle {
-    val manager = EiosSessionManager(api) {}
-    val authRepository = AuthRepository(manager)
-    val authorizedClient = SessionAuthorizedClient(manager)
-    val requestGate = ScheduleRequestGate(
-      authorizedClient = authorizedClient,
-      clock = clock,
-      browser = browser,
+  ): ScheduleRepositoryTestGraph {
+    val graph = scheduleRepositoryTestGraph(api, policy = policy, clock = clock)
+    graph.authRepository.session = studentTestSession(
+      "student-1",
+      "access-1",
+      browser = api.browser,
     )
-    val directoryRepository = DirectoryRepository(
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
-      authorization = authRepository.authorization,
-      directoryPause = api::paused,
-      policy = policy,
-      clock = clock,
-      browser = browser,
-    )
-    val cacheStore = ScheduleCacheStore(authorizedClient)
-    val calendarRepository = AcademicCalendarRepository(
-      authorizedClient,
-      requestGate,
-      cacheStore,
-      clock,
-    )
-    val studyRepository = StudyRepository(
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
-      onSemesterChanged = calendarRepository::invalidateSemesterCalendar,
-    )
-    val profileRepository = ProfileRepository(
-      authorizedClient = authorizedClient,
-      studyRepository = studyRepository,
-      authorization = authRepository.authorization,
-      policy = policy,
-      clock = clock,
-      browser = browser,
-      photoCodec = AndroidPhotoCodec,
-    )
-    val tableLoader = ScheduleTableLoader(
-      authorizedClient = authorizedClient,
-      requestGate = requestGate,
-      calendarRepository = calendarRepository,
-      studyRepository = studyRepository,
-      isPersonal = cacheStore::isPersonal,
-      clock = clock,
-    )
-    val semesterSynchronizer = SemesterSynchronizer(
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      calendarRepository = calendarRepository,
-      tableLoader = tableLoader,
-      clock = clock,
-    )
-    val ownScheduleRepository = OwnScheduleRepository(
-      authorizedClient = authorizedClient,
-      studyRepository = studyRepository,
-      directoryRepository = directoryRepository,
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-      policy = policy,
-      clock = clock,
-    )
-    val externalScheduleRepository = ExternalScheduleRepository(
-      requestGate = requestGate,
-      cacheStore = cacheStore,
-      tableLoader = tableLoader,
-      semesterSynchronizer = semesterSynchronizer,
-      policy = policy,
-      clock = clock,
-    )
-    authRepository.addSessionChangeListener(requestGate::onSessionChanged)
-    authRepository.addSessionChangeListener(directoryRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(studyRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(profileRepository::onSessionChanged)
-    authRepository.addSessionChangeListener(cacheStore::onSessionChanged)
-    authRepository.session = testSession("student-1", "access-1", browser = browser)
-    return TestBundle(
-      authRepository,
-      authorizedClient,
-      requestGate,
-      ownScheduleRepository,
-      externalScheduleRepository,
-      cacheStore,
-      calendarRepository,
-      tableLoader,
-      semesterSynchronizer,
-    )
+    return graph
   }
-
-  private fun testSession(login: String, access: String, browser: Boolean = false): Session =
-    Session(
-      login = login,
-      access = access,
-      refresh = "refresh-$access",
-      teacherName = null,
-      accountType = AccountType.STUDENT,
-      cookies = if (browser) {
-        listOf(
-          "accessToken=$access; Path=/; Secure; HttpOnly",
-          "refreshToken=refresh-$access; Path=/; Secure; HttpOnly",
-        )
-      } else {
-        emptyList()
-      },
-    )
 
   private companion object {
     const val FIXED_NOW_MILLIS = 1_796_363_400_000L

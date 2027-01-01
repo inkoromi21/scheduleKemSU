@@ -19,13 +19,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.Catalog
 import ru.schedulekemsu.app.DeadlineDispatcher
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
 import ru.schedulekemsu.app.EiosAuthFailure
-import ru.schedulekemsu.app.EiosAuthProblem
 import ru.schedulekemsu.app.EiosConnectionSecurityFailure
 import ru.schedulekemsu.app.EiosError
 import ru.schedulekemsu.app.EiosSessionManager
@@ -50,6 +48,8 @@ import ru.schedulekemsu.app.data.schedule.own.OwnScheduleRepository
 import ru.schedulekemsu.app.data.schedule.sync.SemesterSynchronizer
 import ru.schedulekemsu.app.data.settings.SettingsRepository
 import ru.schedulekemsu.app.data.study.StudyRepository
+import ru.schedulekemsu.app.domain.model.AccountType
+import ru.schedulekemsu.app.domain.model.EiosAuthProblem
 import ru.schedulekemsu.app.reply
 
 internal class DirectoryRepositoryTest : EiosApiTestSupport() {

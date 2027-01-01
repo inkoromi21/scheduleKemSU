@@ -1,11 +1,11 @@
 package ru.schedulekemsu.app.presentation.schedule
 
-import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.Lesson
 import ru.schedulekemsu.app.ScheduleKind
-import ru.schedulekemsu.app.academicWeekOn
 import ru.schedulekemsu.app.domain.calendar.DayScheduleResult
 import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
+import ru.schedulekemsu.app.domain.calendar.academicWeekOn
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
 import ru.schedulekemsu.app.mergeTeacherDayLessons
 import ru.schedulekemsu.app.mondayOf
 
@@ -38,7 +38,13 @@ internal class ScheduleDayUiState(state: ScheduleDisplay, val day: Int) {
   val needsEnsure = state.needsEnsureForDay(day, missing)
   val canRefresh = !afterSemester && state.hasSession && !state.offline && !state.busy &&
     !state.cacheClearing && !state.logoutPending &&
-    (if (choice != null) !checkingCache else !state.personalSyncActive)
+    (
+      if (choice != null) {
+        !checkingCache
+      } else {
+        !state.personalSyncActive
+      }
+      )
   val failed = target in state.dayLoadFailures
   val refreshFailed = key in state.refreshErrors
   val refreshWarning = if (refreshFailed) {

@@ -20,10 +20,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.AccountType
 import ru.schedulekemsu.app.EiosApi
 import ru.schedulekemsu.app.EiosApiTestSupport
-import ru.schedulekemsu.app.EiosAuthPhase
 import ru.schedulekemsu.app.EiosRecoveryCodeRequired
 import ru.schedulekemsu.app.EiosSessionManager
 import ru.schedulekemsu.app.EiosSessionUnavailable
@@ -39,7 +37,9 @@ import ru.schedulekemsu.app.data.profile.ProfileRepository
 import ru.schedulekemsu.app.data.schedule.cache.ScheduleCacheStore
 import ru.schedulekemsu.app.data.study.StudyRepository
 import ru.schedulekemsu.app.domain.model.AccountIdentity
+import ru.schedulekemsu.app.domain.model.AccountType
 import ru.schedulekemsu.app.domain.model.AuthSessionState
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
 import ru.schedulekemsu.app.reply
 
 internal class AuthRepositoryTest : EiosApiTestSupport() {
@@ -93,7 +93,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val saved = CopyOnWriteArrayList<Session>()
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(200, STUDENT_TOKENS)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, STUDENT_TOKENS)
         EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
         else -> error("Unexpected route: ${request.url.encodedPath}")
       }
@@ -123,7 +123,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val saved = CopyOnWriteArrayList<Session>()
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, CODE_REQUIRED)
         "/api/auth-by-code" -> request.reply(200, STUDENT_TOKENS)
         EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
         else -> error("Unexpected route: ${request.url.encodedPath}")
@@ -151,7 +151,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val saved = CopyOnWriteArrayList<Session>()
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, CODE_REQUIRED)
         else -> error("Unexpected route: ${request.url.encodedPath}")
       }
     }
@@ -205,7 +205,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val beforeRefresh = checkNotNull(authRepository.account.value)
     assertEquals(EiosAuthPhase.EXPIRED, authRepository.authorization.value.phase)
 
-    authRepository.restoreSession()
+    authRepository.ensureSessionReady()
 
     assertEquals(EiosAuthPhase.READY, authRepository.authorization.value.phase)
     assertEquals("refreshed-access", authRepository.session?.access)
@@ -219,7 +219,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val requireCode = AtomicInteger(0)
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> {
+        EiosApi.MOBILE_LOGIN_PATH -> {
           if (requireCode.getAndIncrement() == 0) {
             request.reply(200, STUDENT_TOKENS)
           } else {
@@ -248,7 +248,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val initialIdentity = checkNotNull(authRepository.account.value)
     assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, authRepository.authorization.value.phase)
 
-    val directRecovered = authRepository.replacePassword("new-password-1")
+    val directRecovered = authRepository.reauthenticateWithPassword("new-password-1")
     assertNotNull(directRecovered)
     assertEquals(EiosAuthPhase.READY, authRepository.authorization.value.phase)
     assertEquals(initialIdentity.sessionGeneration, authRepository.account.value?.sessionGeneration)
@@ -256,7 +256,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val secondRejected = rejectedSession.copyWithRejected()
     authRepository.session = secondRejected
     val secondIdentity = checkNotNull(authRepository.account.value)
-    assertNull(authRepository.replacePassword("new-password-2"))
+    assertNull(authRepository.reauthenticateWithPassword("new-password-2"))
     assertEquals(EiosAuthPhase.CODE_REQUIRED, authRepository.authorization.value.phase)
 
     val recoveredWithCode = authRepository.confirmRecovery("654321")
@@ -319,7 +319,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
   fun switchingAccountUpdatesIdentityAtomicallyAndPreservesTeacherStub() = runBlocking {
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(200, TEACHER_TOKENS)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, TEACHER_TOKENS)
         EiosSessionManager.PROFILE -> request.reply(200, TEACHER_PROFILE)
         else -> error("Unexpected route: ${request.url.encodedPath}")
       }
@@ -361,7 +361,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     runBlocking {
       val api = testApi { request ->
         when (request.url.encodedPath) {
-          EiosApi.loginPath -> request.reply(200, STUDENT_TOKENS)
+          EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, STUDENT_TOKENS)
           EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
           else -> error("Unexpected route: ${request.url.encodedPath}")
         }
@@ -404,7 +404,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     val secretCode = "778899"
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, CODE_REQUIRED)
 
         "/api/auth-by-code" -> request.reply(
           200,
@@ -461,7 +461,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
   fun authRepositoryAndAuthorizedClientShareSingleSessionManager() = runBlocking {
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(200, STUDENT_TOKENS)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, STUDENT_TOKENS)
         EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
         else -> error("Unexpected route: ${request.url.encodedPath}")
       }
@@ -489,7 +489,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
   fun sessionSwapClearsProfileAndLogoutResetsIdentity() = runBlocking {
     val api = testApi { request ->
       when (request.url.encodedPath) {
-        EiosApi.loginPath -> request.reply(200, STUDENT_TOKENS)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, STUDENT_TOKENS)
         EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
         else -> error("Unexpected route: ${request.url.encodedPath}")
       }
@@ -546,7 +546,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
               200,
               "",
               contentType = "image/png",
-              channel = ByteReadChannel(VALID_PNG_HEADER),
+              channel = ByteReadChannel(validPngHeader),
             )
           }
 
@@ -554,7 +554,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
             200,
             "",
             contentType = "image/png",
-            channel = ByteReadChannel(VALID_PNG_HEADER),
+            channel = ByteReadChannel(validPngHeader),
           )
 
           else -> error("Unexpected route: ${request.url.encodedPath}")
@@ -605,7 +605,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       }
       assertTrue(stalePhoto.exceptionOrNull() is EiosSessionUnavailable)
       assertArrayEquals(
-        VALID_PNG_HEADER,
+        validPngHeader,
         authorizedClient.downloadPhoto(identityB, "/photo/current", true),
       )
     }
@@ -619,7 +619,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       paths += request.url.encodedPath
       when (request.url.encodedPath) {
         "/api/refresh-token" -> request.reply(403, "{}")
-        EiosApi.loginPath -> request.reply(200, REFRESHED_TOKENS)
+        EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, REFRESHED_TOKENS)
         EiosSessionManager.PROFILE -> request.reply(200, STUDENT_PROFILE)
         "/private/data" -> request.reply(200, """{"success":true}""")
         else -> error("Unexpected route: ${request.url.encodedPath}")
@@ -637,12 +637,12 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
     )
     val originalIdentity = checkNotNull(authRepository.account.value)
 
-    val restoreError = runCatching { authRepository.restoreSession() }.exceptionOrNull()
+    val restoreError = runCatching { authRepository.ensureSessionReady() }.exceptionOrNull()
     assertTrue(restoreError is EiosRecoveryCodeRequired)
     assertEquals(EiosAuthPhase.PASSWORD_REQUIRED, authRepository.authorization.value.phase)
     assertEquals(listOf("/api/refresh-token"), paths)
 
-    val recovered = authRepository.replacePassword("saved-password")
+    val recovered = authRepository.reauthenticateWithPassword("saved-password")
     assertNotNull(recovered)
     assertEquals("refreshed-access", recovered?.access)
     assertFalse("\"password\"" in kotlinx.serialization.json.Json.encodeToString(recovered))
@@ -747,7 +747,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       var mode = 0
       val api = testApi { request ->
         when (request.url.encodedPath) {
-          EiosApi.loginPath -> when (mode) {
+          EiosApi.MOBILE_LOGIN_PATH -> when (mode) {
             0 -> request.reply(
               401,
               """{"success":false,"message":"Некорректный логин/пароль пользователя!"}""",
@@ -845,7 +845,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
       val releaseConfirm = CompletableDeferred<Unit>()
       val api = testApi { request ->
         when (request.url.encodedPath) {
-          EiosApi.loginPath -> request.reply(200, CODE_REQUIRED)
+          EiosApi.MOBILE_LOGIN_PATH -> request.reply(200, CODE_REQUIRED)
 
           "/api/auth-by-code" -> {
             confirmStarted.complete(Unit)
@@ -925,7 +925,7 @@ internal class AuthRepositoryTest : EiosApiTestSupport() {
   )
 
   private companion object {
-    val VALID_PNG_HEADER = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+    val validPngHeader = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
     const val EXPIRED_JWT = "e30.eyJleHAiOjF9.signature"
     const val CODE_REQUIRED = """{"twoFactorAuthEnabled":true}"""
     const val STUDENT_TOKENS =

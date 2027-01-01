@@ -1,4 +1,4 @@
-package ru.schedulekemsu.app.presentation.schedule
+package ru.schedulekemsu.app.presentation.schedule.loading
 
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
@@ -27,10 +27,16 @@ import ru.schedulekemsu.app.domain.calendar.ScheduleDateQuery
 import ru.schedulekemsu.app.domain.model.AccountIdentity
 import ru.schedulekemsu.app.failureFor
 import ru.schedulekemsu.app.mondayOf
-import ru.schedulekemsu.app.presentation.schedule.loading.ScheduleLoadState
-import ru.schedulekemsu.app.presentation.schedule.loading.task
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDayRequest
+import ru.schedulekemsu.app.presentation.schedule.ScheduleDisplay
+import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlot
+import ru.schedulekemsu.app.presentation.schedule.ScheduleRefreshSlotKey
+import ru.schedulekemsu.app.presentation.schedule.ScheduleSection
 import ru.schedulekemsu.app.presentation.schedule.operation.ManualScheduleAction
 import ru.schedulekemsu.app.presentation.schedule.operation.ScheduleTask
+import ru.schedulekemsu.app.presentation.schedule.withDayResult
+import ru.schedulekemsu.app.presentation.schedule.withRefreshWarning
+import ru.schedulekemsu.app.presentation.schedule.withScheduleFailure
 
 /** Uses the host's scope and its sole screen state. All work belongs to the same load owner. */
 internal class ScheduleDayActions(
@@ -130,7 +136,9 @@ internal class ScheduleDayActions(
   }
 
   fun restoreSessionForRefresh(slot: ScheduleRefreshSlot?, day: Int): Boolean {
-    if (!authRepository.authorization.value.phase.waitsForUser) return false
+    if (!authRepository.authorization.value.phase.waitsForUser) {
+      return false
+    }
     val destination = loads.destination() ?: return true
     if (canRefreshSchedule(screen.value)) {
       loads.operations.defer(ManualScheduleAction(destination, slot, day))
@@ -202,7 +210,11 @@ internal class ScheduleDayActions(
     ) {
       local
     } else {
-      val catalog = if (kind == ScheduleKind.GROUP) Catalog.GROUPS else Catalog.TEACHERS
+      val catalog = if (kind == ScheduleKind.GROUP) {
+        Catalog.GROUPS
+      } else {
+        Catalog.TEACHERS
+      }
       if (!account.matchesScheduleAccount(authRepository.currentAccount())) {
         return@awaitScheduleResult emptyList()
       }
@@ -290,8 +302,14 @@ internal class ScheduleDayActions(
       return
     }
     val choice = current.refreshableSchedule ?: return retryInitialSchedule()
-    val slot = if (missingDay) ScheduleRefreshSlot.DAY else ScheduleRefreshSlot.MANUAL
-    if (restoreSessionForRefresh(slot, selectedDay)) return
+    val slot = if (missingDay) {
+      ScheduleRefreshSlot.DAY
+    } else {
+      ScheduleRefreshSlot.MANUAL
+    }
+    if (restoreSessionForRefresh(slot, selectedDay)) {
+      return
+    }
     if (missingDay) {
       ensureScheduleDay(choice, selectedDay, retry = true)
     } else {
@@ -335,7 +353,11 @@ internal class ScheduleDayActions(
       isCurrent = { isCurrentFor(screen.value) },
       isCurrentFor = isCurrentFor,
     )
-    val operation = if (knownPersonal) NetworkOperation.PERSONAL_SCHEDULE else null
+    val operation = if (knownPersonal) {
+      NetworkOperation.PERSONAL_SCHEDULE
+    } else {
+      null
+    }
     val job = scope.launch(
       NetworkWork(NetworkPriority.INTERACTIVE, operation) + accountStorageContextProvider(),
       start = CoroutineStart.LAZY,
@@ -382,7 +404,11 @@ internal class ScheduleDayActions(
     loads.cancelTask(ScheduleTask.LOCAL)
     try {
       val silent = !context.userRequested && context.slot == ScheduleRefreshSlot.MANUAL
-      val timeout = if (silent) 180_000L else 60_000L
+      val timeout = if (silent) {
+        180_000L
+      } else {
+        60_000L
+      }
       val table = awaitScheduleResult(timeout) {
         val loaded = externalScheduleRepository.refreshSelectedSchedule(
           choice = context.choice,
@@ -419,7 +445,11 @@ internal class ScheduleDayActions(
     val calendar = cache?.calendar ?: screen.value.academicCalendar
     val freshCovered = ScheduleDateQuery.isDayCovered(table, context.selectedDay, calendar)
     val cachedCovered = ScheduleDateQuery.isDayCovered(cached, context.selectedDay, calendar)
-    val saved = if (freshCovered && !cachedCovered) table else cached ?: table
+    val saved = if (freshCovered && !cachedCovered) {
+      table
+    } else {
+      cached ?: table
+    }
     diagnosticLog(
       "SCHEDULE_DISPLAY kind=${context.choice.kind} " +
         "freshAvailable=$freshCovered " +

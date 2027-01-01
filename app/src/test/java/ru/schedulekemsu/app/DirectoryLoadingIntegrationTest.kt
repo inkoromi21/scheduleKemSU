@@ -13,9 +13,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -28,36 +25,26 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.schedulekemsu.app.data.network.NetworkStatusProvider
+import ru.schedulekemsu.app.data.network.StaticNetworkStatusProvider
 import ru.schedulekemsu.app.di.AppContainer
+import ru.schedulekemsu.app.domain.model.AccountType
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
 import ru.schedulekemsu.app.presentation.search.ScheduleSearchCategory
 import ru.schedulekemsu.app.presentation.search.SearchUiState
 import ru.schedulekemsu.app.presentation.search.SearchViewModel
 
-internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
+internal class DirectoryLoadingIntegrationTest : EiosApiTestSupport() {
   private val account = Session("tester", "access", null, null, accountType = AccountType.STUDENT)
   private val clock = FakeNetworkClock(1_000_000)
   private val network = NetworkCoordinator(clock = clock, jitter = { 0 })
-  private val networkStatus = MutableNetworkStatusProvider(online = true)
+  private val networkStatus = StaticNetworkStatusProvider()
   private var online: Boolean
-    get() = networkStatus.online
+    get() = networkStatus.current().online
     set(value) {
-      networkStatus.online = value
+      networkStatus.update(ScheduleConnection(online = value))
     }
   private val faculties = (1..5).joinToString(",", """{"result":[""", "]}") { id ->
     """{"Id":$id,"Faculty":"И-$id"}"""
-  }
-
-  private class MutableNetworkStatusProvider(online: Boolean) : NetworkStatusProvider {
-    private val state = MutableStateFlow(ScheduleConnection(online = online))
-    override val connections: StateFlow<ScheduleConnection> = state.asStateFlow()
-    var online: Boolean
-      get() = state.value.online
-      set(value) {
-        state.value = ScheduleConnection(online = value)
-      }
-
-    override fun current(): ScheduleConnection = state.value
   }
 
   private fun container(handler: suspend (Request) -> Response): AppContainer = AppContainer(
@@ -325,7 +312,14 @@ internal class ScheduleRepositoryDirectoryTest : EiosApiTestSupport() {
       release.complete(Unit)
       first.forEach { job -> job.join() }
       viewModel.finish()
-      assertEquals(if (success || switchAccount) 1 else 2, calls.get())
+      assertEquals(
+        if (success || switchAccount) {
+          1
+        } else {
+          2
+        },
+        calls.get()
+      )
       assertTrue(viewModel.uiState.value.directoryErrors.isEmpty())
     } finally {
       vmScope.cancel()

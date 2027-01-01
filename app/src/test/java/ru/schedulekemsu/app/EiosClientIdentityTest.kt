@@ -286,7 +286,11 @@ internal class EiosClientIdentityTest {
 
         assertEquals(List(6) { systemWebViewSample }, seenAgents)
         assertEquals(List(6) { null }, seenOrigins)
-        val expectedReferer = if (BuildConfig.DEBUG) "https://eios.kemsu.ru/" else null
+        val expectedReferer = if (BuildConfig.DEBUG) {
+          "https://eios.kemsu.ru/"
+        } else {
+          null
+        }
         assertEquals(List(6) { expectedReferer }, seenReferers)
         assertEquals(List(6) { listOf("ru-RU,en-US;q=0.9") }, seenLanguages)
       } finally {
@@ -363,7 +367,7 @@ internal class EiosClientIdentityTest {
     )
     try {
       diagnosticApi.SessionTransport().send(EiosApi.WEB_AUTH + "auth", body = buildJsonObject {})
-      releaseStyleApi.SessionTransport().send(EiosApi.loginPath, body = buildJsonObject {})
+      releaseStyleApi.SessionTransport().send(EiosApi.MOBILE_LOGIN_PATH, body = buildJsonObject {})
 
       if (BuildConfig.DEBUG) {
         assertTrue(seenAgents[0].orEmpty().contains("Version/27.2 Safari/605.1.15"))
@@ -450,7 +454,11 @@ internal class EiosClientIdentityTest {
       )
       assertEquals(List(6) { systemWebViewSample }, seenAgents)
       assertEquals(List(6) { null }, seenOrigins)
-      val expectedReferer = if (BuildConfig.DEBUG) "https://eios.kemsu.ru/" else null
+      val expectedReferer = if (BuildConfig.DEBUG) {
+        "https://eios.kemsu.ru/"
+      } else {
+        null
+      }
       assertEquals(List(6) { expectedReferer }, seenReferers)
     } finally {
       api.close()
@@ -556,7 +564,7 @@ internal class EiosClientIdentityTest {
     provider: (() -> String?)? = null,
     afterInit: () -> Unit = {},
   ) = runBlocking {
-    val posts = listOf(EiosApi.loginPath, "/api/auth-by-code", "/api/refresh-token")
+    val posts = listOf(EiosApi.MOBILE_LOGIN_PATH, "/api/auth-by-code", "/api/refresh-token")
     val reads = listOf(
       "/api/security/users",
       "/api/personal-office/integration/userInfo",
@@ -603,8 +611,12 @@ internal class EiosClientIdentityTest {
     try {
       afterInit()
       val transport = api.SessionTransport()
-      for (path in posts) transport.send(path, body = buildJsonObject {})
-      for (path in reads) transport.send(path, token = "test")
+      for (path in posts) {
+        transport.send(path, body = buildJsonObject {})
+      }
+      for (path in reads) {
+        transport.send(path, token = "test")
+      }
       transport.send("/redirect", body = buildJsonObject {})
       api.photo("/photo", "test", sameOriginOnly = true)
       assertEquals(posts + reads + listOf("/redirect", "/target", "/photo"), seen)

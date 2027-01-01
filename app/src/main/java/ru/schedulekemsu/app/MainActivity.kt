@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ru.schedulekemsu.app.domain.model.EiosAuthPhase
 import ru.schedulekemsu.app.presentation.auth.AuthViewModel
 import ru.schedulekemsu.app.presentation.profile.ProfileViewModel
 import ru.schedulekemsu.app.presentation.profile.SubgroupViewModel
@@ -51,7 +52,7 @@ class MainActivity : ComponentActivity() {
   private val settingsModel by lazy {
     ViewModelProvider(this, appContainer.settingsViewModelFactory)[SettingsViewModel::class.java]
   }
-  private val model by lazy {
+  private val ownScheduleModel by lazy {
     ViewModelProvider(
       this,
       appContainer.ownScheduleViewModelFactory
@@ -93,7 +94,7 @@ class MainActivity : ComponentActivity() {
             val controller = rememberScheduleNavController(showSchedule)
             if (controller != null && account != null) {
               ScheduleAppNavigation(
-                model,
+                ownScheduleModel,
                 profileModel,
                 searchModel,
                 settingsModel,
@@ -123,7 +124,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onStart() {
     super.onStart()
-    model.onScreenStarted()
+    ownScheduleModel.onScreenStarted()
     profileModel.onScreenStarted()
   }
 
@@ -140,7 +141,7 @@ class MainActivity : ComponentActivity() {
   override fun onStop() {
     super.onStop()
     if (!isChangingConfigurations) {
-      model.onScreenStopped()
+      ownScheduleModel.onScreenStopped()
       profileModel.onScreenStopped()
     }
   }
@@ -195,7 +196,7 @@ private fun AuthRoute(
       EiosAuthPhase.PASSWORD_REQUIRED -> if (auth.passwordDialogVisible) {
         LoginPasswordDialog(
           state = auth,
-          submit = authModel::submitNewPassword,
+          submit = authModel::submitRecoveryPassword,
           close = {
             onCancelRecovery()
             authModel.closePasswordDialog()

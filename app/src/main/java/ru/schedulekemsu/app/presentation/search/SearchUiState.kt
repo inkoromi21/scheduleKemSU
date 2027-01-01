@@ -1,12 +1,11 @@
 package ru.schedulekemsu.app.presentation.search
 
 import ru.schedulekemsu.app.Catalog
-import ru.schedulekemsu.app.EiosAuthState
 import ru.schedulekemsu.app.ScheduleDirectoryEntry
+import ru.schedulekemsu.app.domain.model.EiosAuthState
 import ru.schedulekemsu.app.matchesNameQuery
 
 internal enum class ScheduleSearchCategory(val title: String, val catalog: Catalog) {
-  ALL("Все", Catalog.TEACHERS),
   TEACHERS("Преподаватели", Catalog.TEACHERS),
   GROUPS("Группы", Catalog.GROUPS),
 }

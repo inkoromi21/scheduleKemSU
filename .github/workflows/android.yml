@@ -1,0 +1,66 @@
+name: Android CI
+
+"on":
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Verification mode
+        type: choice
+        options: [fast, full]
+        default: fast
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.event.pull_request.number || github.ref }}-${{ inputs.mode || 'fast' }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      MODE: ${{ inputs.mode || 'fast' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+          key: android-${{ runner.os }}-jdk21-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', 'gradle/wrapper/*', 'gradle/gradle-daemon-jvm.properties') }}
+
+      - name: Prepare JDK 21 and Android SDK
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$JAVA_HOME/bin:$PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          { yes || true; } | sdkmanager --licenses >/dev/null
+          sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
+          chmod +x gradlew
+          echo '127.0.0.1 api-next.kemsu.ru api.kemsu.ru eios.kemsu.ru' | sudo tee -a /etc/hosts >/dev/null
+
+      - name: Boot clean API 35 emulator for StorageCheck
+        if: inputs.mode == 'full'
+        run: |
+          image="system-images;android-35;default;x86_64"
+          { yes || true; } | sdkmanager --licenses >/dev/null
+          sdkmanager emulator "$image"
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          echo no | avdmanager create avd --name ci --package "$image"
+          "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
+          adb shell input keyevent 82
+
+      - name: Verify Android
+        run: bash tools/ci.sh "$MODE"
